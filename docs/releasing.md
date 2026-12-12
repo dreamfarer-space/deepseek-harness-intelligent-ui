@@ -13,10 +13,11 @@ as "version absent". A retry only reuses identical contents from the same source
 The GitHub Release receives the verified npm tarball; an existing different
 attachment fails instead of being overwritten.
 
-The supported DSH prerelease peer ranges include the tested 0.2.0–0.2.4 and
-0.3.0–0.3.2 prerelease lines (and the matching cordis 4.0.6, 4.1.x, 4.2.x and
-4.3.x ranges) explicitly so ordinary npm co-installation and DSH's own
-compatibility gate agree on those versions. CI checks both semver behaviors.
+The supported DSH prerelease peer ranges include the explicitly supported
+0.2.0–0.2.4 and 0.3.0–0.3.2 prerelease lines (and the matching cordis 4.0.6,
+4.1.0, 4.2.0, 4.2.1 and 4.3.0 prerelease ranges) so ordinary npm co-installation
+and DSH's own compatibility gate agree on those versions. CI checks both semver
+behaviors.
 
 ## npm Trusted Publishing
 

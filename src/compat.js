@@ -16,7 +16,7 @@ export const SUPPORTED_DSH_RANGE = '>=0.1.7-rc.1 <0.4.0-0 || >=0.2.0-0 <0.2.0 ||
 /** Range of `@deepseek-ai/cordis` versions the plugin runs on (including 4.1.x in DSH 0.2.2+ and 4.2.x in DSH 0.2.3+/0.3.0+). */
 export const SUPPORTED_CORDIS_RANGE = '~4.0.4 || >=4.0.5-alpha.0 <5.0.0-0 || >=4.0.6-0 <4.0.6 || >=4.1.0-0 <4.1.0 || >=4.2.0-0 <4.2.0 || >=4.2.1-0 <4.2.1 || >=4.3.0-0 <4.3.0';
 
-/** Versions the CI compatibility matrix installs the packed plugin into. */
+/** Verified DSH versions covered by compatibility unit tests and local/CI verification. */
 export const TESTED_DSH_VERSIONS = Object.freeze(['0.1.7-rc.2', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-alpha.2', '0.2.1-alpha.4', '0.2.1-alpha.5', '0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-rc.4', '0.2.1-rc.5', '0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1']);
 
 /** Lowest Node.js version the plugin and DSH 0.1.7–0.2.1 require. */

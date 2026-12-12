@@ -70,7 +70,7 @@ jobs:
     continue-on-error: ${{ matrix.dsh == 'alpha' || matrix.dsh == 'next' }}
     strategy:
       fail-fast: false
-      # Keep the full list in sync with TESTED_DSH_VERSIONS in src/compat.js.
+      # Keep pinned/tagged versions aligned with TESTED_DSH_VERSIONS in src/compat.js and docs/compatibility.md.
       matrix: >-
         ${{ fromJSON(
           (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))

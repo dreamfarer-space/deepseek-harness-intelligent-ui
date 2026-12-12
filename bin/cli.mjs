@@ -83,14 +83,19 @@ export function isSupportedDsh(version) {
 
 /**
  * Check whether `version` satisfies the minimum Node.js version or semver range.
+ * Uses strict semver parsing so prereleases (e.g. `24.22.3-rc.1`) and malformed
+ * strings (e.g. `garbage24.22.3`, `26.14`) are never silently coerced into passes.
  * @param {string} version
  * @param {string} [requirement]
  */
 export function isSupportedNode(version, requirement = MIN_NODE_VERSION) {
-  const v = semver.coerce(version)
-  if (v === null) return false
-  if (semver.valid(requirement)) return semver.gte(v, requirement)
-  return semver.validRange(requirement) !== null && semver.satisfies(v, requirement)
+  if (typeof version !== 'string') return false
+  if (typeof requirement !== 'string' || !requirement.trim()) return false
+  const v = semver.valid(version.trim())
+  if (!v) return false
+  const req = requirement.trim()
+  if (semver.valid(req)) return semver.gte(v, req)
+  return semver.validRange(req) !== null && semver.satisfies(v, req)
 }
 
 /** `$DSH_HOME/profiles/<profile>`, defaulting DSH_HOME to `~/.dsh` like dsh-home-paths. */
@@ -156,22 +161,18 @@ export function doctor(opts, { run = defaultRun, env = process.env, nodeVersion 
 
   if (isSupportedNode(nodeVersion, nodeRange)) good(`Node.js ${nodeVersion}`)
   else {
-    const coerced = semver.coerce(nodeVersion)
-    const olderThanMin = coerced !== null && semver.lt(coerced, minNode)
+    const parsed = typeof nodeVersion === 'string' ? semver.valid(nodeVersion.trim()) : null
     const dshSuffix = dshVersion && minNode !== MIN_NODE_VERSION ? ` (required by dsh ${dshVersion})` : ''
     const hasCustomRange = nodeRange !== `>=${minNode}`
-    if (olderThanMin || !hasCustomRange) {
-      bad(
-        `Node.js ${nodeVersion} is older than ${minNode}${dshSuffix}`,
-        hasCustomRange
-          ? `install Node.js matching ${nodeRange} (https://nodejs.org)`
-          : `install Node.js ${minNode} or newer (https://nodejs.org)`,
-      )
+    const fix = hasCustomRange
+      ? `install Node.js matching ${nodeRange} (https://nodejs.org)`
+      : `install Node.js ${minNode} or newer (https://nodejs.org)`
+    if (parsed === null) {
+      bad(`invalid Node.js version "${nodeVersion}"${dshSuffix}`, fix)
+    } else if (semver.lt(parsed, minNode)) {
+      bad(`Node.js ${nodeVersion} is older than ${minNode}${dshSuffix}`, fix)
     } else {
-      bad(
-        `Node.js ${nodeVersion} does not satisfy ${nodeRange}${dshSuffix}`,
-        `install Node.js matching ${nodeRange} (https://nodejs.org)`,
-      )
+      bad(`Node.js ${nodeVersion} does not satisfy ${nodeRange}${dshSuffix}`, fix)
     }
   }
 

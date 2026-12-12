@@ -9,13 +9,13 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - DeepSeek Harness `0.2.3` / `0.3.x` compatibility (`src/compat.js`, `package.json`, `bin/cli.mjs`):
-  - Widened `@deepseek-ai/dsh` / `@deepseek-ai/dsh-llm` peer ranges to `<0.4.0-0` (including `0.3.0`–`0.3.2` prerelease lines) and `@deepseek-ai/cordis` to cover `4.2.x` / `4.3.x` prereleases (`4.2.0` in DSH `0.2.3-alpha.4` / `0.3.0-alpha.1` / `0.3.0-rc.1`).
-  - Added `MIN_NODE_VERSION_DSH_0_2_3`, `NODE_RANGE_DSH_0_2_3` (`^24.22.3 || >=26.13.1`) and `nodeRangeForDsh()` in `src/compat.js`, and updated `doctor` / `diagnose` in `bin/cli.mjs` to validate the full Node.js semver range required by DSH `0.2.3-alpha.2+` / `0.3.0+`.
+  - Widened `@deepseek-ai/dsh` / `@deepseek-ai/dsh-llm` peer ranges to `<0.4.0-0` (explicitly listing `0.3.0`–`0.3.2` prerelease lines) and `@deepseek-ai/cordis` to cover `4.2.0`, `4.2.1` and `4.3.0` prerelease lines (`4.2.0` ships in DSH `0.2.3-alpha.4` / `0.3.0-alpha.1` / `0.3.0-rc.1`).
+  - Added `MIN_NODE_VERSION_DSH_0_2_3`, `NODE_RANGE_DSH_0_2_3` (`^24.22.3 || >=26.13.1`) and `nodeRangeForDsh()` in `src/compat.js`, and updated `isSupportedNode` / `doctor` / `diagnose` in `bin/cli.mjs` to enforce strict semver matching against the full Node.js range required by DSH `0.2.3-alpha.2+` / `0.3.0+`.
 
 ### Fixed
 
 - `client-src/types/dsh.ts`: `interrupted()` now recognizes DSH `0.3.0` structured tool cancellation error codes (`ABORTED`, `ABORTED_BEFORE_DISPATCH`) in addition to `interrupted`, preserving graceful interrupted-generation previews and regeneration buttons.
-- `scripts/e2e/browser.mjs`: extended Check 18 wait timeout when DSH's dedicated Plugin Manager panel (`[data-plugin-panel]`) is loading asynchronously so plugin inventory verification passes reliably on slower Windows runs.
+- `scripts/e2e/browser.mjs`: Check 18 now dynamically detects DSH's dedicated Plugin Manager panel (`[data-plugin-panel]`), waits for `aria-busy` loading to settle (up to 25 s) without slowing pre-0.2.2 skips, and fails instead of silently skipping if the dedicated panel never lists the plugin.
 
 ## [0.2.17]
 

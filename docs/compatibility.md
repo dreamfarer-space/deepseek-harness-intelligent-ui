@@ -4,7 +4,8 @@
 
 | Plugin | DeepSeek Harness (`@deepseek-ai/dsh`) | Node.js | OS |
 |---|---|---|---|
-| 0.2.x | `>=0.1.7-rc.1 <0.4.0` (0.1.7 – 0.3.x, prereleases included) | ≥ 22.13 for the plugin; DSH 0.2.2 – 0.2.3-alpha.1 requires ≥ 24.9; DSH ≥ 0.2.3-alpha.2 / 0.3.0 requires `^24.22.3` or `>=26.13.1` | Windows, Linux, macOS |
+| ≥ 0.2.18 (unreleased / `main`) | `>=0.1.7-rc.1 <0.4.0-0` (0.1.7 – 0.3.x, prereleases included) | ≥ 22.13 for the plugin; DSH 0.2.2 – 0.2.3-alpha.1 requires `>=24.9.0`; DSH ≥ 0.2.3-alpha.2 / 0.3.0 requires `^24.22.3 \|\| >=26.13.1` | Windows, Linux, macOS |
+| 0.2.0 – 0.2.17 | `>=0.1.7-rc.1 <0.3.0-0` (0.1.7 – 0.2.x, prereleases included) | ≥ 22.13 for the plugin; DSH ≥ 0.2.2 requires `>=24.9.0` | Windows, Linux, macOS |
 | 0.1.0 | `0.2.0-rc.1` only (installed from a checkout as `dsh-intelligent-ui`) | ≥ 22.13 | Windows |
 
 DSH enforces the range itself. Before it adds a plugin to a profile, its plugin manager checks the plugin's `@deepseek-ai/dsh*` `peerDependencies` against the running DSH (`evaluatePluginCompatibility`, prereleases included). A version outside the range is refused with `… is incompatible with dsh X`, and nothing is installed. `npx deepseek-harness-intelligent-ui doctor` reports the same result before you try.
@@ -71,6 +72,8 @@ Each release also installs the **published** package from npm on all three OSes 
 
 ### Local verification on Windows (2026-12-12, Node 24.22.2, plugin 0.2.17 + 0.3.x compat tarball)
 
+> Note: this local Windows machine ran Node `24.22.2` (one patch below upstream DSH `>=0.2.3-alpha.2`'s `^24.22.3 || >=26.13.1` engine floor; `npm` emits `EBADENGINE` and `doctor` flags it as expected). Compliant Node `24.22.3+` verification runs in GitHub Actions CI (`workflow_dispatch` / nightly `next` & `alpha` jobs).
+
 | DSH (cordis) | Install smoke test (9 checks) | Browser E2E (incl. PTC `17a`/`17b` & Plugin Manager `18`) | DSH extension E2E |
 |---|---|---|---|
 | 0.2.2-rc.1 (cordis 4.1.0) | pass | — | — |
@@ -92,6 +95,6 @@ Linux and macOS results come from the GitHub Actions matrix.
 1. Install it locally. To leave your global `dsh` alone, use a scratch prefix: `npm i -g --prefix /tmp/dsh-x @deepseek-ai/dsh@<v>`.
 2. Run `DSH_BIN=/tmp/dsh-x/bin/dsh npm run smoke` and `DSH_BIN=… npm run e2e:all`.
 3. If the version falls outside the range (for example 0.4.x), widen `SUPPORTED_DSH_RANGE` in `src/compat.js` and the matching `peerDependencies` in `package.json`. `tests/compat.test.js` fails until they agree.
-4. Add the version to `TESTED_DSH_VERSIONS` in `src/compat.js` and to the `compat` matrix in `.github/workflows/ci.yml`.
+4. Add the version to `TESTED_DSH_VERSIONS` in `src/compat.js` (and, if it should be pinned directly in CI, to the `compat` matrix in `.github/workflows/ci.yml`).
 5. If a DSH API changed, fix it with feature detection at the call site, not with version checks. Client slots are injected lazily (`ctx.slots.inject`), and the system-prompt section is optional.
 6. Release a minor version.
