@@ -14,7 +14,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import semver from 'semver'
 import { MIN_NODE_VERSION, SUPPORTED_DSH_RANGE, minNodeVersionForDsh } from '../src/compat.js'
-import { assertNoSecrets, redact } from '../src/redact.js'
+import { DEFAULTS as INTELLIGENT_UI_DEFAULTS } from '../src/config.js'
+import { assertNoSecrets, findLeaks, redact } from '../src/redact.js'
 import { RESOURCE_MODE } from '../src/resource-mode.js'
 
 const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'))
@@ -194,12 +195,321 @@ export function planCommand(opts, env = process.env) {
   return null
 }
 
+const SAFE_DIST_TAG_RE = /^(?:latest|next|alpha|beta|rc|canary|stable|experimental)$/i
+const SAFE_WORKSPACE_SPEC_RE = /^workspace:(?:\*|\^|~|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/
+const SAFE_NPM_ALIAS_RE = /^npm:(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+@(?:[~^]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?|latest|next|alpha|beta|rc|canary)$/i
+const SAFE_SEMVER_CHARS_RE = /^[0-9A-Za-z^~<>=.*|\s-]+$/
+const SAFE_IDENTIFIER_RE = /^[\w@./:-]+$/
+
+/**
+ * Sanitize a single package.json dependency specifier via an allowlist.
+ * Keeps safe registry version specifiers; replaces URLs, local paths, and other
+ * non-registry specifiers with safe placeholders.
+ * @param {unknown} spec
+ * @returns {string}
+ */
+export function sanitizeDependencySpec(spec) {
+  if (typeof spec !== 'string') return '[non-string-spec]'
+  const trimmed = spec.trim()
+  if (!trimmed) return '[empty-spec]'
+  if (
+    SAFE_DIST_TAG_RE.test(trimmed) ||
+    SAFE_WORKSPACE_SPEC_RE.test(trimmed) ||
+    SAFE_NPM_ALIAS_RE.test(trimmed) ||
+    (SAFE_SEMVER_CHARS_RE.test(trimmed) && (semver.valid(trimmed) !== null || semver.validRange(trimmed) !== null))
+  ) {
+    return trimmed
+  }
+  if (/:\/\//.test(trimmed)) return '[redacted-url]'
+  if (/^(?:file|link|portal):/i.test(trimmed) || /^(?:\.\.?[\\/]|[\\/]|~[\\/]|[A-Za-z]:[\\/])/.test(trimmed)) {
+    return '[local-path]'
+  }
+  return '[non-registry-spec]'
+}
+
+/**
+ * Allowlist-serialize a profile's package.json `dependencies` map.
+ * @param {unknown} deps
+ * @returns {Record<string, string> | null}
+ */
+export function sanitizeDependencies(deps) {
+  if (!deps || typeof deps !== 'object' || Array.isArray(deps)) return null
+  const out = {}
+  for (const [name, spec] of Object.entries(deps)) {
+    out[String(name)] = sanitizeDependencySpec(spec)
+  }
+  return out
+}
+
+function stripInlineComment(raw) {
+  let inSingle = false
+  let inDouble = false
+  let escaped = false
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (escaped) { escaped = false; continue }
+    if (inDouble && ch === '\\') { escaped = true; continue }
+    if (!inDouble && ch === '\'') { inSingle = !inSingle; continue }
+    if (!inSingle && ch === '"') { inDouble = !inDouble; continue }
+    if (!inSingle && !inDouble && ch === '#' && (i === 0 || /\s/.test(raw[i - 1]))) {
+      return raw.slice(0, i).trimEnd()
+    }
+  }
+  if (inSingle || inDouble) throw new Error('unterminated quoted string')
+  return raw.trimEnd()
+}
+
+function parseYamlScalar(raw) {
+  const s = stripInlineComment(raw).trim()
+  if (s === '') return ''
+  if (s === '[]') return []
+  if (s === '{}') return {}
+  if (s.startsWith('"')) {
+    if (!s.endsWith('"') || s.length < 2) throw new Error('unterminated double-quoted string')
+    return JSON.parse(s)
+  }
+  if (s.startsWith('\'')) {
+    if (!s.endsWith('\'') || s.length < 2) throw new Error('unterminated single-quoted string')
+    return s.slice(1, -1).replace(/''/g, '\'')
+  }
+  if (s.startsWith('[') && s.endsWith(']')) {
+    const inner = s.slice(1, -1).trim()
+    if (!inner) return []
+    if (/[[{}]/.test(inner)) throw new Error('nested flow collection unsupported')
+    return inner.split(',').map(part => parseYamlScalar(part))
+  }
+  if (/^[&*!|>%{}\[\]]/.test(s)) throw new Error('unsupported yaml syntax')
+  if (s === 'true') return true
+  if (s === 'false') return false
+  if (s === 'null' || s === '~') return null
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(s)) return Number(s)
+  if (/[{}[\]]/.test(s)) throw new Error('unsupported flow syntax')
+  return s
+}
+
+function splitKeyValue(text) {
+  let inSingle = false
+  let inDouble = false
+  let escaped = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (escaped) { escaped = false; continue }
+    if (inDouble && ch === '\\') { escaped = true; continue }
+    if (!inDouble && ch === '\'') { inSingle = !inSingle; continue }
+    if (!inSingle && ch === '"') { inDouble = !inDouble; continue }
+    if (!inSingle && !inDouble && ch === ':' && (i + 1 === text.length || /\s/.test(text[i + 1]))) {
+      const rawKey = text.slice(0, i).trim()
+      if (!rawKey) throw new Error('empty mapping key')
+      const key = (rawKey.startsWith('"') || rawKey.startsWith('\'')) ? String(parseYamlScalar(rawKey)) : rawKey
+      if (key === '<<') throw new Error('merge key unsupported')
+      return { key, rest: text.slice(i + 1).trim() }
+    }
+  }
+  return null
+}
+
+function parseSafeYamlSubset(rawText) {
+  const rawLines = rawText.split(/\r?\n/)
+  const tokens = []
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]
+    if (/^\t/.test(line)) throw new Error('tabs in indentation unsupported')
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    if (/^(?:%YAML|%TAG|---|\.\.\.)(?:\s|$)/.test(trimmed)) throw new Error('yaml directive unsupported')
+    const indent = line.length - line.trimStart().length
+    if (/\t/.test(line.slice(0, indent))) throw new Error('mixed tab indentation unsupported')
+    tokens.push({ indent, text: trimmed })
+  }
+  if (tokens.length === 0) return []
+
+  let pos = 0
+
+  function parseBlock(minIndent) {
+    if (pos >= tokens.length || tokens[pos].indent < minIndent) return null
+    const indent = tokens[pos].indent
+    if (tokens[pos].text === '-' || tokens[pos].text.startsWith('- ')) {
+      return parseSequence(indent)
+    }
+    return parseMapping(indent)
+  }
+
+  function parseSequence(seqIndent) {
+    const items = []
+    while (pos < tokens.length && tokens[pos].indent === seqIndent) {
+      const t = tokens[pos].text
+      if (t !== '-' && !t.startsWith('- ')) break
+      pos++
+      const afterDash = t === '-' ? '' : t.slice(2).trim()
+      if (!afterDash || afterDash.startsWith('#')) {
+        if (pos < tokens.length && tokens[pos].indent > seqIndent) {
+          items.push(parseBlock(seqIndent + 1))
+        } else {
+          items.push(null)
+        }
+        continue
+      }
+      const kv = splitKeyValue(afterDash)
+      if (kv) {
+        const obj = {}
+        const itemIndent = seqIndent + 2
+        if (kv.rest === '' || kv.rest.startsWith('#')) {
+          if (pos < tokens.length && tokens[pos].indent > seqIndent) {
+            obj[kv.key] = parseBlock(seqIndent + 1)
+          } else {
+            obj[kv.key] = null
+          }
+        } else {
+          obj[kv.key] = parseYamlScalar(kv.rest)
+        }
+        if (pos < tokens.length && tokens[pos].indent >= itemIndent) {
+          const siblingIndent = tokens[pos].indent
+          const restMap = parseMapping(siblingIndent)
+          Object.assign(obj, restMap)
+        }
+        items.push(obj)
+      } else {
+        items.push(parseYamlScalar(afterDash))
+      }
+    }
+    return items
+  }
+
+  function parseMapping(mapIndent) {
+    const obj = {}
+    while (pos < tokens.length && tokens[pos].indent === mapIndent) {
+      const t = tokens[pos].text
+      if (t === '-' || t.startsWith('- ')) break
+      const kv = splitKeyValue(t)
+      if (!kv) throw new Error('expected mapping entry')
+      pos++
+      if (kv.rest === '' || kv.rest.startsWith('#')) {
+        if (pos < tokens.length && tokens[pos].indent > mapIndent) {
+          obj[kv.key] = parseBlock(mapIndent + 1)
+        } else {
+          obj[kv.key] = null
+        }
+      } else {
+        obj[kv.key] = parseYamlScalar(kv.rest)
+      }
+    }
+    return obj
+  }
+
+  const root = parseBlock(0)
+  if (pos !== tokens.length) throw new Error('unexpected trailing yaml content')
+  return root
+}
+
+function sanitizeOriginUrl(value) {
+  if (typeof value !== 'string') return '[redacted]'
+  try {
+    const u = new URL(value.trim())
+    if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return '[redacted]'
+    if (u.pathname !== '/' && u.pathname !== '') return '[redacted]'
+    return u.origin
+  } catch {
+    return '[redacted]'
+  }
+}
+
+function sanitizeIntelligentUiConfigValue(key, value) {
+  if (typeof value === 'boolean' || typeof value === 'number' || value === null) return value
+  if (key === 'cdnAllowlist' || key === 'openLinkAllowedOrigins' || key === 'mediaAllowedOrigins') {
+    return Array.isArray(value) ? value.map(sanitizeOriginUrl) : '[redacted]'
+  }
+  if (key === 'mapTileUrl') {
+    if (typeof value !== 'string') return '[redacted]'
+    const trimmed = value.trim()
+    if (!trimmed) return ''
+    try {
+      const u = new URL(trimmed)
+      if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return '[redacted-url]'
+      return `${u.origin}${u.pathname}`
+    } catch {
+      return '[redacted-url]'
+    }
+  }
+  if (key === 'mapTileAttribution') {
+    return typeof value === 'string' ? value.slice(0, 120) : '[redacted]'
+  }
+  return '[redacted]'
+}
+
+function summarizePluginEntry(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    throw new Error('invalid plugin entry')
+  }
+  const out = {}
+  if (typeof entry.id === 'string') {
+    out.id = SAFE_IDENTIFIER_RE.test(entry.id) ? entry.id : '[redacted]'
+  }
+  if (typeof entry.name === 'string') {
+    out.name = SAFE_IDENTIFIER_RE.test(entry.name) ? entry.name : '[redacted]'
+  }
+  if (typeof entry.disabled === 'boolean') {
+    out.disabled = entry.disabled
+  }
+  const isIntelligentUi = entry.id === 'intelligent-ui' || entry.name === pkg.name || entry.name === LEGACY_NAME
+  if (entry.config && typeof entry.config === 'object' && !Array.isArray(entry.config)) {
+    out.configKeys = Object.keys(entry.config)
+    const safeConfig = {}
+    for (const [k, v] of Object.entries(entry.config)) {
+      if (typeof v === 'boolean' || typeof v === 'number' || v === null) {
+        safeConfig[k] = v
+      } else if (isIntelligentUi && k in INTELLIGENT_UI_DEFAULTS) {
+        safeConfig[k] = sanitizeIntelligentUiConfigValue(k, v)
+      } else {
+        safeConfig[k] = '[redacted]'
+      }
+    }
+    out.config = safeConfig
+  }
+  return out
+}
+
+/**
+ * Parse `cordis.patch.yml` / `cordis.patch.yaml` via a zero-dependency YAML subset
+ * parser and emit only allowlisted plugin metadata. Fails closed to a safe metadata
+ * summary if the file uses unsupported YAML syntax or cannot be parsed.
+ * @param {string} rawText
+ * @param {string} fileName
+ */
+export function summarizeCordisPatch(rawText, fileName = 'cordis.patch.yml') {
+  const meta = {
+    file: fileName,
+    bytes: Buffer.byteLength(rawText, 'utf8'),
+    lines: rawText.split(/\r?\n/).length,
+  }
+  try {
+    const parsed = parseSafeYamlSubset(rawText)
+    if (!Array.isArray(parsed)) {
+      return { status: 'unparsed', ...meta, reason: 'unsupported-root-structure' }
+    }
+    const entries = parsed.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new Error('non-object patch entry')
+      }
+      if (Array.isArray(item.insert)) {
+        return { action: 'insert', entries: item.insert.map(summarizePluginEntry) }
+      }
+      if ('id' in item || 'name' in item || 'config' in item) {
+        return summarizePluginEntry(item)
+      }
+      return { action: 'other', keys: Object.keys(item) }
+    })
+    return { status: 'parsed', ...meta, entries }
+  } catch {
+    return { status: 'unparsed', ...meta, reason: 'unsupported-yaml-syntax' }
+  }
+}
+
 /**
  * Build a privacy-redacted diagnostic bundle suitable for attaching to GitHub issues.
- * Strips API keys, Bearer tokens, URL credentials and local home paths, then runs
- * a built-in zero-leak self-check before returning.
+ * Uses allowlist serialization for profile manifests and cordis patches, strips API keys,
+ * tokens, URL credentials and local home paths, and fails closed if any leak remains.
  */
-export function diagnose(opts, { run = defaultRun, env = process.env, nodeVersion = process.versions.node, home = homedir() } = {}) {
+export function diagnose(opts, { run = defaultRun, env = process.env, nodeVersion = process.versions.node, home = homedir(), _redact = redact, _findLeaks = findLeaks } = {}) {
   const report = doctor(opts, { run, env, nodeVersion })
   const pnpmRes = run('pnpm', ['--version'])
   const pnpmVersion = pnpmRes.status === 0 ? String(pnpmRes.stdout).trim() : null
@@ -208,19 +518,33 @@ export function diagnose(opts, { run = defaultRun, env = process.env, nodeVersio
   try {
     const manifest = JSON.parse(readFileSync(path.join(report.dir, 'package.json'), 'utf8'))
     if (manifest && typeof manifest.dependencies === 'object' && manifest.dependencies) {
-      profileDependencies = manifest.dependencies
+      profileDependencies = sanitizeDependencies(manifest.dependencies)
     }
   } catch { /* profile manifest absent or unreadable */ }
 
-  let patchPreview = null
+  let cordisPatch = null
   for (const candidate of ['cordis.patch.yml', 'cordis.patch.yaml']) {
     const file = path.join(report.dir, candidate)
     if (!existsSync(file)) continue
     try {
-      patchPreview = readFileSync(file, 'utf8').slice(0, 8000)
+      cordisPatch = summarizeCordisPatch(readFileSync(file, 'utf8'), candidate)
       break
     } catch { /* unreadable */ }
   }
+
+  const rawLegacy = installedSpec(report.dir, LEGACY_NAME)
+  const safeInstalled = report.installed ? sanitizeDependencySpec(report.installed) : null
+  const safeLegacy = rawLegacy ? sanitizeDependencySpec(rawLegacy) : null
+  const safeLines = report.lines.map((line) => {
+    let out = line
+    if (report.installed && safeInstalled && report.installed !== safeInstalled) {
+      out = out.split(report.installed).join(safeInstalled)
+    }
+    if (rawLegacy && safeLegacy && rawLegacy !== safeLegacy) {
+      out = out.split(rawLegacy).join(safeLegacy)
+    }
+    return out
+  })
 
   // Collect exact values of secret-like environment variables so redact() strips them if echoed anywhere
   const secretValues = Object.entries(env || {})
@@ -258,19 +582,25 @@ export function diagnose(opts, { run = defaultRun, env = process.env, nodeVersio
       dshVersion: report.dshVersion,
       requiredNodeVersion: minNodeVersionForDsh(report.dshVersion),
       pnpmVersion,
-      installed: report.installed,
-      legacyInstalled: installedSpec(report.dir, LEGACY_NAME),
-      lines: report.lines,
+      installed: safeInstalled,
+      legacyInstalled: safeLegacy,
+      lines: safeLines,
     },
     profile: {
       dependencies: profileDependencies,
-      cordisPatchPreview: patchPreview,
+      cordisPatch,
     },
-    selfCheck: { zeroSecretLeaks: true },
+    selfCheck: { zeroSecretLeaks: false },
   }
 
-  const sanitized = redact(rawBundle, secretValues, { home })
+  const sanitized = _redact(rawBundle, secretValues, { home })
+  const candidateJson = JSON.stringify(sanitized, null, 2)
+  const leaks = _findLeaks(candidateJson, secretValues, { checkHomePath: true, home })
+  sanitized.selfCheck = { zeroSecretLeaks: leaks.length === 0 }
   const json = JSON.stringify(sanitized, null, 2)
+  if (leaks.length > 0) {
+    throw new Error(`Refusing to write the report: it still contains a credential (${leaks.join(', ')}).`)
+  }
   assertNoSecrets(json, secretValues, { checkHomePath: true, home })
   return { bundle: sanitized, json }
 }
@@ -279,7 +609,7 @@ export function diagnose(opts, { run = defaultRun, env = process.env, nodeVersio
  * @param {string[]} argv
  * @returns {number} exit code
  */
-export function main(argv, { run = defaultRun, env = process.env, log = console.log, error = console.error, nodeVersion } = {}) {
+export function main(argv, { run = defaultRun, env = process.env, log = console.log, error = console.error, nodeVersion, home, _redact, _findLeaks } = {}) {
   let opts
   try {
     opts = parseArgs(argv)
@@ -292,16 +622,28 @@ export function main(argv, { run = defaultRun, env = process.env, log = console.
   if (opts.version) { log(pkg.version); return 0 }
 
   if (opts.command === 'diagnose') {
-    const { json } = diagnose(opts, { run, env, ...(nodeVersion ? { nodeVersion } : {}) })
-    if (opts.out) {
-      const target = path.resolve(opts.out)
-      mkdirSync(path.dirname(target), { recursive: true })
-      writeFileSync(target, `${json}\n`, 'utf8')
-      log(`Wrote redacted diagnostic bundle to ${opts.out}`)
-    } else {
-      log(json)
+    try {
+      const { json } = diagnose(opts, {
+        run,
+        env,
+        ...(nodeVersion ? { nodeVersion } : {}),
+        ...(home ? { home } : {}),
+        ...(_redact ? { _redact } : {}),
+        ...(_findLeaks ? { _findLeaks } : {}),
+      })
+      if (opts.out) {
+        const target = path.resolve(opts.out)
+        mkdirSync(path.dirname(target), { recursive: true })
+        writeFileSync(target, `${json}\n`, 'utf8')
+        log(`Wrote redacted diagnostic bundle to ${opts.out}`)
+      } else {
+        log(json)
+      }
+      return 0
+    } catch (e) {
+      error(`${pkg.name}: ${e instanceof Error ? e.message : String(e)}`)
+      return 1
     }
-    return 0
   }
 
   log(`${pkg.name} ${pkg.version} — checking environment (profile: ${opts.profile})`)

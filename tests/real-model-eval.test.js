@@ -13,6 +13,7 @@ import { Conversation } from '../scripts/eval/conversation.mjs'
 import { API_GROUPS, API_SCENARIOS, HELDOUT_IDS, countSchemaRetries, runApiStage } from '../scripts/eval/api-stage.mjs'
 import { ASSERTION_VERSION } from '../scripts/eval/assertions.mjs'
 import { assertNoSecrets, compareModelReports, percentile, redact, summarize, summarizeCalibration, timing, toMarkdown } from '../scripts/eval/report.mjs'
+import { findLeaks } from '../src/redact.js'
 import { createDistractorTools } from '../scripts/eval/extended-scenarios.mjs'
 import { imageDiff, imageStats } from '../scripts/eval/png.mjs'
 
@@ -366,6 +367,61 @@ describe('report helpers', () => {
     expect(() => assertNoSecrets(`{"x":"${secret}"}`)).toThrow(/credential/)
     expect(() => assertNoSecrets('{"x":"my-own-key-1"}', ['my-own-key-1'])).toThrow(/credential/)
     expect(() => assertNoSecrets('{"x":"[redacted]"}', ['my-own-key-1'])).not.toThrow()
+  })
+
+  it('scrubs expanded secret formats, object keys, and Windows home path variants, and detects JSON-escaped leaks', () => {
+    const winHome = 'C:\\Users\\Alice'
+    const ghClassic = ['ghp', '0123456789abcdefghijklmnopqrstuvwxyz'].join('_')
+    const input = {
+      ghClassic,
+      ghFine: ['github', 'pat', '11AAAAAA0123456789', 'abcdefghijklmnop'].join('_'),
+      aws: ['AKIA', 'IOSFODNN7EXAMPLE'].join(''),
+      google: ['AIza', 'SyDummyGoogleApiKey1234567890abc'].join(''),
+      slack: ['xoxb', '1234567890', '123456789012', 'abcdefghij1234'].join('-'),
+      npm: ['npm', '0123456789abcdefghijklmnopqrstuvwxyz'].join('_'),
+      gitlab: ['glpat', '0123456789abcdefghij'].join('-'),
+      hf: ['hf', '0123456789abcdefghijklmnop'].join('_'),
+      webhook: ['whsec', '0123456789abcdef0123456789'].join('_'),
+      jwt: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'SyntheticSig12345'].join('.'),
+      basic: 'Basic dXNlcjpzdXBlcnNlY3JldHBhc3N3b3Jk',
+      tokenHeader: 'Token tok_header_secret_12345678',
+      pem: ['-----BEGIN RSA PRIVATE KEY-----', 'MIIEowIBAAKCAQEAtest', '-----END RSA PRIVATE KEY-----'].join('\n'),
+      pgUri: 'postgres://admin:pgSecret123@db.local:5432/app',
+      redisUri: 'redis://:redisSecret123@cache.local:6379/0',
+      query: 'https://api.example.com/v1?access_token=at_123&refresh_token=rt_456&client_secret=cs_789&id_token=id_000&sig=s_111&signature=sg_222&x-api-key=xk_333',
+      winPaths: ['C:\\Users\\Alice\\a', 'c:\\Users\\Alice\\b', 'C:/Users/Alice/c', 'C:\\\\Users\\\\Alice\\\\d'],
+      [`key-with-${ghClassic}`]: 'ok',
+    }
+    const scrubbed = redact(input, [], { home: winHome })
+    const serialized = JSON.stringify(scrubbed)
+    expect(findLeaks(serialized, [], { checkHomePath: true, home: winHome })).toEqual([])
+    expect(scrubbed.winPaths).toEqual(['~\\a', '~\\b', '~/c', '~\\\\d'])
+    expect(serialized).not.toContain('ghp_0123456789')
+
+    // Independent findLeaks checks: JSON-escaped Windows home paths (native & lowercase)
+    const escapedWinJson = JSON.stringify({ path: 'C:\\Users\\Alice\\secret\\file.txt' })
+    expect(findLeaks(escapedWinJson, [], { checkHomePath: true, home: winHome })).toContain('home-path')
+    const lowerWinJson = JSON.stringify({ path: 'c:\\users\\alice\\secret\\file.txt' })
+    expect(findLeaks(lowerWinJson, [], { checkHomePath: true, home: winHome })).toContain('home-path')
+    expect(() => assertNoSecrets(escapedWinJson, [], { checkHomePath: true, home: winHome })).toThrow(/home-path/)
+
+    // Independent findLeaks checks: sensitive key-value assignments & high-entropy tokens
+    expect(findLeaks('client_secret: "my_super_secret_value_123"')).toContain('sensitive-assignment')
+    expect(findLeaks('{"token":"9fK2mP8qR4vW7xZ1bN5cT0yL3hJ6dS8a"}')).toContain('high-entropy-token')
+
+    // No false positives on legitimate semver, timestamps, UUIDs, package names, or URLs
+    const safeDiagnostic = JSON.stringify({
+      schemaVersion: 1,
+      generatedAt: '2026-12-12T07:23:51.123Z',
+      plugin: { name: 'deepseek-harness-intelligent-ui', version: '0.2.17', supportedDshRange: '>=0.1.7-rc.1 <0.3.0-0' },
+      envFlags: { hasDeepSeekApiKey: true },
+      requestId: 'f60d5fa9-4eba-4645-8d6b-44c8da54f17d',
+      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a9/Kinkaku-ji_Kyoto.jpg/640px-Kinkaku-ji_Kyoto.jpg',
+      youtube: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      selfCheck: { zeroSecretLeaks: true },
+    })
+    expect(findLeaks(safeDiagnostic, [], { checkHomePath: true, home: winHome })).toEqual([])
+    expect(() => assertNoSecrets(safeDiagnostic, [], { checkHomePath: true, home: winHome })).not.toThrow()
   })
 
   it('renders separate layers and the historical snapshot in Markdown', () => {

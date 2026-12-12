@@ -7,16 +7,145 @@
  */
 import os from 'node:os';
 
-const SECRET_PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{16,}/g,
-  /\b(Bearer)\s+[A-Za-z0-9._-]{12,}/gi,
-  /([?&](?:token|key|api_key|apikey|secret|password|auth)=)[^&\s"'#]+/gi,
-  /(https?:\/\/)[^/\s@:]+:[^/\s@]+@/gi,
+const QUERY_SECRET_KEYS = 'token|key|api_key|apikey|secret|password|auth|access_token|refresh_token|client_secret|id_token|sig|signature|x-api-key';
+
+const SECRET_REPLACEMENTS = [
+  // PEM private keys (full block first, then any truncated header line)
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[redacted]'],
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^\r\n]*/g, '[redacted]'],
+  // Provider-prefixed keys & tokens
+  [/\bsk-[A-Za-z0-9_-]{16,}/g, '[redacted]'],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, '[redacted]'],
+  [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '[redacted]'],
+  [/\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g, '[redacted]'],
+  [/\bAIza[0-9A-Za-z_-]{20,}/g, '[redacted]'],
+  [/\bxox[baprs]-[0-9A-Za-z-]{10,}/g, '[redacted]'],
+  [/\bnpm_[A-Za-z0-9]{20,}/g, '[redacted]'],
+  [/\bglpat-[A-Za-z0-9_-]{16,}/g, '[redacted]'],
+  [/\bhf_[A-Za-z0-9]{16,}/g, '[redacted]'],
+  [/\bwhsec_[A-Za-z0-9_-]{16,}/g, '[redacted]'],
+  // Bare JWTs (header.payload.signature)
+  [/\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}/g, '[redacted]'],
+  // Authorization headers (Bearer, Basic, Token)
+  [/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{12,}/gi, '$1 [redacted]'],
+  // Extended URL query parameters
+  [new RegExp(`([?&](?:${QUERY_SECRET_KEYS})=)[^&\\s"'#]+`, 'gi'), '$1[redacted]'],
+  // Generic URI credentials across schemes (e.g. https://, postgres://, redis://:pass@, git+https://)
+  [/([a-z][a-z0-9+.-]*:\/\/)[^/\s@:]*:[^/\s@]+@/gi, '$1[redacted]@'],
 ];
 
+const LEAK_DETECTORS = [
+  ['private-key', /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/],
+  ['api-key', /\bsk-[A-Za-z0-9_-]{16,}/],
+  ['github-token', /\b(?:github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})/],
+  ['aws-access-key', /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/],
+  ['google-api-key', /\bAIza[0-9A-Za-z_-]{20,}/],
+  ['slack-token', /\bxox[baprs]-[0-9A-Za-z-]{10,}/],
+  ['npm-token', /\bnpm_[A-Za-z0-9]{20,}/],
+  ['gitlab-token', /\bglpat-[A-Za-z0-9_-]{16,}/],
+  ['huggingface-token', /\bhf_[A-Za-z0-9]{16,}/],
+  ['webhook-secret', /\bwhsec_[A-Za-z0-9_-]{16,}/],
+  ['jwt-token', /\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}/],
+  ['auth-header', /\b(?:Bearer|Basic|Token)\s+(?!\[redacted\])[A-Za-z0-9._~+/=-]{12,}/i],
+  ['url-query-token', new RegExp(`[?&](?:${QUERY_SECRET_KEYS})=(?!\\[redacted\\])[^&\\s"'#]+`, 'i')],
+  ['url-credentials', /[a-z][a-z0-9+.-]*:\/\/(?!\[redacted\]@)[^/\s@:]*:[^/\s@]+@/i],
+];
+
+const SENSITIVE_ASSIGNMENT_RE = /(?<![A-Za-z0-9_-])["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|bot[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|webhook[_-]?secret|password|passwd|session[_-]?secret|signing[_-]?secret|bearer[_-]?token)["']?\s*[:=]\s*["']?(?!\[redacted\]|<redacted>|REDACTED|true\b|false\b|null\b)([A-Za-z0-9._~+/=-]{8,})/i;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isWindowsPath(p) {
+  return /^[A-Za-z]:[\\/]/.test(p);
+}
+
 /**
- * Remove credentials, Bearer tokens, URL basic-auth / query tokens, and local
- * home directory paths from every string in `value`.
+ * Build deduplicated home path variants sorted longest-first so escaped forms
+ * (`C:\\Users\\Alice`) match before unescaped forms (`C:\Users\Alice`).
+ */
+function homePathMatchers(home) {
+  if (typeof home !== 'string') return [];
+  const trimmed = home.replace(/[\\/]+$/, '');
+  if (trimmed.length <= 3) return [];
+  const posix = trimmed.replace(/\\/g, '/');
+  const win = trimmed.replace(/\//g, '\\');
+  const escaped = win.replace(/\\/g, '\\\\');
+  const variants = [...new Set([trimmed, posix, win, escaped].filter(v => v.length > 3))]
+    .sort((a, b) => b.length - a.length);
+  const flags = isWindowsPath(trimmed) ? 'gi' : 'g';
+  return variants.map(v => ({
+    variant: v,
+    replaceRe: new RegExp(escapeRegExp(v), flags),
+    testRe: new RegExp(escapeRegExp(v), isWindowsPath(trimmed) ? 'i' : ''),
+  }));
+}
+
+function shannonEntropy(str) {
+  const counts = new Map();
+  for (const ch of str) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  let entropy = 0;
+  for (const c of counts.values()) {
+    const p = c / str.length;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
+}
+
+function hasHighEntropyToken(text) {
+  const re = /\b[A-Za-z0-9_-]{32,}\b/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const token = m[0];
+    const before = m.index > 0 ? text.slice(Math.max(0, m.index - 4), m.index) : '';
+    // Skip URL path segments and query video/resource IDs
+    if (before.endsWith('/') || before.endsWith('://') || before.endsWith('v=')) continue;
+    if (UUID_RE.test(token)) continue;
+    let classes = 0;
+    if (/[a-z]/.test(token)) classes++;
+    if (/[A-Z]/.test(token)) classes++;
+    if (/[0-9]/.test(token)) classes++;
+    if (classes < 3) continue;
+    if (shannonEntropy(token) >= 4.0) return true;
+  }
+  return false;
+}
+
+function collectJsonStrings(value, out) {
+  if (typeof value === 'string') {
+    out.push(value);
+  } else if (Array.isArray(value)) {
+    for (const item of value) collectJsonStrings(item, out);
+  } else if (value && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) {
+      out.push(k);
+      collectJsonStrings(v, out);
+    }
+  }
+}
+
+function buildScanViews(text) {
+  const views = [text];
+  if (text.includes('\\\\')) {
+    views.push(text.replace(/\\\\/g, '\\'));
+  }
+  try {
+    const parsed = JSON.parse(text);
+    const strings = [];
+    collectJsonStrings(parsed, strings);
+    if (strings.length > 0) views.push(strings.join('\n'));
+  } catch {
+    // Not a standalone JSON document (e.g. Markdown or concatenated output)
+  }
+  return views;
+}
+
+/**
+ * Remove credentials, auth headers, URL credentials / query tokens, and local
+ * home directory paths from every string and object key in `value`.
  * @param {unknown} value
  * @param {readonly string[]} [secrets] - exact values to strip (length >= 8).
  * @param {{ home?: string }} [options]
@@ -24,16 +153,14 @@ const SECRET_PATTERNS = [
 export function redact(value, secrets = [], options = {}) {
   const known = secrets.filter(s => typeof s === 'string' && s.length >= 8);
   const home = options.home ?? os.homedir();
-  const homePosix = home.replace(/\\/g, '/');
+  const homeMatchers = homePathMatchers(home);
   const scrub = (s) => {
     for (const secret of known) s = s.split(secret).join('[redacted]');
-    s = s
-      .replace(SECRET_PATTERNS[0], '[redacted]')
-      .replace(SECRET_PATTERNS[1], '$1 [redacted]')
-      .replace(SECRET_PATTERNS[2], '$1[redacted]')
-      .replace(SECRET_PATTERNS[3], '$1[redacted]@');
-    if (home.length > 3) {
-      s = s.split(home).join('~').split(homePosix).join('~');
+    for (const [re, replacement] of SECRET_REPLACEMENTS) {
+      s = s.replace(re, replacement);
+    }
+    for (const { replaceRe } of homeMatchers) {
+      s = s.replace(replaceRe, '~');
     }
     return s;
   };
@@ -41,7 +168,7 @@ export function redact(value, secrets = [], options = {}) {
     if (typeof v === 'string') return scrub(v);
     if (Array.isArray(v)) return v.map(walk);
     if (v && typeof v === 'object') {
-      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [scrub(k), walk(x)]));
     }
     return v;
   };
@@ -50,28 +177,45 @@ export function redact(value, secrets = [], options = {}) {
 
 /**
  * Scan serialized text for residual credentials or (optionally) local home paths.
+ * Runs an independent verification pass over both raw text and JSON-unescaped strings.
  * @param {string} text
  * @param {readonly string[]} [secrets]
  * @param {{ checkHomePath?: boolean, home?: string }} [options]
  * @returns {string[]} list of leak kinds found (empty when clean).
  */
 export function findLeaks(text, secrets = [], options = {}) {
-  const leaks = [];
-  if (secrets.some(s => typeof s === 'string' && s.length >= 8 && text.includes(s))) {
-    leaks.push('explicit-secret');
+  const str = String(text ?? '');
+  const views = buildScanViews(str);
+  const leaks = new Set();
+
+  const known = secrets.filter(s => typeof s === 'string' && s.length >= 8);
+  if (known.some(s => views.some(v => v.includes(s)))) {
+    leaks.add('explicit-secret');
   }
-  if (/\bsk-[A-Za-z0-9_-]{16,}/.test(text)) leaks.push('api-key');
-  if (/\bBearer\s+(?!\[redacted\])[A-Za-z0-9._-]{12,}/i.test(text)) leaks.push('bearer-token');
-  if (/[?&](?:token|key|api_key|apikey|secret|password|auth)=(?!\[redacted\])[^&\s"'#]+/i.test(text)) leaks.push('url-query-token');
-  if (/https?:\/\/(?!\[redacted\]@)[^/\s@:]+:[^/\s@]+@/i.test(text)) leaks.push('url-credentials');
-  if (options.checkHomePath) {
-    const home = options.home ?? os.homedir();
-    const homePosix = home.replace(/\\/g, '/');
-    if (home.length > 3 && (text.includes(home) || text.includes(homePosix))) {
-      leaks.push('home-path');
+
+  for (const [kind, re] of LEAK_DETECTORS) {
+    if (views.some(v => re.test(v))) {
+      leaks.add(kind);
     }
   }
-  return leaks;
+
+  if (views.some(v => SENSITIVE_ASSIGNMENT_RE.test(v))) {
+    leaks.add('sensitive-assignment');
+  }
+
+  if (views.some(v => hasHighEntropyToken(v))) {
+    leaks.add('high-entropy-token');
+  }
+
+  if (options.checkHomePath) {
+    const home = options.home ?? os.homedir();
+    const matchers = homePathMatchers(home);
+    if (matchers.some(({ testRe }) => views.some(v => testRe.test(v)))) {
+      leaks.add('home-path');
+    }
+  }
+
+  return [...leaks];
 }
 
 /** Throw rather than write a report or diagnostic bundle that still contains a secret. */
