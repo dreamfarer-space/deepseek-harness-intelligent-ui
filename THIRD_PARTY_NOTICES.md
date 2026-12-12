@@ -22,7 +22,7 @@ Copyright (c) 2015 Espen Hovlandsdal. Permission is hereby granted, free of char
 
 ## idiomorph — 0BSD License
 
-https://github.com/bigskysoftware/idiomorph (v0.7.4). Its minified build is embedded in `client/client.js` and injected into widget preview frames.
+https://github.com/bigskysoftware/idiomorph (v0.8.0). Its minified build is embedded in `client/client.js` and injected into widget preview frames.
 
 Copyright (c) Big Sky Software. Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted. THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES.
 
