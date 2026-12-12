@@ -45,7 +45,7 @@ export interface MountedRenderer {
 
 const baseCss = [
   'html,body{margin:0;padding:0}',
-  '.diui-remote{padding:8px;background:var(--ui-bg);color:var(--ui-text);font:14px/1.5 var(--ui-font)}',
+  '.diui-remote{padding:8px;background:var(--ui-bg);color:var(--ui-text);font:14px/1.5 var(--ui-font);overflow-wrap:anywhere}',
   '.diui-remote-title{font-weight:500;margin:0 0 8px;color:var(--ui-text)}',
   '.diui-remote-error{padding:12px;color:var(--ui-error)}',
   '.diui-remote-widget{max-width:100%}',
@@ -70,20 +70,23 @@ function treeNodes(list: unknown): Map<string, UiNode> {
 }
 
 function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableUiArtifact; host: RendererHost; theme: 'light' | 'dark'; locale?: string }) {
-  useSyncExternalStore(subscribeCatalog, catalogRevision, catalogRevision)
+  const catalogVersion = useSyncExternalStore(subscribeCatalog, catalogRevision, catalogRevision)
   const definition = readDefinition(artifact.definition)
   const policy = useMemo(() => policyFromMeta({ policy: artifact.policy ?? DEFAULT_POLICY }), [artifact.policy])
   const guard = useMemo(() => new BridgeGuard({ policy, armDelayMs: 200, minIntervalMs: 1000 }), [policy])
   const activeLocale = locale || host.locale || 'en'
   const dict = activeLocale.toLowerCase().startsWith('zh') ? zh : en
-  const t = ((key: keyof typeof zh, vars?: Record<string, string | number>) => {
+  const t = useMemo<Translate>(() => ((key: keyof typeof zh, vars?: Record<string, string | number>) => {
     let v: string = dict[key] ?? en[key] ?? key
     for (const [name, value] of Object.entries(vars ?? {})) v = v.replace('{' + name + '}', String(value))
     return v
-  }) as Translate
+  }) as Translate, [dict])
   const vars = useMemo(() => themePalette(theme), [theme])
   const title = artifact.title || (artifact.kind === 'widget' ? 'Widget' : 'UI')
-  const treeValidation = artifact.kind === 'declarative' && definition ? validateTree(definition) : undefined
+  const treeValidation = useMemo(() => {
+    void catalogVersion
+    return artifact.kind === 'declarative' && definition ? validateTree(definition) : undefined
+  }, [artifact.kind, definition, catalogVersion])
   const invalid = !definition || (artifact.kind === 'declarative' && !treeValidation?.ok)
     || (artifact.kind === 'composition' && !Array.isArray(definition.blocks))
   const invalidMessage = !definition
@@ -136,12 +139,24 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
     [artifact.kind, blocks, definition],
   )
   const computed = useComputedContext(artifact.uiId, bindings, computedSpecs)
-  const env: RenderEnv = {
+  const env = useMemo<RenderEnv>(() => ({
     nodes, streaming: false, t, callId: artifact.uiId, policy,
     computed,
     controlled: host.controlled, sessionId: host.sessionId,
     send: text => host.sendPrompt(guard.admitPrompt(text)),
-  }
+  }), [nodes, t, artifact.uiId, policy, computed, host, guard])
+  const blockEnvs = useMemo(() => {
+    const out = new Map<string, RenderEnv>()
+    for (const block of blocks) {
+      if (block.type === 'catalog') {
+        const blockId = String(block.id)
+        if (!out.has(blockId)) {
+          out.set(blockId, { ...env, nodes: blockNodes.get(blockId) ?? new Map(), callId: `${artifact.uiId}#${blockId}` })
+        }
+      }
+    }
+    return out
+  }, [blocks, blockNodes, env, artifact.uiId])
   return (
     <div className="diui diui-remote" style={vars}>
       <div className="diui-remote-title">{title}</div>
@@ -153,7 +168,8 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
                 {blocks.map((block, i) => {
                   if (block.type === 'markdown') return <Markdown key={i} text={typeof block.text === 'string' ? block.text : ''} />
                   if (block.type === 'catalog') {
-                    return <div className="diui-render" key={i}>{renderNode(String(block.root), { ...env, nodes: blockNodes.get(String(block.id)) ?? new Map(), callId: `${artifact.uiId}#${String(block.id)}` })}</div>
+                    const blockId = String(block.id)
+                    return <div className="diui-render" key={i}>{renderNode(String(block.root), blockEnvs.get(blockId) ?? env)}</div>
                   }
                   if (block.type !== 'widget' || typeof block.html !== 'string' || block.html === '') return null
                   return (

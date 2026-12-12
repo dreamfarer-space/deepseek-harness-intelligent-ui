@@ -1,4 +1,4 @@
-import { useId, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { memo, useId, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { newRequestId, projectData } from '../../src/controlled/runtime.js'
 import { contextOf, type ControlledEnv, type DataRef } from '../controlled.ts'
 import { componentEntry, validateProps, validateComponentVersion } from '../../src/catalog/catalog.js'
@@ -49,28 +49,38 @@ export interface RenderEnv extends ControlledEnv {
   policy: WidgetPolicy
 }
 
+const EMPTY_TRAIL: ReadonlySet<string> = new Set()
+const EMPTY_ERRORS: readonly string[] = Object.freeze([])
+
 /** Render one node by id (recursively). */
-export function renderNode(id: string, env: RenderEnv, depth = 0, trail: ReadonlySet<string> = new Set()): ReactNode {
+export function renderNode(id: string, env: RenderEnv, depth = 0, trail: ReadonlySet<string> = EMPTY_TRAIL): ReactNode {
   return <CatalogNode key={id} id={id} env={env} depth={depth} trail={trail} />
 }
 
-function CatalogNode({ id, env, depth, trail }: { id: string; env: RenderEnv; depth: number; trail: ReadonlySet<string> }): ReactNode {
+const CatalogNode = memo(function CatalogNode({ id, env, depth, trail }: { id: string; env: RenderEnv; depth: number; trail: ReadonlySet<string> }): ReactNode {
   const node = env.nodes.get(id)
   const entry = useSyncExternalStore(subscribeCatalog, () => componentEntry(node?.type), () => componentEntry(node?.type))
+  const entryGeneration = entry?.generation
+  const validationErrors = useMemo(() => {
+    void entryGeneration
+    if (!node) return EMPTY_ERRORS
+    return [...validateProps(node.type, node.props), ...validateComponentVersion(node.type, node.componentVersion)]
+  }, [node, entryGeneration])
+  const nextTrail = useMemo(() => new Set(trail).add(id), [trail, id])
   if (!node) {
     if (env.stopped) return null
     return env.streaming ? <div key={id} className="diui-shimmer" /> : <div key={id} className="diui-node-error">{env.t('node.missing', { id })}</div>
   }
   if (trail.has(id) || depth > 24) return null
-  const errors = [...validateProps(node.type, node.props), ...validateComponentVersion(node.type, node.componentVersion)]
   const renderer = extensionRenderer(node.type)
-  if (entry?.propsSchema && !renderer) errors.push('Extension renderer unavailable')
+  const errors = entry?.propsSchema && !renderer
+    ? [...validationErrors, 'Extension renderer unavailable']
+    : validationErrors
   if (errors.length) {
     // Invalid installed extensions fail visibly, including interrupted previews.
     if (env.streaming && !node.type.includes('/')) return env.stopped ? null : <div key={id} className="diui-shimmer" />
     return <div key={id} className="diui-node-error" title={errors.join('\n')}>{env.t('node.invalid', { id, type: node.type })}</div>
   }
-  const nextTrail = new Set(trail).add(id)
   // Components consume resolved props: `{"$computed":"pct"}` becomes 85 and
   // `{{total}}` becomes its formatted text, in this node and its children.
   const shaped = env.computed ? resolveComputedProps(node, env.computed) : node
@@ -79,7 +89,7 @@ function CatalogNode({ id, env, depth, trail }: { id: string; env: RenderEnv; de
     : []
   if (renderer) return <ExtensionBoundary key={`${node.type}:${node.componentVersion}:${entry.generation}`}><ExtensionSurface renderer={renderer} node={shaped} env={env}>{kids}</ExtensionSurface></ExtensionBoundary>
   return <Component key={id} node={shaped} env={env}>{kids}</Component>
-}
+})
 
 function Component({ node, env, children }: { node: UiNode; env: RenderEnv; children: ReactNode[] }) {
   const p = (node.props ?? {}) as Record<string, any>
