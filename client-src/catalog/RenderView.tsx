@@ -20,6 +20,8 @@ export function indexNodes(list: unknown): Map<string, UiNode> {
   return map
 }
 
+const EMPTY_NODES: ReadonlyMap<string, UiNode> = new Map()
+
 interface Tree { title?: string; root?: string; nodes: Map<string, UiNode>; computed: readonly unknown[]; complete: boolean }
 
 /** Parse complete arguments, or salvage the finished components of a prefix. */
@@ -90,25 +92,11 @@ export function RenderView(props: ToolViewProps) {
   const title = tree?.title || t('render.title')
 
   const block = props.phase === 'result' ? props.block : undefined
-  if (block && refused(block)) {
-    return (
-      <Shell kind="render" title={title} state="error">
-        <Problem t={t} message={t('render.invalid')} detail={resultText(block)} />
-      </Shell>
-    )
-  }
   const stopped = !!block && (interrupted(block) || block.isError)
-  if (props.phase !== 'preparing' && !stopped && (!tree?.complete || tree.root === undefined)) {
-    return <Shell kind="render" title={title} state="error"><Problem t={t} message={t('render.malformed')} /></Shell>
-  }
-
   const settled = props.phase !== 'preparing' && !stopped
-  if (settled && latest && latest.version > 1) {
-    return <Shell kind="render" title={title} state="ready" status={t('patch.superseded', { version: latest.version })} />
-  }
-  const env: RenderEnv = {
+  const env = useMemo<RenderEnv>(() => ({
     controlled: props.controlled, sessionId: props.sessionId,
-    nodes: tree?.nodes ?? new Map(),
+    nodes: tree?.nodes ?? EMPTY_NODES,
     streaming: !settled,
     stopped,
     t,
@@ -121,6 +109,21 @@ export function RenderView(props: ToolViewProps) {
     send: settled
       ? async (text) => { await props.sendPrompt(guard.admitPrompt(text)) }
       : () => Promise.reject(new Error(t('render.notReady'))),
+  }), [props.controlled, props.sessionId, tree?.nodes, settled, stopped, t, props.callId, computed, policy, props.sendNewSessionPrompt, props.sendPrompt, guard])
+
+  if (block && refused(block)) {
+    return (
+      <Shell kind="render" title={title} state="error">
+        <Problem t={t} message={t('render.invalid')} detail={resultText(block)} />
+      </Shell>
+    )
+  }
+  if (props.phase !== 'preparing' && !stopped && (!tree?.complete || tree.root === undefined)) {
+    return <Shell kind="render" title={title} state="error"><Problem t={t} message={t('render.malformed')} /></Shell>
+  }
+
+  if (settled && latest && latest.version > 1) {
+    return <Shell kind="render" title={title} state="ready" status={t('patch.superseded', { version: latest.version })} />
   }
   const regenerate = async () => {
     setSending(true)

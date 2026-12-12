@@ -256,8 +256,9 @@ export function useComputedContext(
   publishedKeys: readonly string[] = EMPTY_KEYS,
 ): ComputedContext | undefined {
   const id = callId ?? ''
-  const revision = useUiStateRevision(callId)
   const spec = useMemo(() => mergeComputed(specs), [specs])
+  const active = spec.length > 0 || publishedKeys.length > 0 || bindings.size > 0
+  const revision = useUiStateRevision(callId, { sharedOnly: true, enabled: active })
   return useMemo(() => {
     // `revision` is the subscription: a broadcast bumps it and forces this memo
     // to read the new shared values. Recomputing is cheap (compiled formulas
@@ -266,7 +267,7 @@ export function useComputedContext(
     // No formulas means no values to resolve; a surface that still has to keep
     // publishing into the shared pool (a composition block) or exposes bound
     // keys gets a context so its bound controls stay live.
-    if (spec.length === 0 && publishedKeys.length === 0 && bindings.size === 0) return undefined
+    if (!active) return undefined
     // Field names are model-authored: `constructor`, `toString` and `__proto__`
     // are ordinary keys. A prototype-less target plus `defineProperty` keeps
     // them own data values instead of hitting Object.prototype.
