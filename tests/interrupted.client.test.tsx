@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { inTurn, resetInterruptedMemory, stashInterrupted } from '../client-src/interrupted.ts'
 import { en } from '../client-src/locales.ts'
 import { TurnTail } from '../client-src/TurnTail.tsx'
-import type { ToolViewProps } from '../client-src/types/dsh.ts'
+import { interrupted, type ToolViewProps } from '../client-src/types/dsh.ts'
 import { WidgetView } from '../client-src/widget/WidgetView.tsx'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -71,5 +71,21 @@ describe('interrupted UI calls', () => {
     // The follow-up turn the user starts right after stopping does not claim it.
     expect(inTurn(e, 1_800_000_000_000 + 1200, 1_800_000_000_000 + 4000)).toBe(false)
     expect(inTurn(e, 12, 13)).toBe(false)
+  })
+
+  it('recognizes both legacy interrupted and DSH 0.3.0 ABORTED tool error codes', () => {
+    const mk = (code?: string) => ({
+      kind: 'tool-result' as const,
+      callId: 'c1',
+      call: { name: 'ui_render_widget', argsRaw: '{}' },
+      content: [],
+      isError: true,
+      ...(code ? { error: { name: 'AbortError', code } } : {}),
+    })
+    expect(interrupted(mk('interrupted'))).toBe(true)
+    expect(interrupted(mk('ABORTED'))).toBe(true)
+    expect(interrupted(mk('ABORTED_BEFORE_DISPATCH'))).toBe(true)
+    expect(interrupted(mk('UNKNOWN_TOOL'))).toBe(false)
+    expect(interrupted(mk(undefined))).toBe(false)
   })
 })

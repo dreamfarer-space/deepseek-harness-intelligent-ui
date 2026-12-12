@@ -609,26 +609,52 @@ async function checkPtcAndPluginManager() {
         /^(插件|Plugins|已安装|Installed)$/i.test((el.textContent || '').trim()))
       tab?.click()
     })
-    await caption('18 · DSH 0.2.2 Plugin / Settings UI showing deepseek-harness-intelligent-ui active')
-    const pluginState = await waitFor(() => page.evaluate(() => {
-      const pkgCard = document.querySelector('[data-plugin-package="deepseek-harness-intelligent-ui"]')
-      if (pkgCard) {
-        const status = pkgCard.getAttribute('data-plugin-status') || ''
-        const text = (pkgCard.textContent || '').replace(/\s+/g, ' ').trim()
-        const active = status
-          ? /^(running|active|enabled)$/i.test(status)
-          : !/已禁用|未运行|异常|Disabled|Not running|Problem/i.test(text)
-        return { ok: active, detail: `${status ? `[${status}] ` : ''}${text}`.slice(0, 160) }
+    await caption('18 · DSH Plugin / Settings UI showing deepseek-harness-intelligent-ui active')
+    // DSH 0.2.2+/0.3.0+ Plugin Manager mounts `[data-plugin-panel]` and loads bundle metadata
+    // asynchronously (`aria-busy="true"`), which can take >10 s on Windows. Poll dynamically:
+    // keep the 10 s cap when no dedicated panel ever appears (pre-0.2.2 skips), extend to 25 s
+    // once `[data-plugin-panel]` / `[data-plugin-bar]` is detected, wait for `aria-busy` to
+    // settle before accepting an inactive state, and fail (rather than skip) if the dedicated
+    // panel never lists our plugin.
+    const started = Date.now()
+    let hasDedicatedPanel = false
+    let pluginState = null
+    let lastInactive = null
+    while (true) {
+      const snap = await page.evaluate(() => {
+        const panel = document.querySelector('[data-plugin-panel]')
+        const hasPanel = !!(panel || document.querySelector('[data-plugin-bar], [data-plugin-package]'))
+        const busy = panel?.getAttribute('aria-busy') === 'true'
+        const pkgCard = document.querySelector('[data-plugin-package="deepseek-harness-intelligent-ui"]')
+        if (pkgCard) {
+          const status = pkgCard.getAttribute('data-plugin-status') || ''
+          const text = (pkgCard.textContent || '').replace(/\s+/g, ' ').trim()
+          const active = status
+            ? /^(running|active|enabled)$/i.test(status)
+            : !/已禁用|未运行|异常|Disabled|Not running|Problem/i.test(text)
+          return { hasPanel, busy, entry: { ok: active, detail: `${status ? `[${status}] ` : ''}${text}`.slice(0, 160) } }
+        }
+        const entry = [...document.querySelectorAll('h2, h3, button, div, span, section, li')].find(el =>
+          /deepseek-harness-intelligent-ui|智能界面 Intelligent UI|DeepSeek Harness 智能 UI|DeepSeek Harness Intelligent UI/i.test((el.textContent || '').trim())
+          && (el.textContent || '').length < 240)
+        if (!entry) return { hasPanel, busy, entry: null }
+        const card = entry.closest('li, article, section, div') || entry
+        const text = (card.textContent || '').replace(/\s+/g, ' ').trim()
+        const active = !/已禁用|未运行|异常|Disabled|Not running|Problem/i.test(text)
+        return { hasPanel, busy, entry: { ok: active, detail: text.slice(0, 160) } }
+      }).catch(() => ({ hasPanel: false, busy: false, entry: null }))
+      if (snap.hasPanel) hasDedicatedPanel = true
+      if (snap.entry) {
+        if (snap.entry.ok || !snap.busy) { pluginState = snap.entry; break }
+        lastInactive = snap.entry
       }
-      const entry = [...document.querySelectorAll('h2, h3, button, div, span, section, li')].find(el =>
-        /deepseek-harness-intelligent-ui|智能界面 Intelligent UI|DeepSeek Harness 智能 UI|DeepSeek Harness Intelligent UI/i.test((el.textContent || '').trim())
-        && (el.textContent || '').length < 240)
-      if (!entry) return null
-      const card = entry.closest('li, article, section, div') || entry
-      const text = (card.textContent || '').replace(/\s+/g, ' ').trim()
-      const active = !/已禁用|未运行|异常|Disabled|Not running|Problem/i.test(text)
-      return { ok: active, detail: text.slice(0, 160) }
-    }), 10000)
+      const limit = hasDedicatedPanel ? 25000 : 10000
+      if (Date.now() - started >= limit) {
+        if (!pluginState && lastInactive) pluginState = lastInactive
+        break
+      }
+      await sleep(150)
+    }
     if (pluginState) {
       await page.evaluate(() => {
         const target = document.querySelector('[data-plugin-package="deepseek-harness-intelligent-ui"]')
@@ -640,6 +666,10 @@ async function checkPtcAndPluginManager() {
       check('18. DSH Settings / Plugin UI lists deepseek-harness-intelligent-ui as installed and active',
         pluginState.ok, pluginState.detail)
       await sleep(500)
+      await shot('21-plugin-manager.png')
+    } else if (hasDedicatedPanel) {
+      check('18. DSH Settings / Plugin UI lists deepseek-harness-intelligent-ui as installed and active',
+        false, 'Plugin Manager panel loaded without listing deepseek-harness-intelligent-ui')
       await shot('21-plugin-manager.png')
     } else {
       console.log('SKIP  18 · Plugin inventory entry not present in this DSH build')
