@@ -13,7 +13,7 @@ import { homedir, release } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import semver from 'semver'
-import { MIN_NODE_VERSION, SUPPORTED_DSH_RANGE, minNodeVersionForDsh } from '../src/compat.js'
+import { MIN_NODE_VERSION, SUPPORTED_DSH_RANGE, minNodeVersionForDsh, nodeRangeForDsh } from '../src/compat.js'
 import { assertNoSecrets, redact } from '../src/redact.js'
 import { RESOURCE_MODE } from '../src/resource-mode.js'
 
@@ -82,13 +82,15 @@ export function isSupportedDsh(version) {
 }
 
 /**
- * Check whether `version` satisfies the minimum Node.js requirement.
+ * Check whether `version` satisfies the minimum Node.js version or semver range.
  * @param {string} version
- * @param {string} [minVersion]
+ * @param {string} [requirement]
  */
-export function isSupportedNode(version, minVersion = MIN_NODE_VERSION) {
+export function isSupportedNode(version, requirement = MIN_NODE_VERSION) {
   const v = semver.coerce(version)
-  return v !== null && semver.gte(v, minVersion)
+  if (v === null) return false
+  if (semver.valid(requirement)) return semver.gte(v, requirement)
+  return semver.validRange(requirement) !== null && semver.satisfies(v, requirement)
 }
 
 /** `$DSH_HOME/profiles/<profile>`, defaulting DSH_HOME to `~/.dsh` like dsh-home-paths. */
@@ -150,9 +152,28 @@ export function doctor(opts, { run = defaultRun, env = process.env, nodeVersion 
   const v = run(dsh, ['--version'])
   const dshVersion = v.status === 0 ? parseVersionOutput(v.stdout) : null
   const minNode = minNodeVersionForDsh(dshVersion)
+  const nodeRange = nodeRangeForDsh(dshVersion)
 
-  if (isSupportedNode(nodeVersion, minNode)) good(`Node.js ${nodeVersion}`)
-  else bad(`Node.js ${nodeVersion} is older than ${minNode}${dshVersion && minNode !== MIN_NODE_VERSION ? ` (required by dsh ${dshVersion})` : ''}`, `install Node.js ${minNode} or newer (https://nodejs.org)`)
+  if (isSupportedNode(nodeVersion, nodeRange)) good(`Node.js ${nodeVersion}`)
+  else {
+    const coerced = semver.coerce(nodeVersion)
+    const olderThanMin = coerced !== null && semver.lt(coerced, minNode)
+    const dshSuffix = dshVersion && minNode !== MIN_NODE_VERSION ? ` (required by dsh ${dshVersion})` : ''
+    const hasCustomRange = nodeRange !== `>=${minNode}`
+    if (olderThanMin || !hasCustomRange) {
+      bad(
+        `Node.js ${nodeVersion} is older than ${minNode}${dshSuffix}`,
+        hasCustomRange
+          ? `install Node.js matching ${nodeRange} (https://nodejs.org)`
+          : `install Node.js ${minNode} or newer (https://nodejs.org)`,
+      )
+    } else {
+      bad(
+        `Node.js ${nodeVersion} does not satisfy ${nodeRange}${dshSuffix}`,
+        `install Node.js matching ${nodeRange} (https://nodejs.org)`,
+      )
+    }
+  }
 
   if (!dshVersion) {
     bad(`could not run "${dsh} --version"`, 'install DeepSeek Harness: npm install -g @deepseek-ai/dsh (or pass --dsh <path>)')
@@ -257,6 +278,7 @@ export function diagnose(opts, { run = defaultRun, env = process.env, nodeVersio
       profileExists: existsSync(report.dir),
       dshVersion: report.dshVersion,
       requiredNodeVersion: minNodeVersionForDsh(report.dshVersion),
+      requiredNodeRange: nodeRangeForDsh(report.dshVersion),
       pnpmVersion,
       installed: report.installed,
       legacyInstalled: installedSpec(report.dir, LEGACY_NAME),

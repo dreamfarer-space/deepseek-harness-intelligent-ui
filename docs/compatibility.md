@@ -4,7 +4,7 @@
 
 | Plugin | DeepSeek Harness (`@deepseek-ai/dsh`) | Node.js | OS |
 |---|---|---|---|
-| 0.2.x | `>=0.1.7-rc.1 <0.3.0` (0.1.7 – 0.2.x, prereleases included) | ≥ 22.13 for the plugin; DSH ≥ 0.2.2 requires ≥ 24.9 (check the DSH release) | Windows, Linux, macOS |
+| 0.2.x | `>=0.1.7-rc.1 <0.4.0` (0.1.7 – 0.3.x, prereleases included) | ≥ 22.13 for the plugin; DSH 0.2.2 – 0.2.3-alpha.1 requires ≥ 24.9; DSH ≥ 0.2.3-alpha.2 / 0.3.0 requires `^24.22.3` or `>=26.13.1` | Windows, Linux, macOS |
 | 0.1.0 | `0.2.0-rc.1` only (installed from a checkout as `dsh-intelligent-ui`) | ≥ 22.13 | Windows |
 
 DSH enforces the range itself. Before it adds a plugin to a profile, its plugin manager checks the plugin's `@deepseek-ai/dsh*` `peerDependencies` against the running DSH (`evaluatePluginCompatibility`, prereleases included). A version outside the range is refused with `… is incompatible with dsh X`, and nothing is installed. `npx deepseek-harness-intelligent-ui doctor` reports the same result before you try.
@@ -69,11 +69,21 @@ Each release also installs the **published** package from npm on all three OSes 
 | 0.2.2-rc.4 (cordis 4.1.0) | pass (local Windows) | pass (51/51 local Windows) | pass (local Windows) |
 | 0.2.2-rc.5 (`latest`/`next`, cordis 4.1.0) | pass (local Windows + 3-OS CI) | pass (51/51 local Windows; 52/52 Ubuntu/macOS/Windows CI) | pass (local Windows + 3-OS CI) |
 
+### Local verification on Windows (2026-12-12, Node 24.22.2, plugin 0.2.17 + 0.3.x compat tarball)
+
+| DSH (cordis) | Install smoke test (9 checks) | Browser E2E (incl. PTC `17a`/`17b` & Plugin Manager `18`) | DSH extension E2E |
+|---|---|---|---|
+| 0.2.2-rc.1 (cordis 4.1.0) | pass | — | — |
+| 0.2.3-alpha.4 (cordis 4.2.0) | pass | pass (51/51) | — |
+| 0.3.0-alpha.1 (`alpha`, cordis 4.2.0) | pass | pass (51/51) | — |
+| 0.3.0-rc.1 (`next`, cordis 4.2.0) | pass | pass (52/52) | pass |
+
 **Known API differences between DSH versions:**
 
 - **0.1.x:** shows a first-run notice whose Continue button is enabled only after a delay. The E2E driver waits for it.
 - **0.2.1-alpha:** dropped the `useToolCallArgumentsPartial` hook for tool views. Streaming previews now read the call's growing `block.args` view instead (`client-src/stream/args.ts`).
 - **0.2.2+:** ships with `@deepseek-ai/cordis@4.1.0` and the **PTC (`Programmatic Tool Calling`)** agent preset (`run_code`), which dispatches nested tool calls as `tool/ptc-dispatch` events omitted from `session.deriveMessages()`. `client-src/turn.ts` routes `tool/ptc-dispatch` to its owning Turn via `rootCallId` so PTC UIs render in `TurnTail`, and `src/plugin.js` registers a host-only `SessionProjection` (`intelligent-ui.catalog-uis`) so `ui_patch` works across PTC sub-calls and `/compact` compaction.
+- **0.2.3+ / 0.3.0+:** raises DSH's `engines.node` to `^24.22.3 || >=26.13.1` from `0.2.3-alpha.2` onward (`nodeRangeForDsh()` in `src/compat.js` and `doctor` in `bin/cli.mjs` enforce this range), upgrades `@deepseek-ai/cordis` to `4.2.0`, `@deepseek-ai/schemastery` to `3.20.x` and the web client to React 19, and emits structured cancellation codes `ABORTED` and `ABORTED_BEFORE_DISPATCH` on cancelled tool calls alongside the synthetic `interrupted` code (`interrupted()` in `client-src/types/dsh.ts` accepts all three). Dynamic `immediately: true` UI packages (`ui-slots`, `ui-primitives`, `ui-dockkit`) stay out of `dsh.client.inject` so the manifest stays backward-compatible with DSH `0.1.7`–`0.3.x`.
 
 Linux and macOS results come from the GitHub Actions matrix.
 
@@ -81,7 +91,7 @@ Linux and macOS results come from the GitHub Actions matrix.
 
 1. Install it locally. To leave your global `dsh` alone, use a scratch prefix: `npm i -g --prefix /tmp/dsh-x @deepseek-ai/dsh@<v>`.
 2. Run `DSH_BIN=/tmp/dsh-x/bin/dsh npm run smoke` and `DSH_BIN=… npm run e2e:all`.
-3. If the version falls outside the range (for example 0.3.x), widen `SUPPORTED_DSH_RANGE` in `src/compat.js` and the matching `peerDependencies` in `package.json`. `tests/compat.test.js` fails until they agree.
+3. If the version falls outside the range (for example 0.4.x), widen `SUPPORTED_DSH_RANGE` in `src/compat.js` and the matching `peerDependencies` in `package.json`. `tests/compat.test.js` fails until they agree.
 4. Add the version to `TESTED_DSH_VERSIONS` in `src/compat.js` and to the `compat` matrix in `.github/workflows/ci.yml`.
 5. If a DSH API changed, fix it with feature detection at the call site, not with version checks. Client slots are injected lazily (`ctx.slots.inject`), and the system-prompt section is optional.
 6. Release a minor version.

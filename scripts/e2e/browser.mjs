@@ -609,7 +609,10 @@ async function checkPtcAndPluginManager() {
         /^(插件|Plugins|已安装|Installed)$/i.test((el.textContent || '').trim()))
       tab?.click()
     })
-    await caption('18 · DSH 0.2.2 Plugin / Settings UI showing deepseek-harness-intelligent-ui active')
+    await caption('18 · DSH Plugin / Settings UI showing deepseek-harness-intelligent-ui active')
+    // DSH 0.2.2+/0.3.0+ Plugin Manager loads bundle metadata asynchronously (`aria-busy="true"`),
+    // which can take >10 s on Windows; give the dedicated panel extra time without slowing pre-0.2.2 skips.
+    const pluginTimeout = await page.evaluate(() => !!document.querySelector('[data-plugin-panel], [data-plugin-bar]')) ? 25000 : 10000
     const pluginState = await waitFor(() => page.evaluate(() => {
       const pkgCard = document.querySelector('[data-plugin-package="deepseek-harness-intelligent-ui"]')
       if (pkgCard) {
@@ -628,7 +631,7 @@ async function checkPtcAndPluginManager() {
       const text = (card.textContent || '').replace(/\s+/g, ' ').trim()
       const active = !/已禁用|未运行|异常|Disabled|Not running|Problem/i.test(text)
       return { ok: active, detail: text.slice(0, 160) }
-    }), 10000)
+    }), pluginTimeout)
     if (pluginState) {
       await page.evaluate(() => {
         const target = document.querySelector('[data-plugin-package="deepseek-harness-intelligent-ui"]')
