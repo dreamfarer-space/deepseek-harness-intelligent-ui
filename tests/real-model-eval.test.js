@@ -409,19 +409,37 @@ describe('report helpers', () => {
     expect(findLeaks('client_secret: "my_super_secret_value_123"')).toContain('sensitive-assignment')
     expect(findLeaks('{"token":"9fK2mP8qR4vW7xZ1bN5cT0yL3hJ6dS8a"}')).toContain('high-entropy-token')
 
-    // No false positives on legitimate semver, timestamps, UUIDs, package names, or URLs
+    // No false positives on legitimate semver, timestamps, UUIDs, package names, URLs,
+    // env references, placeholders, tool call IDs, or CamelCase/snake_case identifiers
     const safeDiagnostic = JSON.stringify({
       schemaVersion: 1,
       generatedAt: '2026-12-12T07:23:51.123Z',
       plugin: { name: 'deepseek-harness-intelligent-ui', version: '0.2.17', supportedDshRange: '>=0.1.7-rc.1 <0.3.0-0' },
       envFlags: { hasDeepSeekApiKey: true },
       requestId: 'f60d5fa9-4eba-4645-8d6b-44c8da54f17d',
+      toolCallId: 'call_00_7xK9mP2qR4sT6vW8yZ1aB3cD5eF7gH9i',
+      componentId: 'Q1_2026_RevenueBreakdownByRegion_v2',
+      snippet: 'const api_key = process.env.DEEPSEEK_API_KEY',
+      exampleConfig: 'password: "placeholder123"',
       url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a9/Kinkaku-ji_Kyoto.jpg/640px-Kinkaku-ji_Kyoto.jpg',
       youtube: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
       selfCheck: { zeroSecretLeaks: true },
     })
     expect(findLeaks(safeDiagnostic, [], { checkHomePath: true, home: winHome })).toEqual([])
     expect(() => assertNoSecrets(safeDiagnostic, [], { checkHomePath: true, home: winHome })).not.toThrow()
+
+    // Symmetry: redact() scrubs sensitive assignments in strings and objects so findLeaks() passes
+    const withAssignments = redact({
+      text: 'client_secret: "my_super_secret_value_123" and const api_key = process.env.DEEPSEEK_API_KEY',
+      password: 12345678,
+      api_key: 'realSecretKeyValue999',
+      examplePassword: 'password: "placeholder123"',
+    })
+    expect(withAssignments.text).toBe('client_secret: "[redacted]" and const api_key = process.env.DEEPSEEK_API_KEY')
+    expect(withAssignments.password).toBe('[redacted]')
+    expect(withAssignments.api_key).toBe('[redacted]')
+    expect(withAssignments.examplePassword).toBe('password: "placeholder123"')
+    expect(findLeaks(JSON.stringify(withAssignments))).toEqual([])
   })
 
   it('renders separate layers and the historical snapshot in Markdown', () => {

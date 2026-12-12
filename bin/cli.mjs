@@ -221,7 +221,23 @@ const SAFE_DIST_TAG_RE = /^(?:latest|next|alpha|beta|rc|canary|stable|experiment
 const SAFE_WORKSPACE_SPEC_RE = /^workspace:(?:\*|\^|~|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/
 const SAFE_NPM_ALIAS_RE = /^npm:(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+@(?:[~^]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?|latest|next|alpha|beta|rc|canary)$/i
 const SAFE_SEMVER_CHARS_RE = /^[0-9A-Za-z^~<>=.*|\s-]+$/
-const SAFE_IDENTIFIER_RE = /^[\w@./:-]+$/
+const SAFE_IDENTIFIER_RE = /^(?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]{1,100}$/
+const SAFE_YAML_KEY_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function sanitizeIdentifier(value) {
+  if (typeof value !== 'string') return '[redacted]'
+  if (FORBIDDEN_KEYS.has(value) || !SAFE_IDENTIFIER_RE.test(value)) return '[redacted]'
+  if (findLeaks(value).length > 0) return '[redacted]'
+  return value
+}
+
+function sanitizeYamlKey(key) {
+  if (typeof key !== 'string') return '[redacted]'
+  if (FORBIDDEN_KEYS.has(key) || !SAFE_YAML_KEY_RE.test(key)) return '[redacted]'
+  if (findLeaks(key).length > 0) return '[redacted]'
+  return key
+}
 
 /**
  * Sanitize a single package.json dependency specifier via an allowlist.
@@ -258,7 +274,8 @@ export function sanitizeDependencies(deps) {
   if (!deps || typeof deps !== 'object' || Array.isArray(deps)) return null
   const out = {}
   for (const [name, spec] of Object.entries(deps)) {
-    out[String(name)] = sanitizeDependencySpec(spec)
+    const key = FORBIDDEN_KEYS.has(String(name)) ? '[redacted]' : String(name)
+    out[key] = sanitizeDependencySpec(spec)
   }
   return out
 }
@@ -285,7 +302,7 @@ function parseYamlScalar(raw) {
   const s = stripInlineComment(raw).trim()
   if (s === '') return ''
   if (s === '[]') return []
-  if (s === '{}') return {}
+  if (s === '{}') return Object.create(null)
   if (s.startsWith('"')) {
     if (!s.endsWith('"') || s.length < 2) throw new Error('unterminated double-quoted string')
     return JSON.parse(s)
@@ -373,7 +390,7 @@ function parseSafeYamlSubset(rawText) {
       }
       const kv = splitKeyValue(afterDash)
       if (kv) {
-        const obj = {}
+        const obj = Object.create(null)
         const itemIndent = seqIndent + 2
         if (kv.rest === '' || kv.rest.startsWith('#')) {
           if (pos < tokens.length && tokens[pos].indent > seqIndent) {
@@ -398,7 +415,7 @@ function parseSafeYamlSubset(rawText) {
   }
 
   function parseMapping(mapIndent) {
-    const obj = {}
+    const obj = Object.create(null)
     while (pos < tokens.length && tokens[pos].indent === mapIndent) {
       const t = tokens[pos].text
       if (t === '-' || t.startsWith('- ')) break
@@ -464,25 +481,24 @@ function summarizePluginEntry(entry) {
   }
   const out = {}
   if (typeof entry.id === 'string') {
-    out.id = SAFE_IDENTIFIER_RE.test(entry.id) ? entry.id : '[redacted]'
+    out.id = sanitizeIdentifier(entry.id)
   }
   if (typeof entry.name === 'string') {
-    out.name = SAFE_IDENTIFIER_RE.test(entry.name) ? entry.name : '[redacted]'
+    out.name = sanitizeIdentifier(entry.name)
   }
   if (typeof entry.disabled === 'boolean') {
     out.disabled = entry.disabled
   }
   const isIntelligentUi = entry.id === 'intelligent-ui' || entry.name === pkg.name || entry.name === LEGACY_NAME
   if (entry.config && typeof entry.config === 'object' && !Array.isArray(entry.config)) {
-    out.configKeys = Object.keys(entry.config)
+    out.configKeys = Object.keys(entry.config).map(sanitizeYamlKey)
     const safeConfig = {}
     for (const [k, v] of Object.entries(entry.config)) {
-      if (typeof v === 'boolean' || typeof v === 'number' || v === null) {
-        safeConfig[k] = v
-      } else if (isIntelligentUi && k in INTELLIGENT_UI_DEFAULTS) {
-        safeConfig[k] = sanitizeIntelligentUiConfigValue(k, v)
+      const safeKey = sanitizeYamlKey(k)
+      if (isIntelligentUi && Object.hasOwn(INTELLIGENT_UI_DEFAULTS, k)) {
+        safeConfig[safeKey] = sanitizeIntelligentUiConfigValue(k, v)
       } else {
-        safeConfig[k] = '[redacted]'
+        safeConfig[safeKey] = '[redacted]'
       }
     }
     out.config = safeConfig
@@ -515,10 +531,10 @@ export function summarizeCordisPatch(rawText, fileName = 'cordis.patch.yml') {
       if (Array.isArray(item.insert)) {
         return { action: 'insert', entries: item.insert.map(summarizePluginEntry) }
       }
-      if ('id' in item || 'name' in item || 'config' in item) {
+      if (Object.hasOwn(item, 'id') || Object.hasOwn(item, 'name') || Object.hasOwn(item, 'config')) {
         return summarizePluginEntry(item)
       }
-      return { action: 'other', keys: Object.keys(item) }
+      return { action: 'other', keys: Object.keys(item).map(sanitizeYamlKey) }
     })
     return { status: 'parsed', ...meta, entries }
   } catch {

@@ -377,7 +377,7 @@ describe('cli diagnose (privacy-redacted diagnostics export)', () => {
       id: 'third-party-plugin',
       name: 'cordis-plugin-secrets',
       config: {
-        enabled: true,
+        enabled: '[redacted]',
         custom: '[redacted]',
       },
     })
@@ -487,5 +487,86 @@ describe('cli diagnose (privacy-redacted diagnostics export)', () => {
     expect(errors.join('\n')).toMatch(/credential/)
     expect(existsSync(outFile)).toBe(false)
     expect(io.out).toEqual([])
+  })
+
+  it('redacts third-party numeric/boolean config values without leaking or failing diagnose', () => {
+    const dir = home()
+    const dshHome = path.join(dir, '.dsh')
+    const webDir = path.join(dshHome, 'profiles', 'web')
+    mkdirSync(webDir, { recursive: true })
+    writeFileSync(path.join(webDir, 'cordis.patch.yml'), [
+      '- id: intelligent-ui',
+      '  config:',
+      '    enableWidget: true',
+      '    maxWidgetHeight: 1600',
+      '    unknownNum: 99999999',
+      '- id: third-party',
+      '  config:',
+      '    password: 12345678',
+      '    pin: 654321',
+      '    enabled: true',
+    ].join('\n'))
+
+    const { run } = fakeRun({ dsh: '0.2.0-rc.2', pnpm: '10.33.0' })
+    const { bundle, json } = diagnose(parseArgs(['diagnose']), {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: dir,
+    })
+
+    expect(bundle.selfCheck.zeroSecretLeaks).toBe(true)
+    expect(json).not.toContain('12345678')
+    expect(json).not.toContain('654321')
+    expect(json).not.toContain('99999999')
+    expect(bundle.profile.cordisPatch.entries[0].config).toEqual({
+      enableWidget: true,
+      maxWidgetHeight: 1600,
+      unknownNum: '[redacted]',
+    })
+    expect(bundle.profile.cordisPatch.entries[1].config).toEqual({
+      password: '[redacted]',
+      pin: '[redacted]',
+      enabled: '[redacted]',
+    })
+  })
+
+  it('validates YAML keys via allowlist and resists __proto__ prototype pollution', () => {
+    const yaml = [
+      '- id: third-party',
+      '  config:',
+      '    "https://internal.corp:8443/hook": "secret"',
+      '    "db.internal.corp.local": "secret"',
+      '    "__proto__": "polluted"',
+      '    "constructor": "polluted"',
+      '    "tok_9fK2mP8qR4vW7xZ1bN5cT0yL3hJ6dS8a": "secret"',
+      '    safeKey: "secret"',
+      '- "https://other.internal/endpoint": "x"',
+      '  "__proto__": "y"',
+      '  validActionKey: "z"',
+    ].join('\n')
+
+    const summary = summarizeCordisPatch(yaml, 'cordis.patch.yml')
+    expect(summary.status).toBe('parsed')
+    expect(({}).polluted).toBeUndefined()
+    expect(summary.entries[0].configKeys).toEqual([
+      '[redacted]',
+      '[redacted]',
+      '[redacted]',
+      '[redacted]',
+      '[redacted]',
+      'safeKey',
+    ])
+    expect(Object.keys(summary.entries[0].config)).toEqual(['[redacted]', 'safeKey'])
+    expect(summary.entries[0].config.safeKey).toBe('[redacted]')
+    expect(summary.entries[1]).toEqual({
+      action: 'other',
+      keys: ['[redacted]', '[redacted]', 'validActionKey'],
+    })
+    const serialized = JSON.stringify(summary)
+    expect(serialized).not.toContain('internal.corp')
+    expect(serialized).not.toContain('other.internal')
+    expect(serialized).not.toContain('__proto__')
+    expect(serialized).not.toContain('tok_9fK2mP8q')
   })
 })

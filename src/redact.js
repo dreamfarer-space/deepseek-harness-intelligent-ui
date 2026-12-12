@@ -51,9 +51,63 @@ const LEAK_DETECTORS = [
   ['url-credentials', /[a-z][a-z0-9+.-]*:\/\/(?!\[redacted\]@)[^/\s@:]*:[^/\s@]+@/i],
 ];
 
-const SENSITIVE_ASSIGNMENT_RE = /(?<![A-Za-z0-9_-])["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|bot[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|webhook[_-]?secret|password|passwd|session[_-]?secret|signing[_-]?secret|bearer[_-]?token)["']?\s*[:=]\s*["']?(?!\[redacted\]|<redacted>|REDACTED|true\b|false\b|null\b)([A-Za-z0-9._~+/=-]{8,})/i;
+const SENSITIVE_ASSIGNMENT_KEYS = 'api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|bot[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|webhook[_-]?secret|password|passwd|session[_-]?secret|signing[_-]?secret|bearer[_-]?token';
+
+const SENSITIVE_KEY_EXACT_RE = new RegExp(`^(?:${SENSITIVE_ASSIGNMENT_KEYS})$`, 'i');
+
+const SENSITIVE_ASSIGNMENT_SCAN_RE = new RegExp(
+  `(?<![A-Za-z0-9_-])(["']?(?:${SENSITIVE_ASSIGNMENT_KEYS})["']?\\s*[:=]\\s*)(["']?)([A-Za-z0-9._~+/=-]{8,})\\2`,
+  'gi',
+);
+
+const SAFE_ASSIGNMENT_LITERALS = new Set([
+  'true', 'false', 'null', 'undefined', 'redacted', 'masked', 'hidden', 'none', 'empty', 'anonymous', 'public',
+]);
+
+const CODE_ENV_REF_RE = /^(?:process\.env|import\.meta\.env|os\.environ|env|config|options|opts|settings|this|props|state|ctx|req|res)\.[A-Za-z0-9_.-]+$/i;
+
+const PLACEHOLDER_VALUE_RE = /^(?:placeholder|example|sample|dummy|fake|mock|changeme|change[_-]?me|replace[_-]?me|your[_-]|test[_-]?only|todo|x{8,})/i;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const KNOWN_NON_SECRET_ID_RE = /^(?:call|toolu|tool|chatcmpl|cmpl|msg|req|resp|run|step|thread|asst|file|batch|evt|fp|fc|ui)[_-][A-Za-z0-9_-]+$/i;
+
+function isSafeAssignmentValue(value) {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (SAFE_ASSIGNMENT_LITERALS.has(trimmed.toLowerCase())) return true;
+  if (CODE_ENV_REF_RE.test(trimmed)) return true;
+  if (PLACEHOLDER_VALUE_RE.test(trimmed)) return true;
+  return false;
+}
+
+function scrubSensitiveAssignments(str) {
+  return str.replace(SENSITIVE_ASSIGNMENT_SCAN_RE, (match, prefix, quote, value) => {
+    if (isSafeAssignmentValue(value)) return match;
+    return `${prefix}${quote}[redacted]${quote}`;
+  });
+}
+
+function hasSensitiveAssignment(str) {
+  SENSITIVE_ASSIGNMENT_SCAN_RE.lastIndex = 0;
+  let m;
+  while ((m = SENSITIVE_ASSIGNMENT_SCAN_RE.exec(str)) !== null) {
+    if (!isSafeAssignmentValue(m[3])) return true;
+  }
+  return false;
+}
+
+function isLikelyIdentifier(token) {
+  const camelWords = token.match(/[A-Z][a-z]{3,}/g);
+  if (camelWords && camelWords.length >= 2) return true;
+  if (/[_-]/.test(token)) {
+    const parts = token.split(/[_-]+/).filter(Boolean);
+    if (parts.length >= 3 && parts.some(p => /^[A-Z]?[a-z]{4,}$/.test(p) || /[A-Z][a-z]{3,}/.test(p))) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -104,6 +158,8 @@ function hasHighEntropyToken(text) {
     // Skip URL path segments and query video/resource IDs
     if (before.endsWith('/') || before.endsWith('://') || before.endsWith('v=')) continue;
     if (UUID_RE.test(token)) continue;
+    if (KNOWN_NON_SECRET_ID_RE.test(token)) continue;
+    if (isLikelyIdentifier(token)) continue;
     let classes = 0;
     if (/[a-z]/.test(token)) classes++;
     if (/[A-Z]/.test(token)) classes++;
@@ -159,6 +215,7 @@ export function redact(value, secrets = [], options = {}) {
     for (const [re, replacement] of SECRET_REPLACEMENTS) {
       s = s.replace(re, replacement);
     }
+    s = scrubSensitiveAssignments(s);
     for (const { replaceRe } of homeMatchers) {
       s = s.replace(replaceRe, '~');
     }
@@ -168,7 +225,18 @@ export function redact(value, secrets = [], options = {}) {
     if (typeof v === 'string') return scrub(v);
     if (Array.isArray(v)) return v.map(walk);
     if (v && typeof v === 'object') {
-      return Object.fromEntries(Object.entries(v).map(([k, x]) => [scrub(k), walk(x)]));
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => {
+        const cleanKey = scrub(k);
+        if (SENSITIVE_KEY_EXACT_RE.test(cleanKey)) {
+          if (typeof x === 'string' && x.length >= 8 && x !== '[redacted]' && !isSafeAssignmentValue(x)) {
+            return [cleanKey, '[redacted]'];
+          }
+          if (typeof x === 'number' && String(x).length >= 8) {
+            return [cleanKey, '[redacted]'];
+          }
+        }
+        return [cleanKey, walk(x)];
+      }));
     }
     return v;
   };
@@ -180,7 +248,7 @@ export function redact(value, secrets = [], options = {}) {
  * Runs an independent verification pass over both raw text and JSON-unescaped strings.
  * @param {string} text
  * @param {readonly string[]} [secrets]
- * @param {{ checkHomePath?: boolean, home?: string }} [options]
+ * @param {{ checkHomePath?: boolean, checkHighEntropy?: boolean, home?: string }} [options]
  * @returns {string[]} list of leak kinds found (empty when clean).
  */
 export function findLeaks(text, secrets = [], options = {}) {
@@ -199,11 +267,11 @@ export function findLeaks(text, secrets = [], options = {}) {
     }
   }
 
-  if (views.some(v => SENSITIVE_ASSIGNMENT_RE.test(v))) {
+  if (views.some(v => hasSensitiveAssignment(v))) {
     leaks.add('sensitive-assignment');
   }
 
-  if (views.some(v => hasHighEntropyToken(v))) {
+  if (options.checkHighEntropy !== false && views.some(v => hasHighEntropyToken(v))) {
     leaks.add('high-entropy-token');
   }
 
