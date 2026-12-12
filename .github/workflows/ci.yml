@@ -22,10 +22,8 @@ defaults:
   run:
     shell: bash
 
-# Pull requests and pushes to main run a streamlined matrix: macOS on Node 24 + DSH `latest`,
-# Windows on DSH `latest`, Ubuntu on legacy (`0.1.7-rc.2`, `0.2.0-rc.1`) + `latest`, and
-# standalone browser suites once per OS on Node 24. Nightly, manual and release runs (tag refs)
-# expand to the full 3-OS × all-DSH (including `next`/`alpha`) matrix.
+# PRs and main keep cross-platform tests and standalone browser suites.
+# Nightly, manual and release runs also cover every OS/DSH combination.
 
 jobs:
   test:
@@ -72,11 +70,13 @@ jobs:
     continue-on-error: ${{ matrix.dsh == 'alpha' || matrix.dsh == 'next' }}
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        # Keep in sync with TESTED_DSH_VERSIONS in src/compat.js (dist-tags resolve at run time).
-        dsh: ['0.1.7-rc.2', '0.2.0-rc.1', 'latest', 'next', 'alpha']
-        exclude: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && '[]' || '[{"os":"macos-latest","dsh":"0.1.7-rc.2"},{"os":"macos-latest","dsh":"0.2.0-rc.1"},{"os":"macos-latest","dsh":"next"},{"os":"macos-latest","dsh":"alpha"},{"os":"windows-latest","dsh":"0.1.7-rc.2"},{"os":"windows-latest","dsh":"0.2.0-rc.1"},{"os":"windows-latest","dsh":"next"},{"os":"windows-latest","dsh":"alpha"},{"os":"ubuntu-latest","dsh":"next"},{"os":"ubuntu-latest","dsh":"alpha"}]') }}
+      # Keep the full list in sync with TESTED_DSH_VERSIONS in src/compat.js.
+      matrix: >-
+        ${{ fromJSON(
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
+          && '{"os":["ubuntu-latest","windows-latest","macos-latest"],"dsh":["0.1.7-rc.2","0.2.0-rc.1","latest","next","alpha"]}'
+          || '{"os":["ubuntu-latest"],"dsh":["0.1.7-rc.2","0.2.0-rc.1","latest"]}'
+        ) }}
     env:
       CI: 'true'
     steps:
@@ -91,10 +91,40 @@ jobs:
         with:
           version: 10
       - run: npm ci --no-audit --no-fund
-      - name: Install DeepSeek Harness ${{ matrix.dsh }}
+      # Isolate the CLI from other global tools. Refresh weekly and always install fresh for releases.
+      - name: Resolve DSH cache key
+        id: dsh
+        if: runner.os != 'Linux' && !startsWith(github.ref, 'refs/tags/')
         run: |
-          npm install -g "@deepseek-ai/dsh@${{ matrix.dsh }}" --no-audit --no-fund
-          echo "DSH $(dsh --version)"
+          version=$(npm view "@deepseek-ai/dsh@${{ matrix.dsh }}" version)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "key=dsh-v1-$RUNNER_OS-$RUNNER_ARCH-$(node -v)-$version-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+          node -p "require('node:path').join(process.env.RUNNER_TEMP, 'dsh', process.platform === 'win32' ? '' : 'bin')" >> "$GITHUB_PATH"
+      - name: Cache DSH installation
+        if: steps.dsh.outputs.key != ''
+        id: dsh-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dsh
+          key: ${{ steps.dsh.outputs.key }}
+      - name: Install DeepSeek Harness ${{ matrix.dsh }}
+        if: steps.dsh-cache.outputs.cache-hit != 'true'
+        env:
+          DSH_VERSION: ${{ steps.dsh.outputs.version }}
+        run: |
+          if [[ -n "$DSH_VERSION" ]]; then
+            npm install -g --prefix "$RUNNER_TEMP/dsh" "@deepseek-ai/dsh@$DSH_VERSION" --no-audit --no-fund
+          else
+            npm install -g "@deepseek-ai/dsh@${{ matrix.dsh }}" --no-audit --no-fund
+          fi
+      - name: Check DSH version
+        env:
+          DSH_VERSION: ${{ steps.dsh.outputs.version }}
+        run: |
+          actual=$(dsh --version)
+          echo "DSH $actual"
+          [[ -z "$DSH_VERSION" || "$actual" == "$DSH_VERSION" ]]
       - name: Pack the plugin (exactly what npm users download)
         run: echo "TARBALL=$(npm pack --silent | tail -n1)" >> "$GITHUB_ENV"
       - name: Install smoke test

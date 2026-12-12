@@ -45,12 +45,15 @@ function usageOf(usage) {
  * One chat completion with timing, model identity and token usage.
  * @returns {Promise<{ message: any, model: string, fingerprint: string | null, ms: number, usage: { prompt: number, completion: number } | null }>}
  */
-export function callChatDetailed(messages, useTools = true) {
+export function callChatDetailed(messages, useTools = true, customTools) {
   const apiKey = getApiKey();
+  const activeTools = Array.isArray(customTools)
+    ? customTools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters } }))
+    : tools;
   const payload = {
     model: MODEL,
     messages: [{ role: 'system', content: SYSTEM }, ...messages],
-    tools: useTools ? tools : undefined,
+    tools: useTools ? activeTools : undefined,
     temperature: 0.3,
   };
   const started = performance.now();

@@ -1,0 +1,24 @@
+{
+  "pluginVersion": "0.2.10",
+  "description": "Legacy v0.2.10 session: ui_compose with markdown, Map + Image catalog block, and widget block.",
+  "sessionMessages": [
+    { "role": "user", "content": [{ "type": "text", "text": "规划京都一日游并附地图" }] },
+    {
+      "role": "assistant",
+      "content": [{
+        "type": "tool-call",
+        "id": "call-0210-comp",
+        "name": "ui_compose",
+        "arguments": "{\"title\":\"Kyoto Plan\",\"blocks\":[{\"id\":\"intro\",\"type\":\"markdown\",\"text\":\"Start early at Fushimi Inari.\"},{\"id\":\"geo\",\"type\":\"catalog\",\"title\":\"Route Map\",\"root\":\"mp\",\"components\":[{\"id\":\"mp\",\"type\":\"Map\",\"props\":{\"title\":\"Kyoto\",\"basemap\":\"outline\",\"markers\":[{\"id\":\"a\",\"lat\":34.9671,\"lon\":135.7727,\"label\":\"Fushimi Inari\"}]}}]},{\"id\":\"outro\",\"type\":\"markdown\",\"text\":\"End in Gion.\"}]}"
+      }]
+    },
+    { "role": "tool", "toolCallId": "call-0210-comp", "isError": false, "content": [{ "type": "text", "text": "Composed answer \"Kyoto Plan\" with 3 block(s)." }] }
+  ],
+  "nativeEvents": [
+    { "seq": 20, "type": "tool/call", "data": { "callId": "call-0210-comp", "name": "ui_compose", "turn": 1, "arguments": "{\"title\":\"Kyoto Plan\",\"blocks\":[{\"id\":\"intro\",\"type\":\"markdown\",\"text\":\"Start early at Fushimi Inari.\"},{\"id\":\"geo\",\"type\":\"catalog\",\"title\":\"Route Map\",\"root\":\"mp\",\"components\":[{\"id\":\"mp\",\"type\":\"Map\",\"props\":{\"title\":\"Kyoto\",\"basemap\":\"outline\",\"markers\":[{\"id\":\"a\",\"lat\":34.9671,\"lon\":135.7727,\"label\":\"Fushimi Inari\"}]}}]},{\"id\":\"outro\",\"type\":\"markdown\",\"text\":\"End in Gion.\"}]}" } },
+    { "seq": 21, "type": "tool/result", "data": { "callId": "call-0210-comp", "meta": { "ok": true } } }
+  ],
+  "legacyStorage": {
+    "diui:v1:call-0210-comp#geo": { "t": 1761500000000, "v": { "map:mp:selected": "a" } }
+  }
+}

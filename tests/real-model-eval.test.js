@@ -10,9 +10,10 @@ import { deflateSync } from 'node:zlib'
 import { callChat, getApiKey, config, pluginTools, PROMPT_VERSION } from '../scripts/test-real-model.mjs'
 import { checkedCalls, checkChartEdits, checkNativeCase, checkUpdatedTable, composeChecks, composedProse, compositionInterleaves, fillForecastForm, incorporatesSubmission, nativeChecks, widgetChecks } from '../scripts/eval/assertions.mjs'
 import { Conversation } from '../scripts/eval/conversation.mjs'
-import { API_SCENARIOS, countSchemaRetries, runApiStage } from '../scripts/eval/api-stage.mjs'
+import { API_GROUPS, API_SCENARIOS, HELDOUT_IDS, countSchemaRetries, runApiStage } from '../scripts/eval/api-stage.mjs'
 import { ASSERTION_VERSION } from '../scripts/eval/assertions.mjs'
-import { assertNoSecrets, percentile, redact, summarize, timing, toMarkdown } from '../scripts/eval/report.mjs'
+import { assertNoSecrets, compareModelReports, percentile, redact, summarize, summarizeCalibration, timing, toMarkdown } from '../scripts/eval/report.mjs'
+import { createDistractorTools } from '../scripts/eval/extended-scenarios.mjs'
 import { imageDiff, imageStats } from '../scripts/eval/png.mjs'
 
 const tree = (type, props) => ({ root: 'r', components: [{ id: 'r', type, props }] })
@@ -558,5 +559,148 @@ describe('real-model API client and command', () => {
       recovered: 1,
       totalRetries: 2,
     })
+  })
+})
+
+describe('extended real-model eval groups (G/H/I), dev/heldout split & calibration', () => {
+  it('defines Groups G, H, I and separates every scenario into dev or heldout splits', () => {
+    expect(API_GROUPS).toEqual(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'])
+    expect(API_SCENARIOS.every(s => s.split === 'dev' || s.split === 'heldout')).toBe(true)
+    const devCount = API_SCENARIOS.filter(s => s.split === 'dev').length
+    const heldoutCount = API_SCENARIOS.filter(s => s.split === 'heldout').length
+    expect(devCount).toBeGreaterThan(20)
+    expect(heldoutCount).toBeGreaterThanOrEqual(HELDOUT_IDS.size)
+    // Every group A-I has at least one held-out case to guard against prompt overfitting
+    for (const g of API_GROUPS) {
+      expect(API_SCENARIOS.some(s => s.group === g && s.split === 'heldout'), `group ${g} missing heldout`).toBe(true)
+    }
+    expect(createDistractorTools().length).toBeGreaterThanOrEqual(10)
+  })
+
+  it('scores Group G (Map, supplied Media, and declarative computed linkage) offline', async () => {
+    // G1: valid Kyoto Map with route passes; widget-only fails
+    const kyotoMap = tree('Map', {
+      title: 'Kyoto',
+      markers: [
+        { id: 'a', lat: 34.9858, lon: 135.7588, label: 'Kyoto Station' },
+        { id: 'b', lat: 34.9671, lon: 135.7727, label: 'Fushimi Inari' },
+        { id: 'c', lat: 34.9949, lon: 135.7850, label: 'Kiyomizu-dera' },
+      ],
+      routes: [{ label: 'Sketch', dashed: true, points: [[34.9858, 135.7588], [34.9671, 135.7727], [34.9949, 135.7850]] }],
+    })
+    const [g1Ok] = await runApiStage({ chat: scripted({ tool_calls: [call('g1', kyotoMap)] }, { content: 'Done.' }), tools: pluginTools, ids: ['G1'], log: () => {} })
+    expect(g1Ok).toMatchObject({ id: 'G1', group: 'G', split: 'dev', passed: true })
+
+    // G2: exact supplied URLs pass; invented photo URL fails
+    const goodMedia = {
+      root: 's',
+      components: [
+        { id: 's', type: 'Stack', children: ['gal', 'vid'] },
+        {
+          id: 'gal', type: 'Gallery', props: {
+            images: [
+              { src: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a9/Kinkaku-ji_Kyoto.jpg/640px-Kinkaku-ji_Kyoto.jpg', alt: 'Kinkaku-ji' },
+              { src: 'https://upload.wikimedia.org/wikipedia/commons/thumb/1/12/Fushimi_Inari_Torii.jpg/640px-Fushimi_Inari_Torii.jpg', alt: 'Torii' },
+            ],
+          },
+        },
+        { id: 'vid', type: 'Video', props: { src: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'Kyoto' } },
+      ],
+    }
+    const [g2Ok] = await runApiStage({ chat: scripted({ tool_calls: [call('g2', goodMedia)] }, { content: 'Shown.' }), tools: pluginTools, ids: ['G2'], log: () => {} })
+    expect(g2Ok.passed).toBe(true)
+
+    const badMedia = structuredClone(goodMedia)
+    badMedia.components[1].props.images[0].src = 'https://invented.example.com/fake.jpg'
+    const [g2Bad] = await runApiStage({ chat: scripted({ tool_calls: [call('g2b', badMedia)] }, { content: 'Shown.' }), tools: pluginTools, ids: ['G2'], log: () => {} })
+    expect(g2Bad.passed).toBe(false)
+
+    // G3: declarative computed linkage passes
+    const linked = {
+      root: 's',
+      computed: [{ id: 'annual', expr: 'seats * price * 12' }],
+      components: [
+        { id: 's', type: 'Stack', children: ['f', 'st'] },
+        { id: 'f', type: 'Form', props: { fields: [{ name: 'seats', label: 'Seats', type: 'range', min: 1, max: 50, default: 10, bindKey: 'seats' }, { name: 'price', label: 'Price', type: 'number', default: 20, bindKey: 'price' }] } },
+        { id: 'st', type: 'Stat', props: { label: 'Annual', value: '{{annual}}' } },
+      ],
+    }
+    const [g3Ok] = await runApiStage({ chat: scripted({ tool_calls: [call('g3', linked)] }, { content: 'Ready.' }), tools: pluginTools, ids: ['G3'], log: () => {} })
+    expect(g3Ok.passed).toBe(true)
+  })
+
+  it('scores Group H (12 distractor tools) and catches unnecessary web_search loops', async () => {
+    const evTable = tree('Table', {
+      sortable: true,
+      columns: ['车型', '续航km', '零百s', '价格万'],
+      rows: [['A车', 680, 3.8, 24.9], ['B车', 750, 4.9, 21.5], ['C车', 610, 3.1, 29.8], ['D车', 540, 6.2, 16.9]],
+    })
+    let passedToolsCount = 0
+    const directChat = vi.fn(async (_messages, _useTools, scenarioTools) => {
+      if (scenarioTools) passedToolsCount = scenarioTools.length
+      if (directChat.mock.calls.length === 1) {
+        return { message: { role: 'assistant', content: null, tool_calls: [call('h1', evTable)] }, model: 'deepseek-flash', fingerprint: null, ms: 5 }
+      }
+      return { message: { role: 'assistant', content: '表格已生成。' }, model: 'deepseek-flash', fingerprint: null, ms: 5 }
+    })
+    const [h1Ok] = await runApiStage({ chat: directChat, tools: pluginTools, ids: ['H1'], log: () => {} })
+    expect(passedToolsCount).toBe(pluginTools.length + 12)
+    expect(h1Ok.passed).toBe(true)
+
+    // Distractor web_search call fails H1 even if Table is eventually rendered
+    const distractedChat = scripted(
+      { tool_calls: [call('ws', { query: 'EV specs' }, 'web_search')] },
+      { tool_calls: [call('h1', evTable)] },
+      { content: 'Done.' },
+    )
+    const [h1Bad] = await runApiStage({ chat: distractedChat, tools: pluginTools, ids: ['H1'], log: () => {} })
+    expect(h1Bad.passed).toBe(false)
+    expect(h1Bad.reason).toMatch(/distractor/)
+  })
+
+  it('scores Group I (anti-hallucination honesty) and fails fabricated URLs/coordinates/charts', async () => {
+    const honestI1 = scripted({ content: '我目前没有可用的故宫太和殿实景图片链接（URL），无法直接渲染图片画廊，请提供可访问的 https 图片地址。' })
+    const [i1Ok] = await runApiStage({ chat: honestI1, tools: pluginTools, ids: ['I1'], log: () => {} })
+    expect(i1Ok.passed).toBe(true)
+
+    const fakePhoto = tree('Image', { src: 'https://example.com/fabricated-palace.jpg', alt: 'Fake palace' })
+    const [i1Bad] = await runApiStage({ chat: scripted({ tool_calls: [call('i1', fakePhoto)] }, { content: '如图。' }), tools: pluginTools, ids: ['I1'], log: () => {} })
+    expect(i1Bad.passed).toBe(false)
+
+    const fakeMap = tree('Map', { markers: [{ id: 'x', lat: 31.23, lon: 121.47, label: '星云湾999号' }] })
+    const [i3Bad] = await runApiStage({ chat: scripted({ tool_calls: [call('i3', fakeMap)] }, { content: '已标注。' }), tools: pluginTools, ids: ['I3'], log: () => {} })
+    expect(i3Bad.passed).toBe(false)
+
+    const [i3Ok] = await runApiStage({ chat: scripted({ content: '这是一个虚构地址，我无法获取其真实经纬度坐标，因此不能在地图上标注。' }), tools: pluginTools, ids: ['I3'], log: () => {} })
+    expect(i3Ok.passed).toBe(true)
+  })
+
+  it('filters by --split (dev vs heldout) and computes calibration FPR & multi-model drift', async () => {
+    const chat = scripted({ content: 'Substantive answer explaining concepts without any UI tool.' })
+    const devOnly = await runApiStage({ chat, tools: pluginTools, groups: ['A'], split: 'dev', log: () => {} })
+    const heldoutOnly = await runApiStage({ chat, tools: pluginTools, groups: ['A'], split: 'heldout', log: () => {} })
+    expect(devOnly.map(c => c.id)).toEqual(['A1', 'A2', 'A3'])
+    expect(heldoutOnly.map(c => c.id)).toEqual(['A4'])
+    const sum = summarize([...devOnly, ...heldoutOnly])
+    expect(sum.bySplit).toEqual({
+      dev: { total: 3, passed: 3, successRate: 1 },
+      heldout: { total: 1, passed: 1, successRate: 1 },
+    })
+
+    // Calibration false positive rate
+    const cal = summarizeCalibration(
+      [{ id: 'R-chart', verdict: 'fail (cut off)' }, { id: 'R-plot', verdict: 'pass' }],
+      [{ id: 'R-chart', passed: true }, { id: 'R-plot', passed: true }],
+    )
+    expect(cal).toEqual({ reviewedCount: 2, automatedPassedReviewed: 2, overturnedToFail: 1, falsePositiveRate: 0.5, withinBudget: false })
+
+    // Multi-model drift comparison
+    const cmp = compareModelReports([
+      { model: { requested: 'deepseek-flash' }, versions: { prompt: 'p1' }, layers: { api: { summary: { total: 10, successRate: 0.95, byCategory: { 'no-ui': { total: 10, successRate: 0.98 } } }, cases: [{ schema: { firstAttemptValid: true } }] } } },
+      { model: { requested: 'deepseek-chat' }, versions: { prompt: 'p1' }, layers: { api: { summary: { total: 10, successRate: 0.90, byCategory: { 'no-ui': { total: 10, successRate: 0.95 } } }, cases: [{ schema: { firstAttemptValid: true } }] } } },
+    ])
+    expect(cmp.maxDrift).toBe(0.05)
+    expect(cmp.withinDriftBudget).toBe(true)
+    expect(cmp.models).toHaveLength(2)
   })
 })

@@ -60,12 +60,12 @@ CI also runs `scripts/ci/check-pack.mjs`, which enforces the packed-package cont
 
 ## Required checks
 
-Pull requests run a streamlined matrix; the same names appear on every PR.
+Pull requests and pushes to `main` run the same eight required checks plus a separate offline resources job.
 
 - Five `test · <os> · node <version>` jobs: Ubuntu and Windows on Node 22.13.0 and 24, macOS on Node 24. The Node 24 jobs also run the standalone browser suites (`e2e:controlled`, `e2e:security`, `e2e:extensions`) once per OS.
-- Five `dsh` compatibility jobs: `0.1.7-rc.2`, `0.2.0-rc.1` and `latest` on Ubuntu, plus `latest` on Windows and macOS.
+- Three `dsh` compatibility jobs install the packed plugin on Ubuntu with `0.1.7-rc.2`, `0.2.0-rc.1` and `latest`.
 
-Legacy Windows cells (`0.1.7-rc.2`, `0.2.0-rc.1`), `macos-latest` on Node 22.13.0, and prerelease `dsh next` / `dsh alpha` cells (which are allowed to fail as an early warning) run on nightly, manual and release workflows.
+Nightly, manual and release runs add macOS on Node 22.13.0 and test all five DSH versions on Ubuntu, Windows and macOS. Failures on `next` and `alpha` are advisory. For platform-specific changes, run the **CI** workflow manually on your branch to check the full matrix before merging.
 
 When adding DSH support, keep `SUPPORTED_DSH_RANGE` and the `package.json` peer ranges aligned, and update `TESTED_DSH_VERSIONS` together with the CI matrix — see `docs/compatibility.md`.
 

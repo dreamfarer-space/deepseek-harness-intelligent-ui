@@ -1,6 +1,8 @@
 // Report assembly for the real-model evaluation: statistics, redaction and a
 // Markdown rendering. Nothing here talks to the network.
-import os from 'node:os'
+import { assertNoSecrets, redact } from '../../src/redact.js'
+
+export { assertNoSecrets, redact }
 
 /** Nearest-rank percentile of the finite numbers in `values` (undefined when empty). */
 export function percentile(values, p) {
@@ -24,12 +26,19 @@ export function summarize(all) {
   const cases = all.filter(c => !c.infrastructure)
   const infrastructureErrors = all.length - cases.length
   const byCategory = {}
+  const bySplit = {}
   for (const c of cases) {
     const s = (byCategory[c.category] ??= { total: 0, passed: 0 })
     s.total++
     if (c.passed) s.passed++
+    if (c.split) {
+      const sp = (bySplit[c.split] ??= { total: 0, passed: 0 })
+      sp.total++
+      if (c.passed) sp.passed++
+    }
   }
   for (const s of Object.values(byCategory)) s.successRate = s.total ? +(s.passed / s.total).toFixed(3) : 0
+  for (const s of Object.values(bySplit)) s.successRate = s.total ? +(s.passed / s.total).toFixed(3) : 0
   const passed = cases.filter(c => c.passed).length
   const uiCases = cases.filter(c => c.schema && c.schema.firstAttemptValid !== null && c.schema.firstAttemptValid !== undefined)
   const firstAttemptPassed = uiCases.filter(c => c.schema.firstAttemptValid === true).length
@@ -48,41 +57,69 @@ export function summarize(all) {
     ...(infrastructureErrors ? { infrastructureErrors } : {}),
     ...(schema ? { schema } : {}),
     byCategory,
+    ...(Object.keys(bySplit).length ? { bySplit } : {}),
   }
 }
-
-const SECRET_PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{16,}/g,
-  /\b(Bearer)\s+[A-Za-z0-9._-]{12,}/gi,
-  /([?&](?:token|key|api_key)=)[^&\s"']+/gi,
-]
 
 /**
- * Remove credentials, URL tokens and local user paths from every string in `value`.
- * @param {string[]} secrets - exact values to remove (e.g. the API key in use).
+ * Human calibration of automated assertions: measures how often a case that
+ * automated checks marked `passed` was overturned to `fail` on human inspection.
+ * Meta-loop guardrail: falsePositiveRate < 0.03.
  */
-export function redact(value, secrets = []) {
-  const known = secrets.filter(s => typeof s === 'string' && s.length >= 8)
-  const home = os.homedir()
-  const scrub = s => {
-    for (const secret of known) s = s.split(secret).join('[redacted]')
-    s = s.replace(SECRET_PATTERNS[0], '[redacted]').replace(SECRET_PATTERNS[1], '$1 [redacted]').replace(SECRET_PATTERNS[2], '$1[redacted]')
-    if (home.length > 3) s = s.split(home).join('~').split(home.replace(/\\/g, '/')).join('~')
-    return s
+export function summarizeCalibration(manualReview = [], cases = []) {
+  const caseById = new Map()
+  for (const c of cases) caseById.set(c.id, c)
+  const reviewed = Array.isArray(manualReview) ? manualReview : []
+  let automatedPassedReviewed = 0
+  let overturnedToFail = 0
+  for (const entry of reviewed) {
+    const baseId = String(entry.id || '').split(' ')[0]
+    const c = caseById.get(baseId)
+    if (!c || !c.passed) continue
+    automatedPassedReviewed++
+    if (/^fail/i.test(String(entry.verdict || ''))) overturnedToFail++
   }
-  const walk = v => {
-    if (typeof v === 'string') return scrub(v)
-    if (Array.isArray(v)) return v.map(walk)
-    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]))
-    return v
+  const falsePositiveRate = automatedPassedReviewed > 0 ? +(overturnedToFail / automatedPassedReviewed).toFixed(4) : 0
+  return {
+    reviewedCount: reviewed.length,
+    automatedPassedReviewed,
+    overturnedToFail,
+    falsePositiveRate,
+    withinBudget: falsePositiveRate < 0.03,
   }
-  return walk(value)
 }
 
-/** Throw rather than write a report that still contains a secret. */
-export function assertNoSecrets(text, secrets = []) {
-  const leaked = secrets.some(s => typeof s === 'string' && s.length >= 8 && text.includes(s)) || /\bsk-[A-Za-z0-9_-]{16,}/.test(text)
-  if (leaked) throw new Error('Refusing to write the report: it still contains a credential.')
+/**
+ * Aggregate multi-model evaluation reports to track cross-model drift (target <= 8%).
+ * @param {readonly any[]} reports
+ */
+export function compareModelReports(reports = []) {
+  const rows = reports.map(r => {
+    const api = r?.layers?.api
+    const cases = (api?.cases ?? []).filter(c => !c.infrastructure)
+    const firstAttempt = cases.filter(c => c.schema?.firstAttemptValid !== null && c.schema?.firstAttemptValid !== undefined)
+    const firstAttemptValidRate = firstAttempt.length
+      ? +(firstAttempt.filter(c => c.schema.firstAttemptValid === true).length / firstAttempt.length).toFixed(3)
+      : null
+    const noUi = api?.summary?.byCategory?.['no-ui']
+    const needsUi = api?.summary?.byCategory?.['needs-ui']
+    return {
+      model: r?.model?.requested ?? 'unknown',
+      promptVersion: r?.versions?.prompt ?? null,
+      total: api?.summary?.total ?? 0,
+      successRate: api?.summary?.successRate ?? null,
+      firstAttemptValidRate,
+      routingNoUiErrorRate: noUi?.total ? +(1 - noUi.successRate).toFixed(3) : null,
+      routingNeedsUiMissRate: needsUi?.total ? +(1 - needsUi.successRate).toFixed(3) : null,
+    }
+  })
+  const rates = rows.map(r => r.successRate).filter(Number.isFinite)
+  const maxDrift = rates.length >= 2 ? +(Math.max(...rates) - Math.min(...rates)).toFixed(3) : 0
+  return {
+    models: rows,
+    maxDrift,
+    withinDriftBudget: maxDrift <= 0.08,
+  }
 }
 
 const ms = v => (v === undefined ? '–' : v >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${v} ms`)
@@ -148,8 +185,16 @@ export function toMarkdown(report) {
   }
 
   if (report.manualReview?.length) {
-    lines.push('## Sampled manual review', '', 'Automated checks cannot judge visual quality. These cases were inspected by looking at the screenshots:', '', '| Case | Screenshot | Verdict | Notes |', '| --- | --- | --- | --- |')
+    const cal = report.calibration ?? summarizeCalibration(report.manualReview, layers.browser?.cases ?? layers.api?.cases ?? [])
+    lines.push('## Sampled manual review', '', `Automated checks cannot judge visual quality. False positive rate: **${(cal.falsePositiveRate * 100).toFixed(1)}%** (${cal.overturnedToFail}/${cal.automatedPassedReviewed} overturned; target <3%).`, '', '| Case | Screenshot | Verdict | Notes |', '| --- | --- | --- | --- |')
     for (const r of report.manualReview) lines.push(`| ${r.id} | ${r.screenshot ? `[${r.screenshot.split('/').pop()}](${r.screenshot})` : '–'} | ${r.verdict} | ${cell(r.notes)} |`)
+    lines.push('')
+  }
+  if (report.multiModelSummary?.models?.length) {
+    lines.push('## Multi-model comparison', '', `Cross-model drift: **${(report.multiModelSummary.maxDrift * 100).toFixed(1)}%** (target <=8%).`, '', '| Model | Total | Pass rate | 1st-try schema | no-ui err | needs-ui miss |', '| --- | ---: | ---: | ---: | ---: | ---: |')
+    for (const m of report.multiModelSummary.models) {
+      lines.push(`| ${cell(m.model)} | ${m.total} | ${m.successRate === null ? '–' : pct(m.successRate)} | ${m.firstAttemptValidRate === null ? '–' : pct(m.firstAttemptValidRate)} | ${m.routingNoUiErrorRate === null ? '–' : pct(m.routingNoUiErrorRate)} | ${m.routingNeedsUiMissRate === null ? '–' : pct(m.routingNeedsUiMissRate)} |`)
+    }
     lines.push('')
   }
   lines.push('## History', '')

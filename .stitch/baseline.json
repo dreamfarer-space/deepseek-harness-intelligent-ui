@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-12T12:54:54.623Z",
+  "plugin": {
+    "name": "deepseek-harness-intelligent-ui",
+    "version": "0.2.17"
+  },
+  "environment": {
+    "node": "24.22.2",
+    "platform": "win32-x64",
+    "mode": "full"
+  },
+  "vitest": {
+    "status": "pass",
+    "totalSuites": 206,
+    "passedTests": 733,
+    "failedTests": 0,
+    "skippedTests": 1
+  },
+  "loops": {
+    "security-privacy": {
+      "status": "pass",
+      "metrics": {
+        "sandboxPassRate": 1,
+        "sandboxPassed": 39,
+        "sandboxTotal": 39,
+        "exprDosMaxMs": 2.36,
+        "refererLeaks": 48,
+        "tileAttributionVisible": true,
+        "highCriticalCves": 0
+      }
+    },
+    "performance-streaming-resources": {
+      "status": "pass",
+      "metrics": {
+        "streamingCls": 0,
+        "iframeRebuilds": 0,
+        "heightShrinkJitters": 0,
+        "streamingFps": 54.3,
+        "localInpP50Ms": 17.7,
+        "localInpP95Ms": 45.3,
+        "browserExecP95Ms": 2942,
+        "npmPackedBytes": 537195,
+        "clientBundleBytes": 546214,
+        "rendererBundleBytes": 710388,
+        "webglContextLostHandled": false,
+        "storageQuotaGraceful": true
+      }
+    },
+    "accessibility-system-ux": {
+      "status": "pass",
+      "metrics": {
+        "axeCriticalViolations": 4,
+        "axeSeriousViolations": 28,
+        "contrastFailures": 20,
+        "touchTargetsUnder44px": 64,
+        "imeComposingGuarded": false,
+        "httpClipboardFallback": false,
+        "zoom200OverflowCount": 0,
+        "forcedColorsSupported": false,
+        "reducedMotionSupported": true,
+        "printMediaSupported": false
+      }
+    },
+    "genai-quality-routing": {
+      "status": "skipped",
+      "reason": "DEEPSEEK_API_KEY not set: live paid real-model eval skipped; offline unit assertions executed and latest committed docs/real-model-eval-report.json included for baseline visibility.",
+      "metrics": {
+        "apiPassRate": 0.938,
+        "firstAttemptValidRate": 0.9167,
+        "routingNoUiErrorRate": null,
+        "routingNeedsUiMissRate": null,
+        "browserPassRate": 0.818,
+        "evalOfflineUnitPassRate": 1,
+        "heldoutSplitDefined": true,
+        "manualFalsePositiveRate": 0.125
+      }
+    },
+    "frontend-visual-design-system": {
+      "status": "pass",
+      "metrics": {
+        "catalogFixturesCovered": 39,
+        "horizontalOverflowCount": 6,
+        "svgTextOverlapCount": 14,
+        "tooltipClippedCount": 0,
+        "localFirstExtraRequests": 0,
+        "tokenDiscrepancies": 5,
+        "deadCssSelectors": 0
+      }
+    },
+    "protocol-data-state-replay": {
+      "status": "pass",
+      "metrics": {
+        "fuzzPayloadsTested": 1200,
+        "fuzzCrashCount": 0,
+        "legacyGoldenReplayPassRate": 1,
+        "clientPortableParityRate": 1
+      }
+    },
+    "compat-multisurface-chaos": {
+      "status": "pass",
+      "metrics": {
+        "chaosDegradeMaxMs": 508,
+        "chaosPassRate": 1,
+        "cordisHotReloadLeaks": 0,
+        "compatUnitPassRate": 1
+      }
+    },
+    "onboarding-sdk-release-rollback": {
+      "status": "pass",
+      "metrics": {
+        "sdkContractPassRate": 1,
+        "cliTestPassRate": 1,
+        "releaseCheckPassed": true,
+        "packCheckPassed": true
+      }
+    },
+    "docs-i18n-field-discovery": {
+      "status": "pass",
+      "metrics": {
+        "docsDriftIssues": 0,
+        "brokenLinks": 0,
+        "i18nMissingKeys": 0,
+        "missingScreenshots": 0,
+        "licenseNoticeMismatches": 1,
+        "diagnoseSecretLeaks": 0
+      }
+    }
+  },
+  "suggestionCount": 22
+}

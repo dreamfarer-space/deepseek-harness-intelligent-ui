@@ -8,12 +8,14 @@
  * Nothing here is needed at runtime; DSH loads `src/plugin.js` and `client/`.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { homedir, release } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import semver from 'semver'
 import { MIN_NODE_VERSION, SUPPORTED_DSH_RANGE, minNodeVersionForDsh } from '../src/compat.js'
+import { assertNoSecrets, redact } from '../src/redact.js'
+import { RESOURCE_MODE } from '../src/resource-mode.js'
 
 const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'))
 
@@ -23,18 +25,21 @@ Commands:
   install      install this plugin into a DSH profile (default)
   uninstall    remove it from the profile
   doctor       check Node, dsh, pnpm and the profile without changing anything
+  diagnose     export a redacted diagnostic JSON bundle for bug reports
 
 Options:
   --profile <name>   DSH profile (default: web)
   --dsh <bin>        dsh executable (default: $DSH_BIN or dsh on PATH)
   --spec <spec>      what to install (default: ${pkg.name}@${pkg.version})
+  --out <file>       write diagnose JSON output to a file
+  --json             print raw JSON (default for diagnose)
   --dry-run          print the dsh command instead of running it
   -h, --help         show this help
   -v, --version      print the plugin version`
 
 /** @param {string[]} argv */
 export function parseArgs(argv) {
-  const opts = { command: 'install', profile: 'web', dsh: undefined, spec: undefined, dryRun: false, help: false, version: false }
+  const opts = { command: 'install', profile: 'web', dsh: undefined, spec: undefined, out: undefined, json: false, dryRun: false, help: false, version: false }
   const rest = [...argv]
   let commandSeen = false
   while (rest.length) {
@@ -47,12 +52,14 @@ export function parseArgs(argv) {
     if (a === '-h' || a === '--help') opts.help = true
     else if (a === '-v' || a === '--version') opts.version = true
     else if (a === '--dry-run') opts.dryRun = true
+    else if (a === '--json') opts.json = true
     else if (a === '--profile') opts.profile = value()
     else if (a === '--dsh') opts.dsh = value()
     else if (a === '--spec') opts.spec = value()
+    else if (a === '--out') opts.out = value()
     else if (a.startsWith('--') && a.includes('=')) rest.unshift(a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1))
     else if (!a.startsWith('-') && !commandSeen) {
-      if (!['install', 'uninstall', 'remove', 'doctor'].includes(a)) throw new UsageError(`unknown command "${a}"`)
+      if (!['install', 'uninstall', 'remove', 'doctor', 'diagnose'].includes(a)) throw new UsageError(`unknown command "${a}"`)
       opts.command = a === 'remove' ? 'uninstall' : a
       commandSeen = true
     } else throw new UsageError(`unknown argument "${a}"`)
@@ -188,6 +195,87 @@ export function planCommand(opts, env = process.env) {
 }
 
 /**
+ * Build a privacy-redacted diagnostic bundle suitable for attaching to GitHub issues.
+ * Strips API keys, Bearer tokens, URL credentials and local home paths, then runs
+ * a built-in zero-leak self-check before returning.
+ */
+export function diagnose(opts, { run = defaultRun, env = process.env, nodeVersion = process.versions.node, home = homedir() } = {}) {
+  const report = doctor(opts, { run, env, nodeVersion })
+  const pnpmRes = run('pnpm', ['--version'])
+  const pnpmVersion = pnpmRes.status === 0 ? String(pnpmRes.stdout).trim() : null
+
+  let profileDependencies = null
+  try {
+    const manifest = JSON.parse(readFileSync(path.join(report.dir, 'package.json'), 'utf8'))
+    if (manifest && typeof manifest.dependencies === 'object' && manifest.dependencies) {
+      profileDependencies = manifest.dependencies
+    }
+  } catch { /* profile manifest absent or unreadable */ }
+
+  let patchPreview = null
+  for (const candidate of ['cordis.patch.yml', 'cordis.patch.yaml']) {
+    const file = path.join(report.dir, candidate)
+    if (!existsSync(file)) continue
+    try {
+      patchPreview = readFileSync(file, 'utf8').slice(0, 8000)
+      break
+    } catch { /* unreadable */ }
+  }
+
+  // Collect exact values of secret-like environment variables so redact() strips them if echoed anywhere
+  const secretValues = Object.entries(env || {})
+    .filter(([k, v]) => typeof v === 'string' && v.length >= 8 && /(?:KEY|TOKEN|SECRET|PASSWORD|AUTH|COOKIE)/i.test(k))
+    .map(([, v]) => v)
+
+  const rawBundle = {
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    plugin: {
+      name: pkg.name,
+      version: pkg.version,
+      resourceMode: RESOURCE_MODE,
+      minNodeVersion: MIN_NODE_VERSION,
+      supportedDshRange: SUPPORTED_DSH_RANGE,
+    },
+    environment: {
+      node: nodeVersion,
+      platform: process.platform,
+      arch: process.arch,
+      osRelease: release(),
+      ci: Boolean(env?.CI),
+    },
+    envFlags: {
+      hasDshHome: Boolean(env?.DSH_HOME?.trim()),
+      hasDshBin: Boolean(env?.DSH_BIN?.trim()),
+      hasDeepSeekApiKey: Boolean(env?.DEEPSEEK_API_KEY?.trim()),
+      hasChromePath: Boolean(env?.CHROME_PATH?.trim()),
+    },
+    doctor: {
+      ok: report.ok,
+      profile: opts.profile,
+      profileDir: report.dir,
+      profileExists: existsSync(report.dir),
+      dshVersion: report.dshVersion,
+      requiredNodeVersion: minNodeVersionForDsh(report.dshVersion),
+      pnpmVersion,
+      installed: report.installed,
+      legacyInstalled: installedSpec(report.dir, LEGACY_NAME),
+      lines: report.lines,
+    },
+    profile: {
+      dependencies: profileDependencies,
+      cordisPatchPreview: patchPreview,
+    },
+    selfCheck: { zeroSecretLeaks: true },
+  }
+
+  const sanitized = redact(rawBundle, secretValues, { home })
+  const json = JSON.stringify(sanitized, null, 2)
+  assertNoSecrets(json, secretValues, { checkHomePath: true, home })
+  return { bundle: sanitized, json }
+}
+
+/**
  * @param {string[]} argv
  * @returns {number} exit code
  */
@@ -202,6 +290,19 @@ export function main(argv, { run = defaultRun, env = process.env, log = console.
   }
   if (opts.help) { log(USAGE); return 0 }
   if (opts.version) { log(pkg.version); return 0 }
+
+  if (opts.command === 'diagnose') {
+    const { json } = diagnose(opts, { run, env, ...(nodeVersion ? { nodeVersion } : {}) })
+    if (opts.out) {
+      const target = path.resolve(opts.out)
+      mkdirSync(path.dirname(target), { recursive: true })
+      writeFileSync(target, `${json}\n`, 'utf8')
+      log(`Wrote redacted diagnostic bundle to ${opts.out}`)
+    } else {
+      log(json)
+    }
+    return 0
+  }
 
   log(`${pkg.name} ${pkg.version} — checking environment (profile: ${opts.profile})`)
   const report = doctor(opts, { run, env, ...(nodeVersion ? { nodeVersion } : {}) })

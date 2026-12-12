@@ -1,0 +1,24 @@
+{
+  "pluginVersion": "0.2.8",
+  "description": "Legacy v0.2.8 session: id-less Choice + DataGrid Table + Scatter + CodeDiff, with numeric picked index and string launchPrompt in localStorage.",
+  "sessionMessages": [
+    { "role": "user", "content": [{ "type": "text", "text": "对比方案并让我选" }] },
+    {
+      "role": "assistant",
+      "content": [{
+        "type": "tool-call",
+        "id": "call-028-grid",
+        "name": "ui_render",
+        "arguments": "{\"title\":\"EV & Choice\",\"root\":\"s\",\"components\":[{\"id\":\"s\",\"type\":\"Stack\",\"children\":[\"tbl\",\"ch\"]},{\"id\":\"tbl\",\"type\":\"Table\",\"props\":{\"sortable\":true,\"searchable\":true,\"columns\":[\"Model\",\"Range\"],\"rows\":[[\"A\",600],[\"B\",720]]}},{\"id\":\"ch\",\"type\":\"Choice\",\"props\":{\"question\":\"Pick one\",\"options\":[{\"label\":\"Option A\",\"prompt\":\"Continue with A\"},{\"label\":\"Option B\",\"prompt\":\"Continue with B\"}]}}]}"
+      }]
+    },
+    { "role": "tool", "toolCallId": "call-028-grid", "isError": false, "content": [{ "type": "text", "text": "Rendered UI (uiId call-028-grid, version 1)." }] }
+  ],
+  "nativeEvents": [
+    { "seq": 10, "type": "tool/call", "data": { "callId": "call-028-grid", "name": "ui_render", "turn": 1, "arguments": "{\"title\":\"EV & Choice\",\"root\":\"s\",\"components\":[{\"id\":\"s\",\"type\":\"Stack\",\"children\":[\"tbl\",\"ch\"]},{\"id\":\"tbl\",\"type\":\"Table\",\"props\":{\"sortable\":true,\"searchable\":true,\"columns\":[\"Model\",\"Range\"],\"rows\":[[\"A\",600],[\"B\",720]]}},{\"id\":\"ch\",\"type\":\"Choice\",\"props\":{\"question\":\"Pick one\",\"options\":[{\"label\":\"Option A\",\"prompt\":\"Continue with A\"},{\"label\":\"Option B\",\"prompt\":\"Continue with B\"}]}}]}" } },
+    { "seq": 11, "type": "tool/result", "data": { "callId": "call-028-grid", "meta": { "ok": true } } }
+  ],
+  "legacyStorage": {
+    "diui:v1:call-028-grid": { "t": 1761100000000, "v": { "ch:picked": 1, "tbl:sort": { "col": 1, "dir": -1 }, "ch:launchPrompt": "Continue with B" } }
+  }
+}

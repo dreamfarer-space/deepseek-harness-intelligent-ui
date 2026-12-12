@@ -14,3 +14,5 @@ CLAUDE.md
 release-notes.md
 
 dist/
+metrics-snapshot.json
+metrics-summary.md

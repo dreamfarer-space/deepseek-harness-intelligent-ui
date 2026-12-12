@@ -1,0 +1,37 @@
+{
+  "pluginVersion": "0.2.3",
+  "description": "Legacy v0.2.3 session: classic ui_render multi-series Chart followed by ui_patch switching bar -> line and adding a series, plus legacy localStorage bag.",
+  "sessionMessages": [
+    { "role": "user", "content": [{ "type": "text", "text": "对比 Q1-Q4 线上和线下销售额" }] },
+    {
+      "role": "assistant",
+      "content": [{
+        "type": "tool-call",
+        "id": "call-023-chart",
+        "name": "ui_render",
+        "arguments": "{\"title\":\"Q1-Q4 渠道对比\",\"root\":\"c\",\"components\":[{\"id\":\"c\",\"type\":\"Chart\",\"props\":{\"kind\":\"bar\",\"title\":\"销售额\",\"labels\":[\"Q1\",\"Q2\",\"Q3\",\"Q4\"],\"series\":[{\"name\":\"线上\",\"values\":[120,135,150,170]},{\"name\":\"线下\",\"values\":[90,95,88,100]}]}}]}"
+      }]
+    },
+    { "role": "tool", "toolCallId": "call-023-chart", "isError": false, "content": [{ "type": "text", "text": "Rendered UI (uiId call-023-chart, version 1)." }] },
+    { "role": "user", "content": [{ "type": "text", "text": "改成折线图并加上小程序" }] },
+    {
+      "role": "assistant",
+      "content": [{
+        "type": "tool-call",
+        "id": "call-023-patch",
+        "name": "ui_patch",
+        "arguments": "{\"uiId\":\"call-023-chart\",\"baseVersion\":1,\"ops\":[{\"op\":\"setProps\",\"id\":\"c\",\"props\":{\"kind\":\"line\",\"series\":[{\"name\":\"线上\",\"values\":[120,135,150,170]},{\"name\":\"线下\",\"values\":[90,95,88,100]},{\"name\":\"小程序\",\"values\":[30,45,60,80]}]}}]}"
+      }]
+    },
+    { "role": "tool", "toolCallId": "call-023-patch", "isError": false, "content": [{ "type": "text", "text": "Patched UI (uiId call-023-chart, version 2)." }] }
+  ],
+  "nativeEvents": [
+    { "seq": 1, "type": "tool/call", "data": { "callId": "call-023-chart", "name": "ui_render", "turn": 1, "arguments": "{\"title\":\"Q1-Q4 渠道对比\",\"root\":\"c\",\"components\":[{\"id\":\"c\",\"type\":\"Chart\",\"props\":{\"kind\":\"bar\",\"title\":\"销售额\",\"labels\":[\"Q1\",\"Q2\",\"Q3\",\"Q4\"],\"series\":[{\"name\":\"线上\",\"values\":[120,135,150,170]},{\"name\":\"线下\",\"values\":[90,95,88,100]}]}}]}" } },
+    { "seq": 2, "type": "tool/result", "data": { "callId": "call-023-chart", "meta": { "ok": true, "policy": { "cdn": ["https://esm.sh"], "allowNetwork": false, "maxHeight": 2400, "sendPromptMaxChars": 4000, "openLinkOrigins": [] } } } },
+    { "seq": 3, "type": "tool/call", "data": { "callId": "call-023-patch", "name": "ui_patch", "turn": 2, "arguments": "{\"uiId\":\"call-023-chart\",\"baseVersion\":1,\"ops\":[{\"op\":\"setProps\",\"id\":\"c\",\"props\":{\"kind\":\"line\",\"series\":[{\"name\":\"线上\",\"values\":[120,135,150,170]},{\"name\":\"线下\",\"values\":[90,95,88,100]},{\"name\":\"小程序\",\"values\":[30,45,60,80]}]}}]}" } },
+    { "seq": 4, "type": "tool/result", "data": { "callId": "call-023-patch", "meta": { "ok": true, "ui": { "uiId": "call-023-chart", "version": 2, "title": "Q1-Q4 渠道对比", "root": "c", "components": [{ "id": "c", "type": "Chart", "props": { "kind": "line", "title": "销售额", "labels": ["Q1", "Q2", "Q3", "Q4"], "series": [{ "name": "线上", "values": [120, 135, 150, 170] }, { "name": "线下", "values": [90, 95, 88, 100] }, { "name": "小程序", "values": [30, 45, 60, 80] }] } }] } } } }
+  ],
+  "legacyStorage": {
+    "diui:v1:call-023-chart": { "t": 1760600000000, "v": { "c:tab": 0 } }
+  }
+}

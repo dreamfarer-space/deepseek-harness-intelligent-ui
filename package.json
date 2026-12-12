@@ -94,7 +94,15 @@
     "verify:offline": "node scripts/offline/verify.mjs",
     "e2e:extensions": "node scripts/e2e/extensions.mjs",
     "e2e:extensions:dsh": "node scripts/e2e/extensions-dsh.mjs",
-    "demo:features": "node scripts/demo/record-features.mjs"
+    "demo:features": "node scripts/demo/record-features.mjs",
+    "loop:frontend": "node scripts/harness/audit-frontend.mjs",
+    "loop:frontend:quick": "node scripts/harness/audit-frontend.mjs --quick --no-shots",
+    "loop:perf": "node scripts/harness/perf-and-streaming.mjs",
+    "loop:perf:quick": "node scripts/harness/perf-and-streaming.mjs --quick",
+    "loop:chaos": "node scripts/ci/chaos-network.mjs",
+    "loop:docs": "node scripts/ci/docs-i18n-check.mjs",
+    "loop:snapshot": "node scripts/ci/metrics-snapshot.mjs --collect",
+    "loop:reflect": "node scripts/ci/metrics-snapshot.mjs --skip-run --compare .stitch/baseline.json"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.0.4 || >=4.0.5-alpha.0 <5.0.0-0 || >=4.0.6-0 <4.0.6 || >=4.1.0-0 <4.1.0 || >=4.2.0-0 <4.2.0",
@@ -122,6 +130,7 @@
     "@deepseek-ai/dsh-llm": "0.2.0-rc.1",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "axe-core": "^4.14.1",
     "canvas-confetti": "1.9.3",
     "chart.js": "4.4.4",
     "d3": "7.9.0",
