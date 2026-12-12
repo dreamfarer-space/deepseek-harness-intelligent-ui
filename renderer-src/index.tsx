@@ -45,8 +45,8 @@ export interface MountedRenderer {
 
 const baseCss = [
   'html,body{margin:0;padding:0}',
-  '.diui-remote{padding:6px;background:var(--ui-bg);color:var(--ui-text);font:14px/1.5 var(--ui-font)}',
-  '.diui-remote-title{font-weight:600;margin:0 0 8px;color:var(--ui-text)}',
+  '.diui-remote{padding:8px;background:var(--ui-bg);color:var(--ui-text);font:14px/1.5 var(--ui-font)}',
+  '.diui-remote-title{font-weight:500;margin:0 0 8px;color:var(--ui-text)}',
   '.diui-remote-error{padding:12px;color:var(--ui-error)}',
   '.diui-remote-widget{max-width:100%}',
 ].join('')
@@ -212,6 +212,8 @@ export function mount(element: HTMLElement, host: RendererHost): MountedRenderer
   let current: PortableUiArtifact | undefined
   let theme: 'light' | 'dark' = 'light'
   let locale = host.locale || 'en'
+  const prevColorScheme = document.documentElement.style.colorScheme
+  document.documentElement.style.colorScheme = theme
   const observer = new ResizeObserver(() => host.onHeight?.(Math.ceil(document.documentElement.scrollHeight)))
   observer.observe(document.documentElement)
   const paint = () => {
@@ -231,7 +233,7 @@ export function mount(element: HTMLElement, host: RendererHost): MountedRenderer
       if (theme !== value) { theme = value; paint() }
     },
     setLocale(value) { if (!disposed && locale !== value) { locale = value; paint() } },
-    dispose() { if (disposed) return; disposed = true; observer.disconnect(); root.unmount(); css.remove() },
+    dispose() { if (disposed) return; disposed = true; observer.disconnect(); root.unmount(); css.remove(); document.documentElement.style.colorScheme = prevColorScheme },
   }
 }
 

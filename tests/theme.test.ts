@@ -31,6 +31,13 @@ function contrastRatio(fg: string, bg: string): number {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
 }
 
+function mixHex(fg: string, bg: string, fgRatio: number): string {
+  const [fr, fgC, fb] = parseHexRgb(fg)
+  const [br, bgC, bb] = parseHexRgb(bg)
+  const blend = (a: number, b: number) => Math.round(a * fgRatio + b * (1 - fgRatio)).toString(16).padStart(2, '0')
+  return `#${blend(fr, br)}${blend(fgC, bgC)}${blend(fb, bb)}`
+}
+
 afterEach(() => {
   document.body.removeAttribute('style')
   document.documentElement.removeAttribute('style')
@@ -58,6 +65,12 @@ describe('theme bridge', () => {
     expect(theme['--ui-text']).toBe('#f9fafb')
     expect(themeCss(theme)).toContain('color-scheme:dark;')
   })
+
+  it('preserves --dsh-font-mono fallback when --ds-font-family-code is unset', () => {
+    document.body.style.setProperty('--dsh-font-mono', '"JetBrains Mono", monospace')
+    const theme = readTheme()
+    expect(theme['--ui-mono']).toBe('"JetBrains Mono", monospace')
+  })
 })
 
 describe('WCAG 2.2 AA theme palette contrast and SSOT parity', () => {
@@ -65,6 +78,7 @@ describe('WCAG 2.2 AA theme palette contrast and SSOT parity', () => {
   const foregroundTokens = ['--ui-text', '--ui-muted', '--ui-accent', '--ui-success', '--ui-warning', '--ui-error'] as const
   const surfaceTokens = ['--ui-bg', '--ui-surface'] as const
   const badgeBackgroundTokens = ['--ui-accent', '--ui-success', '--ui-error'] as const
+  const badgeTintTokens = ['--ui-accent', '--ui-success', '--ui-warning', '--ui-error'] as const
 
   it.each(schemes)('meets >= 4.5:1 contrast for all %s foreground tokens on --ui-bg and --ui-surface', scheme => {
     const palette = themePalette(scheme)
@@ -77,6 +91,17 @@ describe('WCAG 2.2 AA theme palette contrast and SSOT parity', () => {
     }
   })
 
+  it.each(schemes)('meets >= 4.5:1 contrast for %s low-saturation tinted badges', scheme => {
+    const palette = themePalette(scheme)
+    const neutralBg = mixHex(palette['--ui-text']!, palette['--ui-bg']!, 0.07)
+    expect(contrastRatio(palette['--ui-muted']!, neutralBg)).toBeGreaterThanOrEqual(4.5)
+    for (const tok of badgeTintTokens) {
+      const tintBg = mixHex(palette[tok]!, palette['--ui-bg']!, 0.08)
+      const ratio = contrastRatio(palette[tok]!, tintBg)
+      expect(ratio, `${scheme} badge ${tok} (${palette[tok]}) on 8% tint (${tintBg})`).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
   it.each(schemes)('meets >= 4.5:1 contrast for %s --ui-accent-text on filled semantic badges', scheme => {
     const palette = themePalette(scheme)
     for (const bg of badgeBackgroundTokens) {
@@ -85,14 +110,21 @@ describe('WCAG 2.2 AA theme palette contrast and SSOT parity', () => {
     }
   })
 
-  it('keeps .diui styles aligned with THEME_TOKEN_MAP and sets explicit root background', () => {
+  it('keeps .diui styles aligned with THEME_TOKEN_MAP, dark overrides, and --dsh-font-mono fallback', () => {
     const diuiBlock = /\.diui\{([^}]+)\}/.exec(STYLES)?.[1] ?? ''
     expect(diuiBlock).toContain('background:var(--ui-bg);')
     expect(diuiBlock).toContain('color:var(--ui-text);')
+    expect(diuiBlock).toContain('--dsh-font-mono')
     for (const [token, candidates] of THEME_TOKEN_MAP) {
       const decl = new RegExp(`${token}\\s*:\\s*([^;]+);`).exec(diuiBlock)
       expect(decl, `missing ${token} in .diui`).not.toBeNull()
-      expect(decl![1], `${token} should reference ${candidates[0]}`).toContain(candidates[0]!)
+      for (const candidate of candidates) {
+        expect(decl![1], `${token} should reference ${candidate}`).toContain(candidate)
+      }
     }
+    // Dark-mode host overrides must skip --dsw-alias-bg-module-platform for --ui-surface and provide dark fallbacks
+    expect(STYLES).toContain('--ui-surface:var(--dsw-alias-bg-layer-1,#232324);')
+    expect(STYLES).toContain('--ui-bg:var(--dsw-alias-bg-base,#151517);')
+    expect(STYLES).toContain('@media (prefers-color-scheme:dark)')
   })
 })

@@ -93,7 +93,7 @@ function Component({ node, env, children }: { node: UiNode; env: RenderEnv; chil
               {p.subtitle && <p className="diui-card-subtitle">{p.subtitle}</p>}
             </header>
           )}
-          <div className="diui-stack" style={{ gap: 10 }}>{children}</div>
+          <div className="diui-stack" style={{ gap: 12 }}>{children}</div>
           {p.footer && <footer className="diui-card-foot"><Inline text={p.footer} /></footer>}
         </section>
       )
@@ -102,7 +102,7 @@ function Component({ node, env, children }: { node: UiNode; env: RenderEnv; chil
         <div
           className="diui-stack"
           data-direction={p.direction ?? 'vertical'}
-          style={{ gap: p.gap ?? 10, flexWrap: p.wrap ? 'wrap' : undefined, alignItems: alignOf(p.align) }}
+          style={{ gap: p.gap ?? 12, flexWrap: p.wrap ? 'wrap' : undefined, alignItems: alignOf(p.align) }}
         >
           {children}
         </div>
