@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { isSupportedDsh, main, parseArgs, parseVersionOutput, planCommand, profileDir, shellLine } from '../bin/cli.mjs'
+import { diagnose, isSupportedDsh, main, parseArgs, parseVersionOutput, planCommand, profileDir, shellLine } from '../bin/cli.mjs'
 
 const NAME = 'deepseek-harness-intelligent-ui'
 
@@ -137,5 +137,73 @@ describe('cli helpers', () => {
   it('shellLine quotes only what needs quoting', () => {
     expect(shellLine('dsh', ['plugin', '--profile', 'web', 'add', 'x@1.0.0'])).toBe('dsh plugin --profile web add x@1.0.0')
     expect(shellLine('C:\\Program Files\\dsh.cmd', ['a "b"'])).toBe('"C:\\Program Files\\dsh.cmd" "a ""b"""')
+  })
+})
+
+describe('cli diagnose (privacy-redacted diagnostics export)', () => {
+  it('parses diagnose subcommand with --out and --json flags', () => {
+    expect(parseArgs(['diagnose', '--out', 'diag.json', '--json'])).toMatchObject({
+      command: 'diagnose',
+      out: 'diag.json',
+      json: true,
+      profile: 'web',
+    })
+  })
+
+  it('redacts API keys, Bearer tokens, URL credentials, and home paths with zero-leak self-check', () => {
+    const fakeHome = path.join(tmpdir(), 'diui-fake-user-home')
+    const dshHome = path.join(fakeHome, '.dsh')
+    const webDir = path.join(dshHome, 'profiles', 'web')
+    mkdirSync(webDir, { recursive: true })
+    writeFileSync(path.join(webDir, 'package.json'), JSON.stringify({
+      dependencies: {
+        [NAME]: 'file:https://alice:supersecretpass@registry.example.com/pkg.tgz?token=tok_secret_987654',
+      },
+    }))
+    writeFileSync(path.join(webDir, 'cordis.patch.yml'), [
+      '- id: intelligent-ui',
+      '  config:',
+      '    note: "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig"',
+      '    leakedKey: "sk-0123456789abcdef0123456789"',
+      `    localPath: "${fakeHome}/secret-project"`,
+    ].join('\n'))
+
+    const { run } = fakeRun({ dsh: '0.2.0-rc.2', pnpm: '10.33.0' })
+    const env = {
+      DSH_HOME: dshHome,
+      DEEPSEEK_API_KEY: 'sk-live-secret-key-999988887777',
+      CUSTOM_AUTH_TOKEN: 'my-private-token-abcdef12345',
+    }
+    const { bundle, json } = diagnose(parseArgs(['diagnose']), { run, env, nodeVersion: '22.13.0', home: fakeHome })
+
+    expect(bundle.selfCheck.zeroSecretLeaks).toBe(true)
+    expect(bundle.envFlags.hasDeepSeekApiKey).toBe(true)
+    expect(bundle.plugin.name).toBe(NAME)
+    expect(json).not.toContain('sk-0123456789abcdef0123456789')
+    expect(json).not.toContain('sk-live-secret-key-999988887777')
+    expect(json).not.toContain('my-private-token-abcdef12345')
+    expect(json).not.toContain('supersecretpass')
+    expect(json).not.toContain('tok_secret_987654')
+    expect(json).not.toContain('eyJhbGciOiJIUzI1NiJ9')
+    expect(json).not.toContain(fakeHome)
+    expect(json).toContain('~')
+  })
+
+  it('writes redacted JSON to --out file via main()', () => {
+    const dir = home()
+    const outFile = path.join(dir, 'out', 'diag.json')
+    const { run } = fakeRun()
+    const io = quiet()
+    const code = main(['diagnose', '--out', outFile], {
+      run,
+      env: { DSH_HOME: dir, DEEPSEEK_API_KEY: 'sk-should-never-appear-12345678' },
+      nodeVersion: '22.13.0',
+      ...io,
+    })
+    expect(code).toBe(0)
+    const written = readFileSync(outFile, 'utf8')
+    expect(written).not.toContain('sk-should-never-appear-12345678')
+    expect(written).not.toContain(homedir())
+    expect(JSON.parse(written).selfCheck.zeroSecretLeaks).toBe(true)
   })
 })

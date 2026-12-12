@@ -1,0 +1,76 @@
+name: Bug Report (with Redacted Diagnostics)
+description: Report a bug with a privacy-redacted diagnostic bundle so we can turn it into a regression test.
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! To help reproduce and convert real issues into permanent regression tests (`Field-to-Lab`), please export a redacted diagnostic bundle first:
+
+        ```sh
+        npx deepseek-harness-intelligent-ui diagnose --out diagnostics.json
+        ```
+
+        `diagnose` automatically strips API keys, Bearer tokens, URL credentials, and local home paths with a zero-leak self-check.
+        **For security vulnerabilities**, do NOT open a public issue — use **Security → Report a vulnerability** privately instead.
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected Surface
+      description: Which DSH surface were you using?
+      options:
+        - DSH Web (Browser)
+        - DSH Desktop (Electron)
+        - DSH Remote (LAN / Mobile)
+        - Portable Renderer (renderer/renderer.js WebView)
+        - CLI (install / doctor / uninstall / diagnose)
+        - Offline Resource Pack
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Problem Category
+      options:
+        - Component rendering / visual / overflow
+        - Streaming / widget sandbox / performance
+        - Accessibility / keyboard / IME / theme
+        - Model routing / invalid UI schema / hallucination
+        - State persistence / ui_patch / replay
+        - Compatibility / installation / network fallback
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce & Expected vs. Actual Behavior
+      description: Include the prompt or minimal component JSON if applicable.
+      placeholder: |
+        1. Prompt or action taken...
+        2. Expected behavior...
+        3. Actual behavior...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted Diagnostic Bundle (`npx deepseek-harness-intelligent-ui diagnose`)
+      description: Paste the JSON output of `npx deepseek-harness-intelligent-ui diagnose` (confirm it contains `"zeroSecretLeaks": true`).
+      render: json
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy & Security Checklist
+      options:
+        - label: I have verified that no API keys, private tokens, or confidential business data appear in this issue.
+          required: true
+        - label: This is not an undisclosed security/sandbox-escape vulnerability (those belong in GitHub Security Advisories).
+          required: true

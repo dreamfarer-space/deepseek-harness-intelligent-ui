@@ -20,13 +20,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { callChatDetailed, getApiKey, MODEL, pluginTools, PROMPT_VERSION } from './test-real-model.mjs'
 import { ASSERTION_VERSION } from './eval/assertions.mjs'
-import { API_GROUPS, runApiStage } from './eval/api-stage.mjs'
-import { assertNoSecrets, redact, summarize, timing, toMarkdown } from './eval/report.mjs'
+import { API_GROUPS, API_SPLITS, runApiStage } from './eval/api-stage.mjs'
+import { assertNoSecrets, redact, summarize, summarizeCalibration, timing, toMarkdown } from './eval/report.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const argv = process.argv.slice(2)
 const arg = (name, fallback) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : fallback }
-const valued = new Set(['--stage', '--only', '--repeat', '--out', '--report', '--dsh-home'])
+const valued = new Set(['--stage', '--only', '--repeat', '--out', '--report', '--dsh-home', '--split'])
 const positional = argv.filter((a, i) => !a.startsWith('--') && !valued.has(argv[i - 1]))
 const category = positional[0] || 'all'
 const STAGES = ['mock', 'api', 'browser']
@@ -37,11 +37,13 @@ function options() {
   const stageArg = argv.includes('--rescore') ? 'api' : arg('--stage', category === 'all' ? 'all' : 'api')
   const stages = stageArg === 'all' ? STAGES : stageArg.split(',')
   if (!stages.length || stages.some(s => !STAGES.includes(s))) throw new Error(`--stage must be all or a comma list of ${STAGES.join(', ')}`)
+  const split = arg('--split', 'all')
+  if (!API_SPLITS.includes(split)) throw new Error(`--split must be one of ${API_SPLITS.join(', ')}`)
   const repeat = Number(arg('--repeat', 1))
   if (!Number.isInteger(repeat) || repeat < 1 || repeat > 20) throw new Error('--repeat must be an integer from 1 to 20')
   const reportPath = path.resolve(arg('--report', 'docs/real-model-eval-report.json'))
   return {
-    stages, repeat, reportPath,
+    stages, split, repeat, reportPath,
     groups: category === 'all' ? API_GROUPS : [category],
     only: arg('--only')?.split(',').map(s => s.trim()).filter(Boolean),
     record: argv.includes('--record'),
@@ -102,7 +104,7 @@ async function main() {
       opts.repeat = Math.max(...prior.layers.api.cases.map(c => c.run))
       layers.api = { testedAt: prior.layers.api.testedAt, rescoredAt: new Date().toISOString() }
     }
-    const cases = await runApiStage({ chat: callChatDetailed, tools: pluginTools, groups: opts.groups, ids: opts.only, repeat: opts.repeat, transcripts: path.join(opts.out, 'api'), replay })
+    const cases = await runApiStage({ chat: callChatDetailed, tools: pluginTools, groups: opts.groups, split: opts.split, ids: opts.only, repeat: opts.repeat, transcripts: path.join(opts.out, 'api'), replay })
     layers.api = {
       testedAt: new Date().toISOString(),
       ...layers.api,
@@ -157,11 +159,13 @@ async function main() {
   // Every invocation that contributed to this report, oldest first.
   const carried = Object.values(layers).some(l => l?.carriedOver) || (rescore || argv.includes('--keep-other-layers')) && previous.versions?.prompt === PROMPT_VERSION
   const provenance = [...(carried ? previous.provenance ?? (previous.command ? [{ command: previous.command, at: previous.generatedAt }] : []) : []), { command, at: started.toISOString() }]
+  const manualReview = previous.versions?.prompt === PROMPT_VERSION && !opts.stages.includes('browser') ? previous.manualReview ?? [] : []
   const report = redact({
     reportVersion: 3,
     generatedAt: started.toISOString(),
     finishedAt: new Date().toISOString(),
     command,
+    split: opts.split,
     provenance,
     model: { requested: MODEL, reported, fingerprints },
     versions: { assertions: ASSERTION_VERSION, prompt: PROMPT_VERSION },
@@ -169,7 +173,8 @@ async function main() {
     layers,
     // Human review is recorded by hand after looking at the screenshots; keep it while those screenshots stay.
     // A re-run browser layer has new screenshots, so an earlier review no longer applies.
-    manualReview: previous.versions?.prompt === PROMPT_VERSION && !opts.stages.includes('browser') ? previous.manualReview ?? [] : [],
+    manualReview,
+    calibration: summarizeCalibration(manualReview, layers.browser?.cases ?? layers.api?.cases ?? []),
     history: HISTORY,
   }, [key])
   const json = JSON.stringify(report, null, 2)

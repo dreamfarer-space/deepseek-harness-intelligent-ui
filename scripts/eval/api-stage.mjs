@@ -7,6 +7,7 @@ import path from 'node:path'
 import { outline } from '../../src/catalog/patch.js'
 import { Conversation } from './conversation.mjs'
 import { ROUTING_SCENARIOS } from './routing.mjs'
+import { createDistractorTools, EXTENDED_API_SCENARIOS } from './extended-scenarios.mjs'
 import { COMPOSE, lastWidget, PATCH, RENDER, scoreTurn, touched, WIDGET } from './scoring.mjs'
 import { chartsOf, checkChartEdits, checkUpdatedTable, composeChecks, composedProse, composedTrees, compositionInterleaves, fillForecastForm, incorporatesSubmission, nativeChecks, renderedNodes, widgetChecks } from './assertions.mjs'
 
@@ -157,9 +158,17 @@ export const API_SCENARIOS = [
     },
   },
   ...ROUTING_SCENARIOS,
+  ...EXTENDED_API_SCENARIOS,
 ]
 
-export const API_GROUPS = ['A', 'B', 'C', 'D', 'E', 'F']
+/** Fixed held-out split ids to prevent prompt overfitting during dev iterations. */
+export const HELDOUT_IDS = new Set(['A4', 'B5', 'C4', 'D3', 'E2', 'F11a', 'F11b', 'F12a', 'F12b', 'G4', 'H3', 'I4'])
+for (const scenario of API_SCENARIOS) {
+  if (!scenario.split) scenario.split = HELDOUT_IDS.has(scenario.id) ? 'heldout' : 'dev'
+}
+
+export const API_GROUPS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I']
+export const API_SPLITS = ['all', 'dev', 'heldout']
 
 /**
  * A chat that answers with the assistant messages of a saved transcript, in
@@ -201,18 +210,27 @@ export function countSchemaRetries(ui) {
   return retries
 }
 
-export async function runApiStage({ chat, tools, groups = API_GROUPS, ids, repeat = 1, transcripts, replay, log = console.log }) {
+export async function runApiStage({ chat, tools, groups = API_GROUPS, split = 'all', ids, repeat = 1, transcripts, replay, log = console.log }) {
   const cases = []
-  const selected = API_SCENARIOS.filter(s => groups.includes(s.group) && (!ids || ids.includes(s.id)))
+  const distractorTools = createDistractorTools()
+  const selected = API_SCENARIOS.filter(s =>
+    groups.includes(s.group)
+    && (split === 'all' || s.split === split)
+    && (!ids || ids.includes(s.id)))
   for (let run = 1; run <= repeat; run++) {
     for (const scenario of selected) {
       const started = performance.now()
       const key = `${scenario.id}-${run}`
       if (replay && !replay.has(key)) continue
       const metas = []
+      const scenarioTools = scenario.distractors ? [...tools, ...distractorTools] : tools
       const source = replay ? replayChat(path.join(transcripts, `${key}.json`), replay.get(key)) : chat
-      const convo = new Conversation(async messages => { const r = await source(messages); metas.push({ ms: r.ms, model: r.model, fingerprint: r.fingerprint, usage: r.usage ?? null }); return r }, tools)
-      const record = { id: scenario.id, run, category: scenario.category, title: scenario.title, prompt: scenario.prompt }
+      const convo = new Conversation(async messages => {
+        const r = scenario.distractors && !replay ? await source(messages, true, scenarioTools) : await source(messages)
+        metas.push({ ms: r.ms, model: r.model, fingerprint: r.fingerprint, usage: r.usage ?? null })
+        return r
+      }, scenarioTools)
+      const record = { id: scenario.id, run, group: scenario.group, split: scenario.split, category: scenario.category, title: scenario.title, prompt: scenario.prompt }
       try {
         const { turns, checks } = await scenario.run(convo)
         const scored = checks.map(([name, ok, detail = '', informational = false]) => ({ name, ok: !!ok, ...(detail ? { detail: String(detail).slice(0, 300) } : {}), ...(informational ? { informational: true } : {}) }))

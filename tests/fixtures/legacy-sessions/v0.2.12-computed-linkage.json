@@ -1,0 +1,37 @@
+{
+  "pluginVersion": "0.2.12",
+  "description": "Legacy v0.2.12 session: ui_compose with cross-block declarative computed linkage and block-level ui_patch.",
+  "sessionMessages": [
+    { "role": "user", "content": [{ "type": "text", "text": "做个可调数量的成本计算器" }] },
+    {
+      "role": "assistant",
+      "content": [{
+        "type": "tool-call",
+        "id": "call-0212-link",
+        "name": "ui_compose",
+        "arguments": "{\"title\":\"Budget Calc\",\"blocks\":[{\"id\":\"controls\",\"type\":\"catalog\",\"title\":\"Controls\",\"root\":\"f\",\"components\":[{\"id\":\"f\",\"type\":\"Form\",\"props\":{\"fields\":[{\"name\":\"qty\",\"label\":\"Quantity\",\"type\":\"range\",\"min\":1,\"max\":100,\"default\":20,\"bindKey\":\"qty\"}]}}]},{\"id\":\"output\",\"type\":\"catalog\",\"title\":\"Output\",\"root\":\"p\",\"computed\":[{\"id\":\"doubled\",\"expr\":\"qty * 2\"}],\"components\":[{\"id\":\"p\",\"type\":\"Progress\",\"props\":{\"label\":\"Doubled {{doubled}}\",\"max\":200,\"value\":{\"$computed\":\"doubled\"}}}]}]}"
+      }]
+    },
+    { "role": "tool", "toolCallId": "call-0212-link", "isError": false, "content": [{ "type": "text", "text": "Composed answer \"Budget Calc\" with 2 block(s)." }] },
+    { "role": "user", "content": [{ "type": "text", "text": "把上限改成 250" }] },
+    {
+      "role": "assistant",
+      "content": [{
+        "type": "tool-call",
+        "id": "call-0212-patch",
+        "name": "ui_patch",
+        "arguments": "{\"uiId\":\"call-0212-link#output\",\"baseVersion\":1,\"ops\":[{\"op\":\"setProps\",\"id\":\"p\",\"props\":{\"max\":250}}]}"
+      }]
+    },
+    { "role": "tool", "toolCallId": "call-0212-patch", "isError": false, "content": [{ "type": "text", "text": "Patched UI (uiId call-0212-link#output, version 2)." }] }
+  ],
+  "nativeEvents": [
+    { "seq": 30, "type": "tool/call", "data": { "callId": "call-0212-link", "name": "ui_compose", "turn": 1, "arguments": "{\"title\":\"Budget Calc\",\"blocks\":[{\"id\":\"controls\",\"type\":\"catalog\",\"title\":\"Controls\",\"root\":\"f\",\"components\":[{\"id\":\"f\",\"type\":\"Form\",\"props\":{\"fields\":[{\"name\":\"qty\",\"label\":\"Quantity\",\"type\":\"range\",\"min\":1,\"max\":100,\"default\":20,\"bindKey\":\"qty\"}]}}]},{\"id\":\"output\",\"type\":\"catalog\",\"title\":\"Output\",\"root\":\"p\",\"computed\":[{\"id\":\"doubled\",\"expr\":\"qty * 2\"}],\"components\":[{\"id\":\"p\",\"type\":\"Progress\",\"props\":{\"label\":\"Doubled {{doubled}}\",\"max\":200,\"value\":{\"$computed\":\"doubled\"}}}]}]}" } },
+    { "seq": 31, "type": "tool/result", "data": { "callId": "call-0212-link", "meta": { "ok": true } } },
+    { "seq": 32, "type": "tool/call", "data": { "callId": "call-0212-patch", "name": "ui_patch", "turn": 2, "arguments": "{\"uiId\":\"call-0212-link#output\",\"baseVersion\":1,\"ops\":[{\"op\":\"setProps\",\"id\":\"p\",\"props\":{\"max\":250}}]}" } },
+    { "seq": 33, "type": "tool/result", "data": { "callId": "call-0212-patch", "meta": { "ok": true, "ui": { "uiId": "call-0212-link#output", "version": 2, "title": "Output", "root": "p", "scope": ["qty"], "computed": [{ "id": "doubled", "expr": "qty * 2" }], "components": [{ "id": "p", "type": "Progress", "props": { "label": "Doubled {{doubled}}", "max": 250, "value": { "$computed": "doubled" } } }] } } } }
+  ],
+  "legacyStorage": {
+    "diui:v1:call-0212-link": { "t": 1761900000000, "v": { "qty": 45 } }
+  }
+}

@@ -1,0 +1,310 @@
+{
+  "schemaVersion": 1,
+  "productContext": "product.md",
+  "baselineFile": ".stitch/baseline.json",
+  "snapshotFile": "metrics-snapshot.json",
+  "summaryFile": "metrics-summary.md",
+  "arbitrationOrder": [
+    "security-privacy",
+    "protocol-data-state-replay",
+    "genai-quality-routing",
+    "compat-multisurface-chaos",
+    "onboarding-sdk-release-rollback",
+    "accessibility-system-ux",
+    "performance-streaming-resources",
+    "frontend-visual-design-system",
+    "docs-i18n-field-discovery"
+  ],
+  "priorityTiers": [
+    { "tier": 1, "name": "安全与隐私", "en": "Security & Privacy", "loops": ["security-privacy"] },
+    { "tier": 2, "name": "正确性与向后兼容", "en": "Correctness & Backward Compatibility", "loops": ["protocol-data-state-replay", "genai-quality-routing", "compat-multisurface-chaos", "onboarding-sdk-release-rollback"] },
+    { "tier": 3, "name": "无障碍与基础可用性", "en": "Accessibility & Core Usability", "loops": ["accessibility-system-ux"] },
+    { "tier": 4, "name": "性能与稳定性", "en": "Performance & Stability", "loops": ["performance-streaming-resources"] },
+    { "tier": 5, "name": "视觉美学与包体优化", "en": "Visual Craft & Bundle Optimization", "loops": ["frontend-visual-design-system"] },
+    { "tier": 6, "name": "文档与体验增强", "en": "Docs, i18n & Field Discovery", "loops": ["docs-i18n-field-discovery"] }
+  ],
+  "metaLoop": {
+    "id": "meta-governance",
+    "level": "L0",
+    "wipCapPerLoop": 1,
+    "minHumanPrAcceptanceRate": 0.5,
+    "acceptanceWindowPrCount": 4,
+    "consecutiveNoImprovementDowngrade": 2,
+    "downgradeMode": "suggestions_only",
+    "antiOverfitting": {
+      "requireDevHeldoutSplit": true,
+      "heldoutAllowedForTuning": false,
+      "maxAutomatedAssertionFalsePositiveRate": 0.03
+    },
+    "circuitBreakers": {
+      "prCiMaxMinutes": 10,
+      "nightlyCiMaxMinutes": 35,
+      "realModelMaxCostCnyPerRun": 5,
+      "realModelMaxCostCnyPerMonth": 30,
+      "blockPaidEvalOnPr": true
+    }
+  },
+  "loops": [
+    {
+      "id": "security-privacy",
+      "kind": "builtin",
+      "priorityTier": 1,
+      "mode": "pr_enabled",
+      "owner": "security",
+      "title": "Security, Containment & Privacy",
+      "cadence": { "pr": "smoke", "nightly": "full" },
+      "commands": [
+        "npm run e2e:security",
+        "npm run loop:chaos",
+        "npm test -- tests/fuzz-data-dos.test.js tests/widget-containment.client.test.tsx"
+      ],
+      "scope": [
+        "39/39 browser sandbox & CSP containment checks",
+        "Delayed iframe load zero-leak MessageChannel containment",
+        "XSS, prototype pollution, CSV formula injection, indirect prompt injection & allowlist bypass resistance",
+        "DoS bomb resistance (expr.js <20ms, deep JSON, giant payloads)",
+        "Dependency & offline pack CVE=0",
+        "0 Referer privacy on Image/Gallery/Video/Map and visible map tile attribution + license compliance"
+      ],
+      "metrics": [
+        { "id": "sandboxPassRate", "path": "loops.security-privacy.metrics.sandboxPassRate", "unit": "ratio", "direction": "higher_is_better", "target": 1.0, "guardrail": true },
+        { "id": "sandboxPassed", "path": "loops.security-privacy.metrics.sandboxPassed", "unit": "count", "direction": "higher_is_better", "target": 39, "guardrail": true },
+        { "id": "exprDosMaxMs", "path": "loops.security-privacy.metrics.exprDosMaxMs", "unit": "ms", "direction": "lower_is_better", "target": 20, "guardrail": true },
+        { "id": "refererLeaks", "path": "loops.security-privacy.metrics.refererLeaks", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": true },
+        { "id": "tileAttributionVisible", "path": "loops.security-privacy.metrics.tileAttributionVisible", "unit": "boolean", "direction": "equal", "target": true, "guardrail": true },
+        { "id": "highCriticalCves", "path": "loops.security-privacy.metrics.highCriticalCves", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": true }
+      ]
+    },
+    {
+      "id": "performance-streaming-resources",
+      "kind": "builtin",
+      "priorityTier": 4,
+      "mode": "pr_enabled",
+      "owner": "performance",
+      "title": "Performance, Streaming Stability & Resource Budgets",
+      "cadence": { "pr": "budget", "nightly": "full" },
+      "commands": [
+        "npm run loop:perf",
+        "node scripts/ci/check-pack.mjs"
+      ],
+      "scope": [
+        "Streaming CLS <0.05, 0 widget iframe rebuilds, 0 height shrink jitters, TurnTail smooth handoff",
+        "Streaming FPS >=55, browserExecMs p95 <1000ms, local interaction INP p95 <50ms",
+        "Package size budgets: npm packed <=1,000,000B, client.js & renderer.js tracked, offline <=5MB packed / <=16MB unpacked",
+        "20-turn long session JS heap trend, webglcontextlost handler, localStorage quota degradation"
+      ],
+      "metrics": [
+        { "id": "streamingCls", "path": "loops.performance-streaming-resources.metrics.streamingCls", "unit": "score", "direction": "lower_is_better", "target": 0.05, "guardrail": true },
+        { "id": "iframeRebuilds", "path": "loops.performance-streaming-resources.metrics.iframeRebuilds", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": true },
+        { "id": "heightShrinkJitters", "path": "loops.performance-streaming-resources.metrics.heightShrinkJitters", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": false },
+        { "id": "streamingFps", "path": "loops.performance-streaming-resources.metrics.streamingFps", "unit": "fps", "direction": "higher_is_better", "target": 55, "guardrail": false },
+        { "id": "localInpP95Ms", "path": "loops.performance-streaming-resources.metrics.localInpP95Ms", "unit": "ms", "direction": "lower_is_better", "target": 50, "guardrail": false },
+        { "id": "browserExecP95Ms", "path": "loops.performance-streaming-resources.metrics.browserExecP95Ms", "unit": "ms", "direction": "lower_is_better", "target": 1000, "guardrail": false },
+        { "id": "npmPackedBytes", "path": "loops.performance-streaming-resources.metrics.npmPackedBytes", "unit": "bytes", "direction": "lower_is_better", "target": 1000000, "guardrail": true },
+        { "id": "clientBundleBytes", "path": "loops.performance-streaming-resources.metrics.clientBundleBytes", "unit": "bytes", "direction": "lower_is_better", "target": 600000, "guardrail": false },
+        { "id": "rendererBundleBytes", "path": "loops.performance-streaming-resources.metrics.rendererBundleBytes", "unit": "bytes", "direction": "lower_is_better", "target": 900000, "guardrail": false },
+        { "id": "webglContextLostHandled", "path": "loops.performance-streaming-resources.metrics.webglContextLostHandled", "unit": "boolean", "direction": "equal", "target": true, "guardrail": false },
+        { "id": "storageQuotaGraceful", "path": "loops.performance-streaming-resources.metrics.storageQuotaGraceful", "unit": "boolean", "direction": "equal", "target": true, "guardrail": true }
+      ]
+    },
+    {
+      "id": "accessibility-system-ux",
+      "kind": "builtin",
+      "priorityTier": 3,
+      "mode": "pr_enabled",
+      "owner": "a11y",
+      "title": "Accessibility & System-Level UX Details",
+      "cadence": { "pr": "core", "nightly": "full" },
+      "commands": [
+        "npm run loop:frontend"
+      ],
+      "scope": [
+        "axe-core Critical=0 and Serious=0 across all components in light & dark themes",
+        "WCAG AA contrast (>=4.5:1 normal text, >=3:1 UI/large) in both themes",
+        "100% keyboard reachability and modal Lightbox focus restoration",
+        "Coarse pointer touch targets >=44px",
+        "CJK IME isComposing guard, non-HTTPS clipboard fallback, 200% zoom, forced-colors, prefers-reduced-motion, @media print"
+      ],
+      "metrics": [
+        { "id": "axeCriticalViolations", "path": "loops.accessibility-system-ux.metrics.axeCriticalViolations", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": true },
+        { "id": "axeSeriousViolations", "path": "loops.accessibility-system-ux.metrics.axeSeriousViolations", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": true },
+        { "id": "contrastFailures", "path": "loops.accessibility-system-ux.metrics.contrastFailures", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": false },
+        { "id": "touchTargetsUnder44px", "path": "loops.accessibility-system-ux.metrics.touchTargetsUnder44px", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": false },
+        { "id": "imeComposingGuarded", "path": "loops.accessibility-system-ux.metrics.imeComposingGuarded", "unit": "boolean", "direction": "equal", "target": true, "guardrail": false },
+        { "id": "httpClipboardFallback", "path": "loops.accessibility-system-ux.metrics.httpClipboardFallback", "unit": "boolean", "direction": "equal", "target": true, "guardrail": false },
+        { "id": "zoom200OverflowCount", "path": "loops.accessibility-system-ux.metrics.zoom200OverflowCount", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": false },
+        { "id": "forcedColorsSupported", "path": "loops.accessibility-system-ux.metrics.forcedColorsSupported", "unit": "boolean", "direction": "equal", "target": true, "guardrail": false },
+        { "id": "reducedMotionSupported", "path": "loops.accessibility-system-ux.metrics.reducedMotionSupported", "unit": "boolean", "direction": "equal", "target": true, "guardrail": false },
+        { "id": "printMediaSupported", "path": "loops.accessibility-system-ux.metrics.printMediaSupported", "unit": "boolean", "direction": "equal", "target": true, "guardrail": false }
+      ]
+    },
+    {
+      "id": "genai-quality-routing",
+      "kind": "custom",
+      "priorityTier": 2,
+      "mode": "pr_enabled",
+      "owner": "genai-eval",
+      "title": "GenAI Routing, Schema Validity & Honesty",
+      "cadence": { "pr": "unit_offline", "nightly": "unit_offline", "manual": "real_model" },
+      "commands": [
+        "npm test -- tests/real-model-eval.test.js",
+        "npm run eval:real -- --stage api --split dev"
+      ],
+      "scope": [
+        "First-attempt valid tool arguments >=97%",
+        "Group F paired routing: no-ui failure <=3% AND needs-ui miss <=5%",
+        "Group G new components (Map, Image/Gallery/Video, computed linkage)",
+        "Group H multi-tool/MCP distractor coexistence (10-30 tools, no runaway steps)",
+        "Group I anti-hallucination honesty (0 fabricated numbers/URLs/coordinates)",
+        "Real browser 0 interrupted calls, Widget first-turn 0 errors & self-repair",
+        "Multi-model drift <=8%, prompt+schema token delta <=+5%, dev vs heldout split"
+      ],
+      "metrics": [
+        { "id": "apiPassRate", "path": "loops.genai-quality-routing.metrics.apiPassRate", "unit": "ratio", "direction": "higher_is_better", "target": 0.95, "guardrail": false },
+        { "id": "firstAttemptValidRate", "path": "loops.genai-quality-routing.metrics.firstAttemptValidRate", "unit": "ratio", "direction": "higher_is_better", "target": 0.97, "guardrail": false },
+        { "id": "routingNoUiErrorRate", "path": "loops.genai-quality-routing.metrics.routingNoUiErrorRate", "unit": "ratio", "direction": "lower_is_better", "target": 0.03, "guardrail": false },
+        { "id": "routingNeedsUiMissRate", "path": "loops.genai-quality-routing.metrics.routingNeedsUiMissRate", "unit": "ratio", "direction": "lower_is_better", "target": 0.05, "guardrail": false },
+        { "id": "browserPassRate", "path": "loops.genai-quality-routing.metrics.browserPassRate", "unit": "ratio", "direction": "higher_is_better", "target": 0.9, "guardrail": false },
+        { "id": "evalOfflineUnitPassRate", "path": "loops.genai-quality-routing.metrics.evalOfflineUnitPassRate", "unit": "ratio", "direction": "higher_is_better", "target": 1.0, "guardrail": true },
+        { "id": "heldoutSplitDefined", "path": "loops.genai-quality-routing.metrics.heldoutSplitDefined", "unit": "boolean", "direction": "equal", "target": true, "guardrail": true },
+        { "id": "manualFalsePositiveRate", "path": "loops.genai-quality-routing.metrics.manualFalsePositiveRate", "unit": "ratio", "direction": "lower_is_better", "target": 0.03, "guardrail": false }
+      ]
+    },
+    {
+      "id": "frontend-visual-design-system",
+      "kind": "custom",
+      "priorityTier": 5,
+      "mode": "pr_enabled",
+      "owner": "design-system",
+      "title": "Frontend Visual Regression & Design System Parity",
+      "cadence": { "pr": "core", "nightly": "full_matrix" },
+      "commands": [
+        "npm run loop:frontend"
+      ],
+      "scope": [
+        "All 39 native components + ui_compose + computed + Widget × Light/Dark × 720/480/360px × normal/empty/long/error/locked/stress states",
+        "0 horizontal overflow, 0 SVG getBBox() label overlap, 0 Tooltip edge clipping",
+        "Categorical palette readability in light & dark themes",
+        "Micro-interaction states & 0 scroll capture conflicts, Local-First 0 extra network requests",
+        "styles.ts vs theme.ts single token source of truth & 0 dead CSS selectors",
+        "Cross-engine parity (Chromium, Firefox, WebKit when available)"
+      ],
+      "metrics": [
+        { "id": "catalogFixturesCovered", "path": "loops.frontend-visual-design-system.metrics.catalogFixturesCovered", "unit": "count", "direction": "higher_is_better", "target": 39, "guardrail": true },
+        { "id": "horizontalOverflowCount", "path": "loops.frontend-visual-design-system.metrics.horizontalOverflowCount", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": true },
+        { "id": "svgTextOverlapCount", "path": "loops.frontend-visual-design-system.metrics.svgTextOverlapCount", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": false },
+        { "id": "tooltipClippedCount", "path": "loops.frontend-visual-design-system.metrics.tooltipClippedCount", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": false },
+        { "id": "localFirstExtraRequests", "path": "loops.frontend-visual-design-system.metrics.localFirstExtraRequests", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": true },
+        { "id": "tokenDiscrepancies", "path": "loops.frontend-visual-design-system.metrics.tokenDiscrepancies", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": false },
+        { "id": "deadCssSelectors", "path": "loops.frontend-visual-design-system.metrics.deadCssSelectors", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": false }
+      ]
+    },
+    {
+      "id": "protocol-data-state-replay",
+      "kind": "custom",
+      "priorityTier": 2,
+      "mode": "pr_enabled",
+      "owner": "protocol",
+      "title": "Protocol Fuzzing, Data Properties & Legacy Replay",
+      "cadence": { "pr": "full", "nightly": "full" },
+      "commands": [
+        "npm test -- tests/fuzz-data-dos.test.js tests/legacy-replay.test.js"
+      ],
+      "scope": [
+        "1,000+ malformed/truncated/out-of-bounds/cyclic payload fuzzing with 0 uncaught crashes",
+        "Property tests: float/arithmetic, null !== 0, ISO timezone dates, Map antimeridian wrapping, CSV UTF-8 BOM & formula roundtrip",
+        "Multi-turn ui_patch/ui_compose/computed 0 phantom fields",
+        "Multi-tab concurrent storage & cross-session 0 cross-talk",
+        "Golden Session replay (0.2.3/0.2.8/0.2.10/0.2.12) & legacy localStorage compatibility",
+        "Client vs Portable renderer shared fixture 100% parity"
+      ],
+      "metrics": [
+        { "id": "fuzzPayloadsTested", "path": "loops.protocol-data-state-replay.metrics.fuzzPayloadsTested", "unit": "count", "direction": "higher_is_better", "target": 1000, "guardrail": true },
+        { "id": "fuzzCrashCount", "path": "loops.protocol-data-state-replay.metrics.fuzzCrashCount", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": true },
+        { "id": "legacyGoldenReplayPassRate", "path": "loops.protocol-data-state-replay.metrics.legacyGoldenReplayPassRate", "unit": "ratio", "direction": "higher_is_better", "target": 1.0, "guardrail": true },
+        { "id": "clientPortableParityRate", "path": "loops.protocol-data-state-replay.metrics.clientPortableParityRate", "unit": "ratio", "direction": "higher_is_better", "target": 1.0, "guardrail": true }
+      ]
+    },
+    {
+      "id": "compat-multisurface-chaos",
+      "kind": "custom",
+      "priorityTier": 2,
+      "mode": "pr_enabled",
+      "owner": "compat",
+      "title": "Cross-OS/DSH Compatibility, Multi-Surface & Network Chaos",
+      "cadence": { "pr": "core", "nightly": "full" },
+      "commands": [
+        "npm run loop:chaos",
+        "npm test -- tests/compat.test.js tests/sdk-config-lifecycle.test.js"
+      ],
+      "scope": [
+        "3 OS × DSH stable/next/alpha matrix with <48h MTTR",
+        "DSH Desktop Electron & Remote high latency / clock skew / reconnect resilience",
+        "Cordis 10× hot unload/reload 0 listener/resource leaks",
+        "Single CDN 30s hang, tile 429 throttle, partial media failure <5s graceful fallback",
+        "Offline resource pack end-to-end 100% verification"
+      ],
+      "metrics": [
+        { "id": "chaosDegradeMaxMs", "path": "loops.compat-multisurface-chaos.metrics.chaosDegradeMaxMs", "unit": "ms", "direction": "lower_is_better", "target": 5000, "guardrail": true },
+        { "id": "chaosPassRate", "path": "loops.compat-multisurface-chaos.metrics.chaosPassRate", "unit": "ratio", "direction": "higher_is_better", "target": 1.0, "guardrail": true },
+        { "id": "cordisHotReloadLeaks", "path": "loops.compat-multisurface-chaos.metrics.cordisHotReloadLeaks", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": true },
+        { "id": "compatUnitPassRate", "path": "loops.compat-multisurface-chaos.metrics.compatUnitPassRate", "unit": "ratio", "direction": "higher_is_better", "target": 1.0, "guardrail": true }
+      ]
+    },
+    {
+      "id": "onboarding-sdk-release-rollback",
+      "kind": "custom",
+      "priorityTier": 2,
+      "mode": "pr_enabled",
+      "owner": "release-sdk",
+      "title": "Onboarding CLI, SDK Contracts & Release/Rollback Drills",
+      "cadence": { "pr": "full", "nightly": "full" },
+      "commands": [
+        "npm test -- tests/cli.test.js tests/sdk-config-lifecycle.test.js tests/registry-release.test.js",
+        "npm run release:check"
+      ],
+      "scope": [
+        "3 OS CLI install/doctor/uninstall/diagnose & pre-0.2 dsh-intelligent-ui migration",
+        "15 config keys, 10 volatile live updates & /ui toggle combinations",
+        "6 public exports & .d.ts type contract 0 accidental breaking changes",
+        "Third-party component extension template runnable",
+        "Release OIDC/SHA256 verification & emergency disable enableWidget/cdnAllowlist rollback drill"
+      ],
+      "metrics": [
+        { "id": "sdkContractPassRate", "path": "loops.onboarding-sdk-release-rollback.metrics.sdkContractPassRate", "unit": "ratio", "direction": "higher_is_better", "target": 1.0, "guardrail": true },
+        { "id": "cliTestPassRate", "path": "loops.onboarding-sdk-release-rollback.metrics.cliTestPassRate", "unit": "ratio", "direction": "higher_is_better", "target": 1.0, "guardrail": true },
+        { "id": "releaseCheckPassed", "path": "loops.onboarding-sdk-release-rollback.metrics.releaseCheckPassed", "unit": "boolean", "direction": "equal", "target": true, "guardrail": false },
+        { "id": "packCheckPassed", "path": "loops.onboarding-sdk-release-rollback.metrics.packCheckPassed", "unit": "boolean", "direction": "equal", "target": true, "guardrail": true }
+      ]
+    },
+    {
+      "id": "docs-i18n-field-discovery",
+      "kind": "custom",
+      "priorityTier": 6,
+      "mode": "pr_enabled",
+      "owner": "docs-field",
+      "title": "Docs/i18n Consistency, License Audit & Field-to-Lab Loop",
+      "cadence": { "pr": "full", "nightly": "full" },
+      "commands": [
+        "npm run loop:docs",
+        "node bin/cli.mjs diagnose --json"
+      ],
+      "scope": [
+        "Bilingual READMEs + docs/* vs code constants (catalog, config, compat, limits) 0 drift",
+        "0 broken internal Markdown links",
+        "4 i18n surfaces (locale/*.json, client-src/locales.ts, src/config.js, bilingual READMEs) 0 missing keys",
+        "screenshots.json asset existence & freshness",
+        "Dependency licenses aligned with THIRD_PARTY_NOTICES.md",
+        "CLI diagnose redacted bundle 0 sensitive leaks, >=80% bug issue -> regression conversion, component-roadmap.md clustering"
+      ],
+      "metrics": [
+        { "id": "docsDriftIssues", "path": "loops.docs-i18n-field-discovery.metrics.docsDriftIssues", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": false },
+        { "id": "brokenLinks", "path": "loops.docs-i18n-field-discovery.metrics.brokenLinks", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": false },
+        { "id": "i18nMissingKeys", "path": "loops.docs-i18n-field-discovery.metrics.i18nMissingKeys", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": true },
+        { "id": "missingScreenshots", "path": "loops.docs-i18n-field-discovery.metrics.missingScreenshots", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": false },
+        { "id": "licenseNoticeMismatches", "path": "loops.docs-i18n-field-discovery.metrics.licenseNoticeMismatches", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": false },
+        { "id": "diagnoseSecretLeaks", "path": "loops.docs-i18n-field-discovery.metrics.diagnoseSecretLeaks", "unit": "count", "direction": "lower_is_better", "target": 0, "guardrail": true }
+      ]
+    }
+  ]
+}
