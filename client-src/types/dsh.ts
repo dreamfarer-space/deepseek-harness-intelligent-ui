@@ -78,7 +78,8 @@ export function resultText(block: ToolResultNode): string {
 
 /** The turn was stopped before (or while) this call ran. */
 export function interrupted(block: ToolResultNode): boolean {
-  return block.error?.code === 'interrupted'
+  const code = block.error?.code
+  return code === 'interrupted' || code === 'ABORTED' || code === 'ABORTED_BEFORE_DISPATCH'
 }
 
 /** `meta.ok === false` marks a validation refusal (the model will retry). */
