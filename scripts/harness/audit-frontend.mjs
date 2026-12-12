@@ -129,10 +129,11 @@ function runStaticSourceAudit() {
       tokenDiscrepancies.push({ token: tok, kind: 'host_token_mismatch', detail: `styles.ts defines ${tok}: ${expr}, while theme.ts maps ${spec.candidates.join(' / ')}` })
     }
   }
-  // Check inconsistent mono font CSS variable names in styles.ts
-  const monoVars = [...new Set([...stylesSrc.matchAll(/var\((--(?:dsh|ds|dsw)-[a-z-]+(?:mono|code)[a-z-]*)/g)].map(m => m[1]))]
-  if (monoVars.length > 1) {
-    tokenDiscrepancies.push({ token: '--ui-mono', kind: 'inconsistent_mono_token', detail: `styles.ts mixes multiple monospace host vars: ${monoVars.join(', ')}` })
+  // Check inconsistent mono font CSS variable names in styles.ts outside the .diui token block
+  const stylesWithoutRoot = stylesSrc.replace(/\.diui\{[^}]+\}/, '')
+  const monoVars = [...new Set([...stylesWithoutRoot.matchAll(/var\((--(?:dsh|ds|dsw)-[a-z-]+(?:mono|code)[a-z-]*)/g)].map(m => m[1]))]
+  if (monoVars.length > 0) {
+    tokenDiscrepancies.push({ token: '--ui-mono', kind: 'inconsistent_mono_token', detail: `styles.ts uses raw monospace host vars outside .diui: ${monoVars.join(', ')}` })
   }
   if (!rendererSrc.includes('readTheme') && rendererSrc.includes("'--ui-bg':")) {
     tokenDiscrepancies.push({ token: 'renderer-vars', kind: 'duplicated_token_map', detail: 'renderer-src/index.tsx hardcodes light/dark --ui-* fallbacks separately from client-src/theme.ts' })

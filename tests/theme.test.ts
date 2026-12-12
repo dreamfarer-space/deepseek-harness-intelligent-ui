@@ -1,7 +1,42 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
-import { readTheme } from '../client-src/theme.ts'
+import { STYLES } from '../client-src/styles.ts'
+import { readTheme, THEME_TOKEN_MAP, themePalette, type ThemeScheme } from '../client-src/theme.ts'
 import { themeCss } from '../client-src/widget/frame.ts'
+
+function parseHexRgb(hex: string): [number, number, number] {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())
+  if (!m) throw new Error(`Expected 6-digit hex color, received: ${hex}`)
+  const n = m[1]!
+  return [
+    parseInt(n.slice(0, 2), 16),
+    parseInt(n.slice(2, 4), 16),
+    parseInt(n.slice(4, 6), 16),
+  ]
+}
+
+/** WCAG 2.2 relative luminance per https://www.w3.org/TR/WCAG22/#dfn-relative-luminance */
+function relativeLuminance(hex: string): number {
+  const [r, g, b] = parseHexRgb(hex).map(channel => {
+    const s = channel / 255
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+}
+
+/** WCAG 2.2 contrast ratio (L1 + 0.05) / (L2 + 0.05) */
+function contrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(fg)
+  const l2 = relativeLuminance(bg)
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+}
+
+function mixHex(fg: string, bg: string, fgRatio: number): string {
+  const [fr, fgC, fb] = parseHexRgb(fg)
+  const [br, bgC, bb] = parseHexRgb(bg)
+  const blend = (a: number, b: number) => Math.round(a * fgRatio + b * (1 - fgRatio)).toString(16).padStart(2, '0')
+  return `#${blend(fr, br)}${blend(fgC, bgC)}${blend(fb, bb)}`
+}
 
 afterEach(() => {
   document.body.removeAttribute('style')
@@ -29,5 +64,67 @@ describe('theme bridge', () => {
     expect(theme['--ui-surface']).toBe('#232324')
     expect(theme['--ui-text']).toBe('#f9fafb')
     expect(themeCss(theme)).toContain('color-scheme:dark;')
+  })
+
+  it('preserves --dsh-font-mono fallback when --ds-font-family-code is unset', () => {
+    document.body.style.setProperty('--dsh-font-mono', '"JetBrains Mono", monospace')
+    const theme = readTheme()
+    expect(theme['--ui-mono']).toBe('"JetBrains Mono", monospace')
+  })
+})
+
+describe('WCAG 2.2 AA theme palette contrast and SSOT parity', () => {
+  const schemes: readonly ThemeScheme[] = ['light', 'dark']
+  const foregroundTokens = ['--ui-text', '--ui-muted', '--ui-accent', '--ui-success', '--ui-warning', '--ui-error'] as const
+  const surfaceTokens = ['--ui-bg', '--ui-surface'] as const
+  const badgeBackgroundTokens = ['--ui-accent', '--ui-success', '--ui-error'] as const
+  const badgeTintTokens = ['--ui-accent', '--ui-success', '--ui-warning', '--ui-error'] as const
+
+  it.each(schemes)('meets >= 4.5:1 contrast for all %s foreground tokens on --ui-bg and --ui-surface', scheme => {
+    const palette = themePalette(scheme)
+    expect(palette['--ui-scheme']).toBe(scheme)
+    for (const surface of surfaceTokens) {
+      for (const fg of foregroundTokens) {
+        const ratio = contrastRatio(palette[fg]!, palette[surface]!)
+        expect(ratio, `${scheme} ${fg} (${palette[fg]}) on ${surface} (${palette[surface]})`).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+  })
+
+  it.each(schemes)('meets >= 4.5:1 contrast for %s low-saturation tinted badges', scheme => {
+    const palette = themePalette(scheme)
+    const neutralBg = mixHex(palette['--ui-text']!, palette['--ui-bg']!, 0.07)
+    expect(contrastRatio(palette['--ui-muted']!, neutralBg)).toBeGreaterThanOrEqual(4.5)
+    for (const tok of badgeTintTokens) {
+      const tintBg = mixHex(palette[tok]!, palette['--ui-bg']!, 0.08)
+      const ratio = contrastRatio(palette[tok]!, tintBg)
+      expect(ratio, `${scheme} badge ${tok} (${palette[tok]}) on 8% tint (${tintBg})`).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
+  it.each(schemes)('meets >= 4.5:1 contrast for %s --ui-accent-text on filled semantic badges', scheme => {
+    const palette = themePalette(scheme)
+    for (const bg of badgeBackgroundTokens) {
+      const ratio = contrastRatio(palette['--ui-accent-text']!, palette[bg]!)
+      expect(ratio, `${scheme} --ui-accent-text (${palette['--ui-accent-text']}) on ${bg} (${palette[bg]})`).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
+  it('keeps .diui styles aligned with THEME_TOKEN_MAP, dark overrides, and --dsh-font-mono fallback', () => {
+    const diuiBlock = /\.diui\{([^}]+)\}/.exec(STYLES)?.[1] ?? ''
+    expect(diuiBlock).toContain('background:var(--ui-bg);')
+    expect(diuiBlock).toContain('color:var(--ui-text);')
+    expect(diuiBlock).toContain('--dsh-font-mono')
+    for (const [token, candidates] of THEME_TOKEN_MAP) {
+      const decl = new RegExp(`${token}\\s*:\\s*([^;]+);`).exec(diuiBlock)
+      expect(decl, `missing ${token} in .diui`).not.toBeNull()
+      for (const candidate of candidates) {
+        expect(decl![1], `${token} should reference ${candidate}`).toContain(candidate)
+      }
+    }
+    // Dark-mode host overrides must skip --dsw-alias-bg-module-platform for --ui-surface and provide dark fallbacks
+    expect(STYLES).toContain('--ui-surface:var(--dsw-alias-bg-layer-1,#232324);')
+    expect(STYLES).toContain('--ui-bg:var(--dsw-alias-bg-base,#151517);')
+    expect(STYLES).toContain('@media (prefers-color-scheme:dark)')
   })
 })
