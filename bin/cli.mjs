@@ -13,7 +13,7 @@ import { homedir, release } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import semver from 'semver'
-import { MIN_NODE_VERSION, SUPPORTED_DSH_RANGE, minNodeVersionForDsh } from '../src/compat.js'
+import { MIN_NODE_VERSION, SUPPORTED_DSH_RANGE, minNodeVersionForDsh, nodeRangeForDsh } from '../src/compat.js'
 import { DEFAULTS as INTELLIGENT_UI_DEFAULTS } from '../src/config.js'
 import { assertNoSecrets, findLeaks, redact } from '../src/redact.js'
 import { RESOURCE_MODE } from '../src/resource-mode.js'
@@ -83,13 +83,20 @@ export function isSupportedDsh(version) {
 }
 
 /**
- * Check whether `version` satisfies the minimum Node.js requirement.
+ * Check whether `version` satisfies the minimum Node.js version or semver range.
+ * Uses strict semver parsing so prereleases (e.g. `24.22.3-rc.1`) and malformed
+ * strings (e.g. `garbage24.22.3`, `26.14`) are never silently coerced into passes.
  * @param {string} version
- * @param {string} [minVersion]
+ * @param {string} [requirement]
  */
-export function isSupportedNode(version, minVersion = MIN_NODE_VERSION) {
-  const v = semver.coerce(version)
-  return v !== null && semver.gte(v, minVersion)
+export function isSupportedNode(version, requirement = MIN_NODE_VERSION) {
+  if (typeof version !== 'string') return false
+  if (typeof requirement !== 'string' || !requirement.trim()) return false
+  const v = semver.valid(version.trim())
+  if (!v) return false
+  const req = requirement.trim()
+  if (semver.valid(req)) return semver.gte(v, req)
+  return semver.validRange(req) !== null && semver.satisfies(v, req)
 }
 
 /** `$DSH_HOME/profiles/<profile>`, defaulting DSH_HOME to `~/.dsh` like dsh-home-paths. */
@@ -151,9 +158,24 @@ export function doctor(opts, { run = defaultRun, env = process.env, nodeVersion 
   const v = run(dsh, ['--version'])
   const dshVersion = v.status === 0 ? parseVersionOutput(v.stdout) : null
   const minNode = minNodeVersionForDsh(dshVersion)
+  const nodeRange = nodeRangeForDsh(dshVersion)
 
-  if (isSupportedNode(nodeVersion, minNode)) good(`Node.js ${nodeVersion}`)
-  else bad(`Node.js ${nodeVersion} is older than ${minNode}${dshVersion && minNode !== MIN_NODE_VERSION ? ` (required by dsh ${dshVersion})` : ''}`, `install Node.js ${minNode} or newer (https://nodejs.org)`)
+  if (isSupportedNode(nodeVersion, nodeRange)) good(`Node.js ${nodeVersion}`)
+  else {
+    const parsed = typeof nodeVersion === 'string' ? semver.valid(nodeVersion.trim()) : null
+    const dshSuffix = dshVersion && minNode !== MIN_NODE_VERSION ? ` (required by dsh ${dshVersion})` : ''
+    const hasCustomRange = nodeRange !== `>=${minNode}`
+    const fix = hasCustomRange
+      ? `install Node.js matching ${nodeRange} (https://nodejs.org)`
+      : `install Node.js ${minNode} or newer (https://nodejs.org)`
+    if (parsed === null) {
+      bad(`invalid Node.js version "${nodeVersion}"${dshSuffix}`, fix)
+    } else if (semver.lt(parsed, minNode)) {
+      bad(`Node.js ${nodeVersion} is older than ${minNode}${dshSuffix}`, fix)
+    } else {
+      bad(`Node.js ${nodeVersion} does not satisfy ${nodeRange}${dshSuffix}`, fix)
+    }
+  }
 
   if (!dshVersion) {
     bad(`could not run "${dsh} --version"`, 'install DeepSeek Harness: npm install -g @deepseek-ai/dsh (or pass --dsh <path>)')
@@ -581,6 +603,7 @@ export function diagnose(opts, { run = defaultRun, env = process.env, nodeVersio
       profileExists: existsSync(report.dir),
       dshVersion: report.dshVersion,
       requiredNodeVersion: minNodeVersionForDsh(report.dshVersion),
+      requiredNodeRange: nodeRangeForDsh(report.dshVersion),
       pnpmVersion,
       installed: safeInstalled,
       legacyInstalled: safeLegacy,
