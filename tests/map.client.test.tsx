@@ -178,6 +178,13 @@ describe('Map rendering', () => {
     expect(host.querySelectorAll('img').length).toBe(0)
   })
 
+  it('sets referrerPolicy="no-referrer" on rendered map tile images', () => {
+    show(KYOTO, { mapTiles: TILES })
+    const imgs = [...host.querySelectorAll<HTMLImageElement>('img.diui-map-tile')]
+    expect(imgs.length).toBeGreaterThan(0)
+    for (const img of imgs) expect(img.getAttribute('referrerpolicy')).toBe('no-referrer')
+  })
+
   it('ignores an unsafe tile template from replayed metadata', () => {
     show(KYOTO, { mapTiles: { url: 'http://tiles.example/{z}/{x}/{y}.png', attribution: '', maxZoom: 18 } })
     expect(stage().dataset.basemap).toBe('outline')

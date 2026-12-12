@@ -229,7 +229,7 @@ export function GeoMap(props: GeoMapProps) {
       for (let j = Math.max(0, Math.floor(top / ts)); j <= Math.min(n - 1, Math.floor((top + H) / ts)); j++) {
         const tx = ((i % n) + n) % n
         const src = url.replace('{z}', String(tz)).replace('{x}', String(tx)).replace('{y}', String(j))
-        tileImgs.push(<img key={`${tz}/${i}/${j}`} className="diui-map-tile" src={src} alt="" draggable={false} decoding="async"
+        tileImgs.push(<img key={`${tz}/${i}/${j}`} className="diui-map-tile" src={src} alt="" draggable={false} decoding="async" referrerPolicy="no-referrer"
           style={{ left: Math.round(i * ts - left), top: Math.round(j * ts - top), width: Math.ceil(ts) + 1, height: Math.ceil(ts) + 1 }}
           onLoad={() => setTileState(s => ({ url, loaded: (s.url === url ? s.loaded : 0) + 1, failed: s.url === url ? s.failed : 0 }))}
           onError={() => setTileState(s => ({ url, loaded: s.url === url ? s.loaded : 0, failed: (s.url === url ? s.failed : 0) + 1 }))} />)
