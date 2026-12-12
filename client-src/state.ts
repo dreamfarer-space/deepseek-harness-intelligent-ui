@@ -21,6 +21,7 @@ type Bag = Record<string, unknown>
 
 const memory = new Map<string, Bag>()
 const listeners = new Map<string, Set<() => void>>()
+const sharedListeners = new Map<string, Set<() => void>>()
 
 /**
  * A state bag has no prototype. Keys are user-controlled (`Form` field names,
@@ -67,8 +68,12 @@ export function rootCallId(callId: string): string {
  * other key is a shared variable (`threshold`, `rate`) stored under the root
  * call id, so every block of one answer reads and writes the same value.
  */
+function isSharedKey(key: string): boolean {
+  return !key.includes(':')
+}
+
 function scopeOf(callId: string, key: string): string {
-  return key.includes(':') ? callId : rootCallId(callId)
+  return isSharedKey(key) ? rootCallId(callId) : callId
 }
 
 function storage(): Storage | undefined {
@@ -154,7 +159,8 @@ export function setPersistentUiState(callId: string, key: string, value: unknown
 }
 
 function writeUiState(callId: string, key: string, value: unknown, requirePersistence: boolean): boolean {
-  const scope = scopeOf(callId, key)
+  const shared = isSharedKey(key)
+  const scope = shared ? rootCallId(callId) : callId
   let persisted: Bag = {}
   if (requirePersistence) {
     try { persisted = readPersistentBag(scope) } catch { return false }
@@ -170,6 +176,10 @@ function writeUiState(callId: string, key: string, value: unknown, requirePersis
   if (!requirePersistence) persist(scope, next)
   touch(scope)
   for (const l of [...(listeners.get(scope) ?? [])]) l()
+  if (shared) {
+    touchShared(scope)
+    for (const l of [...(sharedListeners.get(scope) ?? [])]) l()
+  }
   return true
 }
 
@@ -178,8 +188,16 @@ let clock = 0
 /** Last write tick per storage scope (root id for shared keys, call id for private ones). */
 const changedAt = new Map<string, number>()
 
+/** Separate clock and tick map for shared-key writes (keys without `:`), keyed by root call id. */
+let sharedClock = 0
+const sharedChangedAt = new Map<string, number>()
+
 function touch(scope: string): void {
   changedAt.set(scope, ++clock)
+}
+
+function touchShared(rootScope: string): void {
+  sharedChangedAt.set(rootScope, ++sharedClock)
 }
 
 /**
@@ -189,6 +207,11 @@ function touch(scope: string): void {
  */
 export function uiStateRevision(callId: string): number {
   return Math.max(changedAt.get(rootCallId(callId)) ?? 0, changedAt.get(callId) ?? 0)
+}
+
+/** Revision of shared keys (keys without `:`) under `rootCallId(callId)`. */
+export function sharedUiStateRevision(callId: string): number {
+  return sharedChangedAt.get(rootCallId(callId)) ?? 0
 }
 
 /**
@@ -205,11 +228,40 @@ function subscribe(callId: string, l: () => void): () => void {
   return () => { for (const id of ids) listeners.get(id)?.delete(l) }
 }
 
-/** `useUiState`-style subscription to {@link uiStateRevision}. */
-export function useUiStateRevision(callId: string | undefined): number {
+/** Subscribe only to shared-key writes under `rootCallId(callId)`. */
+function subscribeShared(callId: string, l: () => void): () => void {
+  const root = rootCallId(callId)
+  let set = sharedListeners.get(root)
+  if (!set) sharedListeners.set(root, set = new Set())
+  set.add(l)
+  return () => { sharedListeners.get(root)?.delete(l) }
+}
+
+const noopUnsubscribe = () => {}
+const zeroSnapshot = () => 0
+
+export interface UiStateRevisionOptions {
+  /** Only subscribe to shared-key writes (keys without `:`). */
+  sharedOnly?: boolean
+  /** When false, registers a no-op subscription and returns 0. */
+  enabled?: boolean
+}
+
+/** `useUiState`-style subscription to {@link uiStateRevision} or {@link sharedUiStateRevision}. */
+export function useUiStateRevision(callId: string | undefined, options?: UiStateRevisionOptions): number {
   const id = callId ?? ''
-  const sub = useCallback((l: () => void) => subscribe(id, l), [id])
-  return useSyncExternalStore(sub, () => uiStateRevision(id), () => uiStateRevision(id))
+  const enabled = options?.enabled ?? true
+  const sharedOnly = options?.sharedOnly ?? false
+  const sub = useCallback(
+    (l: () => void) => (!enabled ? noopUnsubscribe : sharedOnly ? subscribeShared(id, l) : subscribe(id, l)),
+    [id, enabled, sharedOnly],
+  )
+  const snapshot = !enabled
+    ? zeroSnapshot
+    : sharedOnly
+      ? () => sharedUiStateRevision(id)
+      : () => uiStateRevision(id)
+  return useSyncExternalStore(sub, snapshot, snapshot)
 }
 
 /**
@@ -235,4 +287,5 @@ export function useUiState<T>(callId: string | undefined, key: string, initial: 
 export function resetUiStateMemory(): void {
   memory.clear()
   changedAt.clear()
+  sharedChangedAt.clear()
 }

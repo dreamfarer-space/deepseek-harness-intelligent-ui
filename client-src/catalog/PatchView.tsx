@@ -82,6 +82,20 @@ export function PatchView(props: ToolViewProps) {
   const [sending, setSending] = useState(false)
   const { t } = props
   const title = ui?.title || latest?.title || t('render.title')
+  const env = useMemo<RenderEnv>(() => ({
+    controlled: props.controlled, sessionId: props.sessionId,
+    nodes,
+    streaming: false,
+    t,
+    // The UI's identity, not this call's: state persists across versions.
+    callId: ui?.uiId,
+    computed,
+    policy,
+    sendNewSession: props.sendNewSessionPrompt && ui
+      ? async (text, nodeId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), ui.uiId, nodeId) }
+      : undefined,
+    send: async (text) => { await props.sendPrompt(guard.admitPrompt(text)) },
+  }), [props.controlled, props.sessionId, nodes, t, ui, computed, policy, props.sendNewSessionPrompt, props.sendPrompt, guard])
 
   if (!block) return <Shell kind="render" title={title} state="generating" status={t('patch.updating')} />
   if (refused(block)) {
@@ -108,20 +122,6 @@ export function PatchView(props: ToolViewProps) {
   }
   if (latest && latest.version > ui.version) {
     return <Shell kind="render" title={title} state="ready" status={t('patch.superseded', { version: latest.version })} />
-  }
-  const env: RenderEnv = {
-    controlled: props.controlled, sessionId: props.sessionId,
-    nodes,
-    streaming: false,
-    t,
-    // The UI's identity, not this call's: state persists across versions.
-    callId: ui.uiId,
-    computed,
-    policy,
-    sendNewSession: props.sendNewSessionPrompt
-      ? async (text, nodeId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), ui.uiId, nodeId) }
-      : undefined,
-    send: async (text) => { await props.sendPrompt(guard.admitPrompt(text)) },
   }
   return (
     <Shell kind="render" title={title} state="ready" status={t('patch.version', { version: ui.version })}>

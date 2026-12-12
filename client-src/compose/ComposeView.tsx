@@ -62,14 +62,14 @@ function WidgetBlock(props: { block: ComposeBlock; env: RenderEnv; settled: bool
 
 /** One catalog block: the existing component renderer, unchanged. */
 function CatalogBlock(props: { block: ComposeBlock; env: RenderEnv; nodes: ReadonlyMap<string, UiNode>; sendNewSessionPrompt?: ToolViewProps['sendNewSessionPrompt'] }) {
-  const { block, env } = props
+  const { block, env, nodes, sendNewSessionPrompt } = props
   const callId = blockUiId(env.callId ?? '', block.id)
-  const blockEnv: RenderEnv = {
-    ...env, nodes: props.nodes, callId,
-    sendNewSession: props.sendNewSessionPrompt
-      ? (text, nodeId) => props.sendNewSessionPrompt!(text, callId, nodeId)
+  const blockEnv = useMemo<RenderEnv>(() => ({
+    ...env, nodes, callId,
+    sendNewSession: sendNewSessionPrompt
+      ? (text, nodeId) => sendNewSessionPrompt(text, callId, nodeId)
       : undefined,
-  }
+  }), [env, nodes, callId, sendNewSessionPrompt])
   if (typeof block.root !== 'string' || block.root === '') {
     return <div className="diui-node-error">{env.t('node.missing', { id: String(block.root ?? '') })}</div>
   }
@@ -156,6 +156,26 @@ export function ComposeView(props: ToolViewProps) {
   const [copied, setCopied] = useState(false)
   const { t } = props
   const heading = title || t('compose.title')
+  const settled = props.phase === 'result' && !stopped
+  const env = useMemo<RenderEnv>(() => ({
+    controlled: props.controlled, sessionId: props.sessionId,
+    nodes: EMPTY_NODES,
+    streaming: !settled,
+    stopped,
+    t,
+    callId: props.callId,
+    computed,
+    policy,
+    send: settled
+      ? async (text) => { await props.sendPrompt(guard.admitPrompt(text)) }
+      : () => Promise.reject(new Error(t('render.notReady'))),
+  }), [props.controlled, props.sessionId, settled, stopped, t, props.callId, computed, policy, props.sendPrompt, guard])
+  const sendNewSessionPrompt = useMemo<ToolViewProps['sendNewSessionPrompt']>(
+    () => settled && props.sendNewSessionPrompt
+      ? async (text, uiId, nodeId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), uiId, nodeId) }
+      : undefined,
+    [settled, props.sendNewSessionPrompt, guard],
+  )
 
   if (block && refused(block)) {
     const salvagedMarkdown = readComposeBlocks(settledRaw, true).filter(
@@ -181,20 +201,6 @@ export function ComposeView(props: ToolViewProps) {
   }
   if (props.phase !== 'preparing' && !stopped && blocks.length === 0) {
     return <Shell kind="render" title={heading} state="error"><Problem t={t} message={t('compose.malformed')} /></Shell>
-  }
-  const settled = props.phase === 'result' && !stopped
-  const env: RenderEnv = {
-    controlled: props.controlled, sessionId: props.sessionId,
-    nodes: new Map(),
-    streaming: !settled,
-    stopped,
-    t,
-    callId: props.callId,
-    computed,
-    policy,
-    send: settled
-      ? async (text) => { await props.sendPrompt(guard.admitPrompt(text)) }
-      : () => Promise.reject(new Error(t('render.notReady'))),
   }
   const regenerate = async () => {
     setSending(true)
@@ -225,9 +231,7 @@ export function ComposeView(props: ToolViewProps) {
               {blocks.map((entry, index) => (
                 <BlockItem key={`${entry.id}:${index}`} block={entry} env={env} settled={settled} policy={policy}
                   nodes={nodesByBlock.get(entry.id) ?? EMPTY_NODES}
-                  sendNewSessionPrompt={settled && props.sendNewSessionPrompt
-                    ? async (text, uiId, nodeId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), uiId, nodeId) }
-                    : undefined} />
+                  sendNewSessionPrompt={sendNewSessionPrompt} />
               ))}
             </div>
           )}
