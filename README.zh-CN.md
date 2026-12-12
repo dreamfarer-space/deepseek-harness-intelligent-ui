@@ -158,7 +158,7 @@ npx deepseek-harness-intelligent-ui doctor      # 只诊断，不做修改
 
 </details>
 
-**兼容性。** CI 在每次推送和每晚定时任务中，用 Windows、Linux、macOS 对 DSH `0.1.7-rc.2`、`0.2.0-rc.1`、`latest`、`next`、`alpha` 安装打包后的插件并运行完整的浏览器 E2E，DSH 一发新版就能发现问题。详情和本地验证记录见 [docs/compatibility.md](docs/compatibility.md)。
+**兼容性。** PR 和推送到 `main` 的提交会在 Ubuntu 上安装打包后的插件，使用 DSH `0.1.7-rc.2`、`0.2.0-rc.1` 和 `latest` 运行 DSH Web 浏览器端到端测试。每晚定时、手动触发和发布时，CI 会在 Linux、Windows 和 macOS 上测试这三个版本及 `next`、`alpha`。详情和本地验证记录见 [docs/compatibility.md](docs/compatibility.md)。
 
 ## 🧠 Agent 如何选择呈现方式
 

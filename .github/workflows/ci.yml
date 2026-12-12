@@ -22,10 +22,8 @@ defaults:
   run:
     shell: bash
 
-# Pull requests and pushes to main run a streamlined matrix: macOS on Node 24 + DSH `latest`,
-# Windows on DSH `latest`, Ubuntu on legacy (`0.1.7-rc.2`, `0.2.0-rc.1`) + `latest`, and
-# standalone browser suites once per OS on Node 24. Nightly, manual and release runs (tag refs)
-# expand to the full 3-OS × all-DSH (including `next`/`alpha`) matrix.
+# PRs and main keep cross-platform tests and standalone browser suites.
+# Nightly, manual and release runs also cover every OS/DSH combination.
 
 jobs:
   test:
@@ -72,11 +70,13 @@ jobs:
     continue-on-error: ${{ matrix.dsh == 'alpha' || matrix.dsh == 'next' }}
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        # Keep in sync with TESTED_DSH_VERSIONS in src/compat.js (dist-tags resolve at run time).
-        dsh: ['0.1.7-rc.2', '0.2.0-rc.1', 'latest', 'next', 'alpha']
-        exclude: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && '[]' || '[{"os":"macos-latest","dsh":"0.1.7-rc.2"},{"os":"macos-latest","dsh":"0.2.0-rc.1"},{"os":"macos-latest","dsh":"next"},{"os":"macos-latest","dsh":"alpha"},{"os":"windows-latest","dsh":"0.1.7-rc.2"},{"os":"windows-latest","dsh":"0.2.0-rc.1"},{"os":"windows-latest","dsh":"next"},{"os":"windows-latest","dsh":"alpha"},{"os":"ubuntu-latest","dsh":"next"},{"os":"ubuntu-latest","dsh":"alpha"}]') }}
+      # Keep the full list in sync with TESTED_DSH_VERSIONS in src/compat.js.
+      matrix: >-
+        ${{ fromJSON(
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
+          && '{"os":["ubuntu-latest","windows-latest","macos-latest"],"dsh":["0.1.7-rc.2","0.2.0-rc.1","latest","next","alpha"]}'
+          || '{"os":["ubuntu-latest"],"dsh":["0.1.7-rc.2","0.2.0-rc.1","latest"]}'
+        ) }}
     env:
       CI: 'true'
     steps:

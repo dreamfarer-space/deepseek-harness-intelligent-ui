@@ -158,7 +158,7 @@ npx deepseek-harness-intelligent-ui doctor      # diagnose only
 
 </details>
 
-**Compatibility.** CI installs the packed plugin and runs the full browser E2E on Windows, Linux and macOS against DSH `0.1.7-rc.2`, `0.2.0-rc.1`, `latest`, `next` and `alpha`, on every push and nightly, so new DSH releases are caught early. Details and local verification history: [docs/compatibility.md](docs/compatibility.md).
+**Compatibility.** Pull requests and pushes to `main` test the packed plugin in DSH Web on Ubuntu with `0.1.7-rc.2`, `0.2.0-rc.1` and `latest`. Nightly, manual and release runs test those versions plus `next` and `alpha` on Linux, Windows and macOS. Details and local verification history: [docs/compatibility.md](docs/compatibility.md).
 
 ## 🧠 How the agent decides
 
