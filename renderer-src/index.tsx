@@ -10,6 +10,7 @@ import { validateTree } from '../src/catalog/catalog.js'
 import { BridgeGuard } from '../client-src/bridge.ts'
 import { DEFAULT_POLICY, policyFromMeta } from '../client-src/policy.ts'
 import { STYLES } from '../client-src/styles.ts'
+import { themePalette } from '../client-src/theme.ts'
 import { en, zh } from '../client-src/locales.ts'
 import { renderNode, type UiNode, type RenderEnv } from '../client-src/catalog/components.tsx'
 import { collectBindings, useComputedContext } from '../client-src/catalog/computed-context.ts'
@@ -43,8 +44,8 @@ export interface MountedRenderer {
 }
 
 const baseCss = [
-  'html,body{margin:0;padding:0;background:transparent}',
-  '.diui-remote{padding:6px;font:14px/1.5 system-ui,-apple-system,sans-serif}',
+  'html,body{margin:0;padding:0}',
+  '.diui-remote{padding:6px;background:var(--ui-bg);color:var(--ui-text);font:14px/1.5 var(--ui-font)}',
   '.diui-remote-title{font-weight:600;margin:0 0 8px;color:var(--ui-text)}',
   '.diui-remote-error{padding:12px;color:var(--ui-error)}',
   '.diui-remote-widget{max-width:100%}',
@@ -80,9 +81,7 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
     for (const [name, value] of Object.entries(vars ?? {})) v = v.replace('{' + name + '}', String(value))
     return v
   }) as Translate
-  const vars: Record<string, string> = theme === 'dark'
-    ? { '--ui-bg': '#151517', '--ui-surface': '#232324', '--ui-text': '#f9fafb', '--ui-muted': '#adb2b8', '--ui-border': '#ffffff1f', '--ui-accent': '#7aaaff', '--ui-accent-text': '#151517', '--ui-success': '#22c55e', '--ui-warning': '#f59e0b', '--ui-error': '#f25a5a', '--ui-radius': '8px', '--ui-font': 'system-ui, sans-serif', '--ui-mono': 'monospace' }
-    : { '--ui-bg': '#ffffff', '--ui-surface': '#f5f6f7', '--ui-text': '#0f1115', '--ui-muted': '#81858c', '--ui-border': '#0000001a', '--ui-accent': '#4176e6', '--ui-accent-text': '#ffffff', '--ui-success': '#22c55e', '--ui-warning': '#f59e0b', '--ui-error': '#ec1313', '--ui-radius': '8px', '--ui-font': 'system-ui, sans-serif', '--ui-mono': 'monospace' }
+  const vars = useMemo(() => themePalette(theme), [theme])
   const title = artifact.title || (artifact.kind === 'widget' ? 'Widget' : 'UI')
   const treeValidation = artifact.kind === 'declarative' && definition ? validateTree(definition) : undefined
   const invalid = !definition || (artifact.kind === 'declarative' && !treeValidation?.ok)
@@ -226,7 +225,11 @@ export function mount(element: HTMLElement, host: RendererHost): MountedRenderer
       current = value
       paint()
     },
-    setTheme(value) { if (!disposed && theme !== value) { theme = value; document.documentElement.style.colorScheme = value; paint() } },
+    setTheme(value) {
+      if (disposed) return
+      document.documentElement.style.colorScheme = value
+      if (theme !== value) { theme = value; paint() }
+    },
     setLocale(value) { if (!disposed && locale !== value) { locale = value; paint() } },
     dispose() { if (disposed) return; disposed = true; observer.disconnect(); root.unmount(); css.remove() },
   }

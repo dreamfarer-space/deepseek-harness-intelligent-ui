@@ -7,25 +7,38 @@
  * or the user's choice), so both elements are read and observed.
  */
 
+export type ThemeScheme = 'light' | 'dark'
+
 /**
  * `--ui-*` name → host token candidates (first non-empty wins), light and dark
  * fallbacks, and optional dark-scheme candidates when the best token differs.
  */
-const MAP: ReadonlyArray<readonly [string, readonly string[], string, string, (readonly string[])?]> = [
+export const THEME_TOKEN_MAP: ReadonlyArray<readonly [string, readonly string[], string, string, (readonly string[])?]> = [
   ['--ui-bg', ['--dsw-alias-bg-base'], '#ffffff', '#151517'],
   ['--ui-surface', ['--dsw-alias-bg-module-platform', '--dsw-alias-bg-layer-1'], '#f5f6f7', '#232324', ['--dsw-alias-bg-layer-1']],
   ['--ui-text', ['--dsw-alias-label-primary'], '#0f1115', '#f9fafb'],
-  ['--ui-muted', ['--dsw-alias-label-tertiary', '--dsw-alias-label-secondary'], '#81858c', '#adb2b8'],
+  ['--ui-muted', ['--dsw-alias-label-tertiary', '--dsw-alias-label-secondary'], '#595f69', '#adb2b8'],
   ['--ui-border', ['--dsw-alias-border-l2', '--dsw-alias-border-l1'], '#0000001a', '#ffffff1f'],
-  ['--ui-accent', ['--dsw-alias-state-business-primary', '--dsw-alias-brand-primary'], '#4176e6', '#7aaaff'],
+  ['--ui-accent', ['--dsw-alias-state-business-primary', '--dsw-alias-brand-primary'], '#2b5fd9', '#7aaaff'],
   ['--ui-accent-text', ['--dsw-alias-label-primary-inverted'], '#ffffff', '#151517'],
-  ['--ui-success', ['--dsw-alias-state-success-primary'], '#22c55e', '#22c55e'],
-  ['--ui-warning', ['--dsw-alias-state-warn-primary'], '#f59e0b', '#f59e0b'],
-  ['--ui-error', ['--dsw-alias-state-error-primary'], '#ec1313', '#f25a5a'],
+  ['--ui-success', ['--dsw-alias-state-success-primary'], '#15803d', '#22c55e'],
+  ['--ui-warning', ['--dsw-alias-state-warn-primary'], '#a16207', '#f59e0b'],
+  ['--ui-error', ['--dsw-alias-state-error-primary'], '#c81e1e', '#f25a5a'],
   ['--ui-radius', ['--dsw-radius-sm'], '8px', '8px'],
   ['--ui-font', ['--dsw-font-family', '--ds-font-family-sans'], 'system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif', 'system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif'],
   ['--ui-mono', ['--ds-font-family-code'], 'ui-monospace, SFMono-Regular, Consolas, monospace', 'ui-monospace, SFMono-Regular, Consolas, monospace'],
 ]
+
+/** Resolve the built-in WCAG 2.2 AA `--ui-*` fallback palette for a scheme. */
+export function themePalette(scheme: ThemeScheme): Record<string, string> {
+  const dark = scheme === 'dark'
+  const out: Record<string, string> = {}
+  for (const [name, , light, darkFallback] of THEME_TOKEN_MAP) {
+    out[name] = dark ? darkFallback : light
+  }
+  out['--ui-scheme'] = scheme
+  return out
+}
 
 function luminanceDark(color: string): boolean | undefined {
   const m = /^#([0-9a-f]{6})/i.exec(color) ?? /^#([0-9a-f]{3})\b/i.exec(color)
@@ -55,7 +68,7 @@ export function readTheme(doc: Document = document): Record<string, string> {
   const style = getComputedStyle(doc.body ?? doc.documentElement)
   const dark = isDarkScheme(doc)
   const out: Record<string, string> = {}
-  for (const [name, candidates, light, darkFallback, darkCandidates] of MAP) {
+  for (const [name, candidates, light, darkFallback, darkCandidates] of THEME_TOKEN_MAP) {
     let value = ''
     for (const c of dark && darkCandidates ? darkCandidates : candidates) {
       value = style.getPropertyValue(c).trim()
