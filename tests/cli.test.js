@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { diagnose, isSupportedDsh, main, parseArgs, parseVersionOutput, planCommand, profileDir, shellLine } from '../bin/cli.mjs'
+import { diagnose, isSupportedDsh, isSupportedNode, main, parseArgs, parseVersionOutput, planCommand, profileDir, shellLine } from '../bin/cli.mjs'
 
 const NAME = 'deepseek-harness-intelligent-ui'
 
@@ -50,8 +50,29 @@ describe('cli version gate', () => {
   it('applies the range with prereleases, like DSH', () => {
     expect(isSupportedDsh('0.1.7-rc.2')).toBe(true)
     expect(isSupportedDsh('0.2.1-alpha.2')).toBe(true)
+    expect(isSupportedDsh('0.2.3-alpha.4')).toBe(true)
+    expect(isSupportedDsh('0.3.0-alpha.1')).toBe(true)
+    expect(isSupportedDsh('0.3.0-rc.1')).toBe(true)
+    expect(isSupportedDsh('0.3.0')).toBe(true)
     expect(isSupportedDsh('0.1.5-rc.3')).toBe(false)
-    expect(isSupportedDsh('0.3.0')).toBe(false)
+    expect(isSupportedDsh('0.4.0-alpha.1')).toBe(false)
+    expect(isSupportedDsh('0.4.0')).toBe(false)
+  })
+  it('validates Node.js versions strictly without coercing prereleases or malformed strings', () => {
+    const dsh030Range = '^24.22.3 || >=26.13.1'
+    expect(isSupportedNode('v24.22.3', dsh030Range)).toBe(true)
+    expect(isSupportedNode('24.22.3', dsh030Range)).toBe(true)
+    expect(isSupportedNode('v26.13.1', dsh030Range)).toBe(true)
+    expect(isSupportedNode('24.22.3-rc.1', dsh030Range)).toBe(false)
+    expect(isSupportedNode('26.13.1-nightly.5', dsh030Range)).toBe(false)
+    expect(isSupportedNode('garbage24.22.3', dsh030Range)).toBe(false)
+    expect(isSupportedNode('26.14', dsh030Range)).toBe(false)
+    expect(isSupportedNode('bad', dsh030Range)).toBe(false)
+    expect(isSupportedNode('24.22.3', '')).toBe(false)
+    expect(isSupportedNode('24.22.3', '   ')).toBe(false)
+    expect(isSupportedNode('24.22.3-rc.1', '>=24.22.3-rc.1 <24.22.3')).toBe(true)
+    expect(isSupportedNode('v22.13.0')).toBe(true)
+    expect(isSupportedNode('22.13.0-rc.1')).toBe(false)
   })
 })
 
@@ -127,6 +148,35 @@ describe('cli commands', () => {
     const ioOk = quiet()
     expect(main(['doctor'], { run, env: { DSH_HOME: home() }, nodeVersion: '24.9.0', ...ioOk })).toBe(0)
   })
+
+  it('enforces the ^24.22.3 || >=26.13.1 Node.js range when DSH >= 0.2.3-alpha.2 / 0.3.0 is detected', () => {
+    const { run } = fakeRun({ dsh: '0.3.0-rc.1' })
+    const ioOld = quiet()
+    expect(main(['doctor'], { run, env: { DSH_HOME: home() }, nodeVersion: '24.22.2', ...ioOld })).toBe(1)
+    expect(ioOld.out.join('\n')).toMatch(/Node\.js 24\.22\.2 is older than 24\.22\.3 \(required by dsh 0\.3\.0-rc\.1\)/)
+    expect(ioOld.out.join('\n')).toMatch(/\^24\.22\.3 \|\| >=26\.13\.1/)
+
+    const ioGap = quiet()
+    expect(main(['doctor'], { run, env: { DSH_HOME: home() }, nodeVersion: '25.0.0', ...ioGap })).toBe(1)
+    expect(ioGap.out.join('\n')).toMatch(/Node\.js 25\.0\.0 does not satisfy \^24\.22\.3 \|\| >=26\.13\.1 \(required by dsh 0\.3\.0-rc\.1\)/)
+
+    const io26Old = quiet()
+    expect(main(['doctor'], { run, env: { DSH_HOME: home() }, nodeVersion: '26.13.0', ...io26Old })).toBe(1)
+
+    const io24Ok = quiet()
+    expect(main(['doctor'], { run, env: { DSH_HOME: home() }, nodeVersion: '24.22.3', ...io24Ok })).toBe(0)
+
+    const io26Ok = quiet()
+    expect(main(['doctor'], { run, env: { DSH_HOME: home() }, nodeVersion: '26.13.1', ...io26Ok })).toBe(0)
+
+    const ioPre = quiet()
+    expect(main(['doctor'], { run, env: { DSH_HOME: home() }, nodeVersion: '24.22.3-rc.1', ...ioPre })).toBe(1)
+    expect(ioPre.out.join('\n')).toMatch(/Node\.js 24\.22\.3-rc\.1 is older than 24\.22\.3/)
+
+    const ioInvalid = quiet()
+    expect(main(['doctor'], { run, env: { DSH_HOME: home() }, nodeVersion: 'garbage24.22.3', ...ioInvalid })).toBe(1)
+    expect(ioInvalid.out.join('\n')).toMatch(/invalid Node\.js version "garbage24\.22\.3"/)
+  })
 })
 
 describe('cli helpers', () => {
@@ -179,6 +229,17 @@ describe('cli diagnose (privacy-redacted diagnostics export)', () => {
     expect(bundle.selfCheck.zeroSecretLeaks).toBe(true)
     expect(bundle.envFlags.hasDeepSeekApiKey).toBe(true)
     expect(bundle.plugin.name).toBe(NAME)
+    expect(bundle.doctor.requiredNodeVersion).toBe('22.13.0')
+    expect(bundle.doctor.requiredNodeRange).toBe('>=22.13.0')
+
+    const dsh030 = diagnose(parseArgs(['diagnose']), {
+      run: fakeRun({ dsh: '0.3.0-rc.1', pnpm: '10.33.0' }).run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '24.22.3',
+      home: fakeHome,
+    })
+    expect(dsh030.bundle.doctor.requiredNodeVersion).toBe('24.22.3')
+    expect(dsh030.bundle.doctor.requiredNodeRange).toBe('^24.22.3 || >=26.13.1')
     expect(json).not.toContain('sk-0123456789abcdef0123456789')
     expect(json).not.toContain('sk-live-secret-key-999988887777')
     expect(json).not.toContain('my-private-token-abcdef12345')
