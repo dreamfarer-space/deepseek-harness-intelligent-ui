@@ -17,12 +17,14 @@ The peers are marked optional in `peerDependenciesMeta` because DSH itself provi
 
 - **Unit and component tests, typecheck, bundle freshness and package contents.** Ubuntu and Windows run Node 22.13.0 and 24. macOS runs Node 24, with Node 22.13.0 added in full runs. `tests/compat.test.js` checks DSH's compatibility gate against `package.json` for every tested version and versions just outside the range. The Node 24 job runs `e2e:controlled`, `e2e:security` and `e2e:extensions` once per OS.
 - **DSH compatibility.** PRs and pushes to `main` test `0.1.7-rc.2`, `0.2.0-rc.1` and `latest` on Ubuntu. Full runs test these versions plus `next` and `alpha` on Ubuntu, Windows and macOS. The two pinned versions run on Node 22 and the three tags run on Node 24. Each job runs these steps.
-  1. installs that DSH globally;
-  2. runs `npm pack`;
-  3. runs `scripts/ci/smoke.mjs`, which installs the tarball with `dsh plugin add`, checks the version gate, profile manifest, bundle row (`--dump-config`) and shipped client bundle, then boots DSH Web and scans the log;
-  4. runs the full browser E2E (`scripts/e2e/run-all.mjs --spec <tgz>`): 51–52 checks against real DSH Web with the scripted mock model, plus `e2e:extensions:dsh`.
+  1. Install or restore the DSH CLI and check its version.
+  2. Run `npm pack`.
+  3. Run `scripts/ci/smoke.mjs`, which installs the tarball with `dsh plugin add`, checks the version gate, profile manifest, bundle row (`--dump-config`) and shipped client bundle, then boots DSH Web and scans the log.
+  4. Run the full browser E2E (`scripts/e2e/run-all.mjs --spec <tgz>`) against real DSH Web with the scripted mock model, plus `e2e:extensions:dsh`.
 
   CI resolves `latest`, `next` and `alpha` at run time. Failures on `next` and `alpha` are advisory.
+
+  Windows and macOS nightly and manual runs cache the isolated CLI installation by OS, architecture, Node version, resolved DSH version and UTC calendar week. A new week or version triggers a fresh install. Ubuntu and release jobs always install the CLI from scratch.
 
 Each release also installs the **published** package from npm on all three OSes (`.github/workflows/release.yml`).
 
