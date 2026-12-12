@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { diagnose, isSupportedDsh, isSupportedNode, main, parseArgs, parseVersionOutput, planCommand, profileDir, shellLine } from '../bin/cli.mjs'
+import { diagnose, isSupportedDsh, isSupportedNode, main, parseArgs, parseVersionOutput, planCommand, profileDir, sanitizeDependencies, sanitizeDependencySpec, shellLine, summarizeCordisPatch } from '../bin/cli.mjs'
+import { findLeaks } from '../src/redact.js'
 
 const NAME = 'deepseek-harness-intelligent-ui'
 
@@ -266,5 +267,306 @@ describe('cli diagnose (privacy-redacted diagnostics export)', () => {
     expect(written).not.toContain('sk-should-never-appear-12345678')
     expect(written).not.toContain(homedir())
     expect(JSON.parse(written).selfCheck.zeroSecretLeaks).toBe(true)
+  })
+
+  it('leaks 0 of 15+ synthetic credential probes across cordis.patch.yml and package.json', () => {
+    const dir = home()
+    const dshHome = path.join(dir, '.dsh')
+    const webDir = path.join(dshHome, 'profiles', 'web')
+    mkdirSync(webDir, { recursive: true })
+
+    const probes = {
+      openai: ['sk', 'proj', '0123456789abcdef0123456789'].join('-'),
+      githubClassic: ['ghp', '0123456789abcdefghijklmnopqrstuvwxyz'].join('_'),
+      githubFine: ['github', 'pat', '11AAAAAA0123456789', 'abcdefghijklmnop'].join('_'),
+      aws: ['AKIA', 'IOSFODNN7EXAMPLE'].join(''),
+      google: ['AIza', 'SyDummyGoogleApiKey1234567890abc'].join(''),
+      slack: ['xoxb', '1234567890', '123456789012', 'abcdefghij1234'].join('-'),
+      npm: ['npm', '0123456789abcdefghijklmnopqrstuvwxyz'].join('_'),
+      gitlab: ['glpat', '0123456789abcdefghij'].join('-'),
+      huggingface: ['hf', '0123456789abcdefghijklmnop'].join('_'),
+      webhook: ['whsec', '0123456789abcdef0123456789'].join('_'),
+      jwt: ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'SyntheticJwtSignature12345'].join('.'),
+      basicAuth: 'dXNlcjpzdXBlcnNlY3JldHBhc3N3b3Jk',
+      tokenAuth: 'tok_raw_header_secret_9876543210',
+      pemBody: 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC',
+      postgresPass: 'pgSuperSecretPass123',
+      queryAccessToken: 'q_access_token_secret_111',
+      queryClientSecret: 'q_client_secret_222',
+      queryXApiKey: 'q_x_api_key_333',
+      unknownCustom: 'totally-proprietary-unformatted-secret-9999',
+    }
+
+    writeFileSync(path.join(webDir, 'package.json'), JSON.stringify({
+      dependencies: {
+        [NAME]: '^0.2.17',
+        'safe-tag-pkg': 'latest',
+        'safe-ws-pkg': 'workspace:^',
+        'cred-url-pkg': `https://alice:${probes.postgresPass}@registry.example.com/pkg.tgz?access_token=${probes.queryAccessToken}&client_secret=${probes.queryClientSecret}&x-api-key=${probes.queryXApiKey}`,
+        'local-file-pkg': 'file:../private-local-plugin',
+      },
+    }))
+
+    writeFileSync(path.join(webDir, 'cordis.patch.yml'), [
+      '- id: intelligent-ui',
+      '  name: deepseek-harness-intelligent-ui',
+      '  config:',
+      '    enableWidget: true',
+      '    maxWidgetHeight: 2400',
+      '    cdnAllowlist:',
+      '      - https://esm.sh',
+      '      - https://user:pass@evil.example.com/path?sig=abc',
+      '    mapTileUrl: "https://tile.openstreetmap.org/{z}/{x}/{y}.png?api_key=tile_secret_123"',
+      '    mapTileAttribution: "© OpenStreetMap contributors"',
+      '- id: third-party-plugin',
+      '  name: cordis-plugin-secrets',
+      '  config:',
+      '    enabled: true',
+      `    openai: "${probes.openai}"`,
+      `    githubClassic: "${probes.githubClassic}"`,
+      `    githubFine: "${probes.githubFine}"`,
+      `    aws: "${probes.aws}"`,
+      `    google: "${probes.google}"`,
+      `    slack: "${probes.slack}"`,
+      `    npm: "${probes.npm}"`,
+      `    gitlab: "${probes.gitlab}"`,
+      `    huggingface: "${probes.huggingface}"`,
+      `    webhook: "${probes.webhook}"`,
+      `    jwt: "${probes.jwt}"`,
+      `    basicHeader: "Basic ${probes.basicAuth}"`,
+      `    tokenHeader: "Token ${probes.tokenAuth}"`,
+      `    pem: "-----BEGIN PRIVATE KEY-----\\n${probes.pemBody}\\n-----END PRIVATE KEY-----"`,
+      `    db: "postgres://admin:${probes.postgresPass}@db.internal:5432/prod"`,
+      `    custom: "${probes.unknownCustom}"`,
+    ].join('\n'))
+
+    const { run } = fakeRun({ dsh: '0.2.0-rc.2', pnpm: '10.33.0' })
+    const { bundle, json } = diagnose(parseArgs(['diagnose']), {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: dir,
+    })
+
+    expect(bundle.selfCheck.zeroSecretLeaks).toBe(true)
+    expect(findLeaks(json, Object.values(probes), { checkHomePath: true, home: dir })).toEqual([])
+    for (const [label, secret] of Object.entries(probes)) {
+      expect(json, `leaked probe: ${label}`).not.toContain(secret)
+    }
+
+    // Verify allowlisted fields are preserved
+    expect(bundle.profile.dependencies[NAME]).toBe('^0.2.17')
+    expect(bundle.profile.dependencies['safe-tag-pkg']).toBe('latest')
+    expect(bundle.profile.dependencies['safe-ws-pkg']).toBe('workspace:^')
+    expect(bundle.profile.dependencies['cred-url-pkg']).toBe('[redacted-url]')
+    expect(bundle.profile.dependencies['local-file-pkg']).toBe('[local-path]')
+
+    expect(bundle.profile.cordisPatch.status).toBe('parsed')
+    expect(bundle.profile.cordisPatch.entries[0]).toMatchObject({
+      id: 'intelligent-ui',
+      name: NAME,
+      config: {
+        enableWidget: true,
+        maxWidgetHeight: 2400,
+        cdnAllowlist: ['https://esm.sh', '[redacted]'],
+        mapTileUrl: '[redacted-url]',
+        mapTileAttribution: '© OpenStreetMap contributors',
+      },
+    })
+    expect(bundle.profile.cordisPatch.entries[1]).toMatchObject({
+      id: 'third-party-plugin',
+      name: 'cordis-plugin-secrets',
+      config: {
+        enabled: '[redacted]',
+        custom: '[redacted]',
+      },
+    })
+    expect(bundle.profile.cordisPatch.entries[1].configKeys).toContain('githubClassic')
+    expect(bundle.profile.cordisPatchPreview).toBeUndefined()
+  })
+
+  it('sanitizes dependency specs via allowlist', () => {
+    expect(sanitizeDependencySpec('^7.7.2')).toBe('^7.7.2')
+    expect(sanitizeDependencySpec('>=0.1.7-rc.1 <0.3.0-0')).toBe('>=0.1.7-rc.1 <0.3.0-0')
+    expect(sanitizeDependencySpec('npm:@scope/pkg@^1.2.3')).toBe('npm:@scope/pkg@^1.2.3')
+    expect(sanitizeDependencySpec('https://user:pass@example.com/a.tgz?token=abc')).toBe('[redacted-url]')
+    expect(sanitizeDependencySpec('git+https://ghp_secret@github.com/org/repo.git')).toBe('[redacted-url]')
+    expect(sanitizeDependencySpec('file:C:\\Users\\Alice\\dev\\plugin')).toBe('[local-path]')
+    expect(sanitizeDependencySpec('link:../other')).toBe('[local-path]')
+    expect(sanitizeDependencies({ a: '1.0.0', b: 'file:/tmp/x' })).toEqual({ a: '1.0.0', b: '[local-path]' })
+  })
+
+  it('fails closed to a safe metadata summary when cordis.patch.yml has unsupported or malformed YAML', () => {
+    const ghProbe = ['ghp', '0123456789abcdefghijklmnopqrstuvwxyz'].join('_')
+    const unsupportedSamples = [
+      `- id: bad\n  config:\n    key: &anchor "${ghProbe}"\n    alias: *anchor`,
+      '- id: bad\n  config:\n    key: |\n      -----BEGIN PRIVATE KEY-----\n      super-secret-block\n      -----END PRIVATE KEY-----',
+      '\t- id: tabbed\n\t  token: sk-0123456789abcdef0123456789',
+      'plugins:\n  secret: "sk-0123456789abcdef0123456789"',
+    ]
+    for (const yaml of unsupportedSamples) {
+      const summary = summarizeCordisPatch(yaml, 'cordis.patch.yml')
+      expect(summary.status).toBe('unparsed')
+      expect(summary.file).toBe('cordis.patch.yml')
+      expect(summary.bytes).toBe(Buffer.byteLength(yaml, 'utf8'))
+      expect(summary.lines).toBe(yaml.split(/\r?\n/).length)
+      const serialized = JSON.stringify(summary)
+      expect(serialized).not.toContain('ghp_')
+      expect(serialized).not.toContain('sk-0123456789')
+      expect(serialized).not.toContain('super-secret-block')
+    }
+  })
+
+  it('scrubs Windows home path variants case-insensitively across native, POSIX, and escaped forms', () => {
+    const dir = home()
+    const dshHome = path.join(dir, '.dsh')
+    const webDir = path.join(dshHome, 'profiles', 'web')
+    mkdirSync(webDir, { recursive: true })
+    writeFileSync(path.join(webDir, 'cordis.patch.yml'), [
+      '- id: intelligent-ui',
+      '  config:',
+      '    mapTileAttribution: "Paths: C:\\\\Users\\\\Alice\\\\a, c:\\\\Users\\\\Alice\\\\b, C:/Users/Alice/c, C:\\\\\\\\Users\\\\\\\\Alice\\\\\\\\d"',
+    ].join('\n'))
+
+    const winHome = 'C:\\Users\\Alice'
+    const { run } = fakeRun({ dsh: '0.2.0-rc.2', pnpm: '10.33.0' })
+    const { bundle, json } = diagnose(parseArgs(['diagnose']), {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: winHome,
+    })
+
+    expect(bundle.selfCheck.zeroSecretLeaks).toBe(true)
+    expect(findLeaks(json, [], { checkHomePath: true, home: winHome })).toEqual([])
+    expect(json.toLowerCase()).not.toContain('users\\alice')
+    expect(json.toLowerCase()).not.toContain('users/alice')
+    expect(json.toLowerCase()).not.toContain('users\\\\alice')
+    expect(bundle.profile.cordisPatch.entries[0].config.mapTileAttribution).toContain('~')
+  })
+
+  it('computes selfCheck.zeroSecretLeaks dynamically and exits non-zero without printing or writing when a leak is forced', () => {
+    const dir = home()
+    const dshHome = path.join(dir, '.dsh')
+    const webDir = path.join(dshHome, 'profiles', 'web')
+    mkdirSync(webDir, { recursive: true })
+    const forcedLeakProbe = ['ghp', '0123456789abcdefghijklmnopqrstuvwxyz'].join('_')
+    writeFileSync(path.join(webDir, 'cordis.patch.yml'), [
+      '- id: intelligent-ui',
+      '  config:',
+      `    mapTileAttribution: "${forcedLeakProbe}"`,
+    ].join('\n'))
+
+    const outFile = path.join(dir, 'should-not-exist.json')
+    const { run } = fakeRun()
+    const io = quiet()
+
+    // Inject a broken no-op redactor to force a leak past sanitization
+    const noopRedact = v => v
+    expect(() => diagnose(parseArgs(['diagnose']), {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: dir,
+      _redact: noopRedact,
+    })).toThrow(/credential/)
+
+    const logged = []
+    const errors = []
+    const code = main(['diagnose', '--out', outFile], {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: dir,
+      log: s => logged.push(s),
+      error: s => errors.push(s),
+      _redact: noopRedact,
+    })
+    expect(code).toBe(1)
+    expect(logged).toEqual([])
+    expect(errors.join('\n')).toMatch(/credential/)
+    expect(existsSync(outFile)).toBe(false)
+    expect(io.out).toEqual([])
+  })
+
+  it('redacts third-party numeric/boolean config values without leaking or failing diagnose', () => {
+    const dir = home()
+    const dshHome = path.join(dir, '.dsh')
+    const webDir = path.join(dshHome, 'profiles', 'web')
+    mkdirSync(webDir, { recursive: true })
+    writeFileSync(path.join(webDir, 'cordis.patch.yml'), [
+      '- id: intelligent-ui',
+      '  config:',
+      '    enableWidget: true',
+      '    maxWidgetHeight: 1600',
+      '    unknownNum: 99999999',
+      '- id: third-party',
+      '  config:',
+      '    password: 12345678',
+      '    pin: 654321',
+      '    enabled: true',
+    ].join('\n'))
+
+    const { run } = fakeRun({ dsh: '0.2.0-rc.2', pnpm: '10.33.0' })
+    const { bundle, json } = diagnose(parseArgs(['diagnose']), {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: dir,
+    })
+
+    expect(bundle.selfCheck.zeroSecretLeaks).toBe(true)
+    expect(json).not.toContain('12345678')
+    expect(json).not.toContain('654321')
+    expect(json).not.toContain('99999999')
+    expect(bundle.profile.cordisPatch.entries[0].config).toEqual({
+      enableWidget: true,
+      maxWidgetHeight: 1600,
+      unknownNum: '[redacted]',
+    })
+    expect(bundle.profile.cordisPatch.entries[1].config).toEqual({
+      password: '[redacted]',
+      pin: '[redacted]',
+      enabled: '[redacted]',
+    })
+  })
+
+  it('validates YAML keys via allowlist and resists __proto__ prototype pollution', () => {
+    const yaml = [
+      '- id: third-party',
+      '  config:',
+      '    "https://internal.corp:8443/hook": "secret"',
+      '    "db.internal.corp.local": "secret"',
+      '    "__proto__": "polluted"',
+      '    "constructor": "polluted"',
+      '    "tok_9fK2mP8qR4vW7xZ1bN5cT0yL3hJ6dS8a": "secret"',
+      '    safeKey: "secret"',
+      '- "https://other.internal/endpoint": "x"',
+      '  "__proto__": "y"',
+      '  validActionKey: "z"',
+    ].join('\n')
+
+    const summary = summarizeCordisPatch(yaml, 'cordis.patch.yml')
+    expect(summary.status).toBe('parsed')
+    expect(({}).polluted).toBeUndefined()
+    expect(summary.entries[0].configKeys).toEqual([
+      '[redacted]',
+      '[redacted]',
+      '[redacted]',
+      '[redacted]',
+      '[redacted]',
+      'safeKey',
+    ])
+    expect(Object.keys(summary.entries[0].config)).toEqual(['[redacted]', 'safeKey'])
+    expect(summary.entries[0].config.safeKey).toBe('[redacted]')
+    expect(summary.entries[1]).toEqual({
+      action: 'other',
+      keys: ['[redacted]', '[redacted]', 'validActionKey'],
+    })
+    const serialized = JSON.stringify(summary)
+    expect(serialized).not.toContain('internal.corp')
+    expect(serialized).not.toContain('other.internal')
+    expect(serialized).not.toContain('__proto__')
+    expect(serialized).not.toContain('tok_9fK2mP8q')
   })
 })

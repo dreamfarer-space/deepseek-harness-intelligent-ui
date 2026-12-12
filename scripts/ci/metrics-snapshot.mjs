@@ -19,9 +19,11 @@
  *     [--fail-on-guardrail]
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { diagnose, parseArgs } from '../../bin/cli.mjs'
 import { assertNoSecrets, findLeaks, redact } from '../../src/redact.js'
 import { checkExpression, clearExpressionCache, compileExpression } from '../../src/catalog/expr.js'
 import { API_SCENARIOS, HELDOUT_IDS } from '../eval/api-stage.mjs'
@@ -45,11 +47,12 @@ const loopsCfg = JSON.parse(readFileSync(path.join(root, '.stitch', 'loops.json'
 
 const WIN = process.platform === 'win32'
 
-function runCmd(cmd, args, { timeout = 180_000 } = {}) {
+function runCmd(cmd, args, { timeout = 180_000, env } = {}) {
   const isNpm = cmd === 'npm' || cmd === 'npx'
+  const opts = { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, timeout, ...(env ? { env } : {}) }
   const r = isNpm && WIN
-    ? spawnSync([cmd, ...args].join(' '), { cwd: root, shell: true, encoding: 'utf8', maxBuffer: 64 << 20, timeout })
-    : spawnSync(cmd, args, { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, timeout })
+    ? spawnSync([cmd, ...args].join(' '), { ...opts, shell: true })
+    : spawnSync(cmd, args, opts)
   return { status: r.status ?? (r.error ? 1 : 0), stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error?.message }
 }
 
@@ -223,12 +226,98 @@ function collectAuditCve() {
 }
 
 function collectDiagnoseSelfCheck() {
-  const r = runCmd(process.execPath, ['bin/cli.mjs', 'diagnose', '--json'])
-  if (r.status !== 0) return { status: 'fail', diagnoseSecretLeaks: 1, error: r.stderr.slice(0, 200) }
-  const leaks = findLeaks(r.stdout, [], { checkHomePath: true })
-  let parsedOk = false
-  try { parsedOk = JSON.parse(r.stdout)?.selfCheck?.zeroSecretLeaks === true } catch {}
-  return { status: parsedOk && leaks.length === 0 ? 'pass' : 'fail', diagnoseSecretLeaks: leaks.length, leaks }
+  const tmpDir = mkdtempSync(path.join(tmpdir(), 'diui-diagnose-guardrail-'))
+  const dshHome = path.join(tmpDir, '.dsh')
+  const profilePath = path.join(dshHome, 'profiles', 'web')
+  const winHome = 'C:\\Users\\Alice'
+  const syntheticProbes = [
+    ['sk', 'synthetic', 'guardrail', '0123456789abcdef'].join('-'),
+    ['ghp', '0123456789abcdefghijklmnopqrstuvwxyz'].join('_'),
+    ['AKIA', 'IOSFODNN7EXAMPLE'].join(''),
+    ['AIza', 'SyDummyKeyValue1234567890abcdef'].join(''),
+    ['xoxb', '1234567890', '123456789012', 'abcdefghij'].join('-'),
+    ['npm', '0123456789abcdefghijklmnopqrstuvwxyz'].join('_'),
+    ['glpat', '0123456789abcdefghij'].join('-'),
+    ['hf', '0123456789abcdefghij'].join('_'),
+    ['whsec', '0123456789abcdef0123456789'].join('_'),
+    ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'SyntheticSig12345'].join('.'),
+    'dXNlcjpzdXBlcnNlY3JldHBhc3N3b3Jk',
+    'postgres-super-secret-pass',
+    'synthetic_access_token_value',
+    'synthetic-auth-token-9876543210',
+  ]
+  try {
+    mkdirSync(profilePath, { recursive: true })
+    writeFileSync(path.join(profilePath, 'package.json'), JSON.stringify({
+      dependencies: {
+        'deepseek-harness-intelligent-ui': `https://alice:${syntheticProbes[11]}@registry.example.com/pkg.tgz?access_token=${syntheticProbes[12]}`,
+        'safe-pkg': '^1.2.3',
+        'local-pkg': `file:${winHome}\\workspace\\local-pkg`,
+      },
+    }), 'utf8')
+    writeFileSync(path.join(profilePath, 'cordis.patch.yml'), [
+      '- id: intelligent-ui',
+      '  config:',
+      '    enableWidget: true',
+      `    customNote: "${syntheticProbes[0]}"`,
+      '- id: third-party-sync',
+      '  name: cordis-plugin-sync',
+      '  config:',
+      `    gh: "${syntheticProbes[1]}"`,
+      `    aws: "${syntheticProbes[2]}"`,
+      `    google: "${syntheticProbes[3]}"`,
+      `    slack: "${syntheticProbes[4]}"`,
+      `    npm: "${syntheticProbes[5]}"`,
+      `    gitlab: "${syntheticProbes[6]}"`,
+      `    hf: "${syntheticProbes[7]}"`,
+      `    webhook: "${syntheticProbes[8]}"`,
+      `    jwt: "${syntheticProbes[9]}"`,
+      `    basicAuth: "Basic ${syntheticProbes[10]}"`,
+      `    dbUrl: "postgres://admin:${syntheticProbes[11]}@db.internal:5432/app"`,
+      `    winPathNative: "${winHome}\\\\secret-project"`,
+      '    winPathPosix: "C:/Users/Alice/secret-project"',
+      '    winPathLower: "c:/users/alice/secret-project"',
+    ].join('\n'), 'utf8')
+
+    const testEnv = {
+      ...process.env,
+      DSH_HOME: dshHome,
+      DEEPSEEK_API_KEY: syntheticProbes[0],
+      CUSTOM_AUTH_TOKEN: syntheticProbes[13],
+    }
+
+    const r = runCmd(process.execPath, ['bin/cli.mjs', 'diagnose', '--json'], { env: testEnv })
+    if (r.status !== 0) return { status: 'fail', diagnoseSecretLeaks: 1, error: r.stderr.slice(0, 200) }
+    const leaks = new Set(findLeaks(r.stdout, syntheticProbes, { checkHomePath: true }))
+    for (const probe of syntheticProbes) {
+      if (r.stdout.includes(probe)) leaks.add('synthetic-probe-survived')
+    }
+    let parsedOk = false
+    try { parsedOk = JSON.parse(r.stdout)?.selfCheck?.zeroSecretLeaks === true } catch {}
+
+    // Also exercise Windows home path redaction in-process so Linux/macOS CI validates Windows paths
+    const fakeRun = (cmd, args) => {
+      if (args[0] === '--version') return { status: 0, stdout: cmd === 'pnpm' ? '10.33.0\n' : '0.2.0-rc.2\n', stderr: '' }
+      return { status: 0, stdout: '', stderr: '' }
+    }
+    const winRes = diagnose(parseArgs(['diagnose']), {
+      run: fakeRun,
+      env: { DSH_HOME: dshHome, DEEPSEEK_API_KEY: syntheticProbes[0], CUSTOM_AUTH_TOKEN: syntheticProbes[13] },
+      nodeVersion: process.versions.node,
+      home: winHome,
+    })
+    for (const leak of findLeaks(winRes.json, syntheticProbes, { checkHomePath: true, home: winHome })) {
+      leaks.add(`win:${leak}`)
+    }
+    if (winRes.bundle?.selfCheck?.zeroSecretLeaks !== true) parsedOk = false
+
+    const leakList = [...leaks]
+    return { status: parsedOk && leakList.length === 0 ? 'pass' : 'fail', diagnoseSecretLeaks: leakList.length, leaks: leakList }
+  } catch (e) {
+    return { status: 'fail', diagnoseSecretLeaks: 1, error: e instanceof Error ? e.message : String(e) }
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
 }
 
 function suitePassRate(vitestReport, suffix) {
