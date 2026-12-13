@@ -177,9 +177,9 @@ export function ComposeView(props: ToolViewProps) {
       : undefined,
     [settled, props.sendNewSessionPrompt, guard],
   )
-  const parentGroup = useChoiceGroup()
+  const ownedByTurn = useChoiceGroup()?.scope === 'turn'
   const choices = useMemo<ChoiceItem[]>(() => {
-    if (parentGroup) return []
+    if (ownedByTurn) return []
     const out: ChoiceItem[] = []
     for (const b of blocks) {
       if (b.type !== 'catalog') continue
@@ -190,7 +190,7 @@ export function ComposeView(props: ToolViewProps) {
       out.push(...collectChoices(nodes, b.root, uiId, computed))
     }
     return out
-  }, [parentGroup, blocks, props.callId, versions, nodesByBlock, computed])
+  }, [ownedByTurn, blocks, props.callId, versions, nodesByBlock, computed])
   const sendGroupNewSession = useMemo(
     () => sendNewSessionPrompt
       ? (text: string, nodeId: string) => sendNewSessionPrompt(text, props.callId ?? '', nodeId)
@@ -257,8 +257,9 @@ export function ComposeView(props: ToolViewProps) {
                 ))}
               </div>
             )
-            return !parentGroup && shouldMountChoiceGroup(choices, props.callId ?? '') ? (
+            return !ownedByTurn && shouldMountChoiceGroup(choices, props.callId ?? '') ? (
               <ChoiceGroup
+                scope="surface"
                 items={choices}
                 storageCallId={props.callId ?? ''}
                 streaming={env.streaming}

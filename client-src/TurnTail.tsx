@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, type ReactElement } from 'react'
 import { evaluateComputed } from '../src/catalog/computed.js'
 import { BridgeGuard } from './bridge.ts'
-import { ChoiceGroup, collectChoices, type ChoiceItem } from './catalog/choice-group.tsx'
+import { ChoiceGroup, collectChoices, hasOwnedStoredBatch, isChoiceFreshCandidate, type ChoiceItem } from './catalog/choice-group.tsx'
 import { collectBindings, mergeComputed, type ComputedContext } from './catalog/computed-context.ts'
 import { PatchView } from './catalog/PatchView.tsx'
 import { indexNodes, RenderView } from './catalog/RenderView.tsx'
@@ -136,30 +136,51 @@ export function TurnTail(props: TailProps) {
   const start = props.turn.start?.time
   const end = props.turn.end?.time
   const versions = useUiVersionsRevision()
-  const resultIds = useMemo(() => results.map(r => r.callId), [results])
+  // Stable storage owner for this turn's group batches (does not shift if a later patch supersedes one result).
+  const turnStorageCallId = results[0]?.callId ?? ''
+  const observedCallIds = useMemo(() => {
+    void versions
+    if (results.length < 2) return [] as string[]
+    const ids: string[] = [turnStorageCallId]
+    for (const block of results) {
+      ids.push(block.callId)
+      const toolName = block.call?.name ?? ''
+      if (toolName === PATCH_TOOL) {
+        const ui = patchedUiOf(block.meta)
+        if (ui) ids.push(ui.uiId)
+      } else if (toolName === COMPOSE_TOOL) {
+        const meta = block.meta && typeof block.meta === 'object'
+          ? (block.meta as { normalized?: { blocks?: ComposeBlock[] } }).normalized
+          : undefined
+        const blocks = meta && Array.isArray(meta.blocks)
+          ? meta.blocks.filter(b => b && typeof b.id === 'string' && typeof b.type === 'string')
+          : readComposeBlocks(block.call?.argsRaw ?? '', false, false)
+        for (const b of blocks) if (b.type === 'catalog') ids.push(blockUiId(block.callId, b.id))
+      }
+    }
+    return ids
+  }, [results, versions, turnStorageCallId])
   // Only watch state revisions when a turn actually has 2+ settled tool results.
-  const stateRev = useUiStatesRevision(resultIds, results.length >= 2)
+  const stateRev = useUiStatesRevision(observedCallIds, results.length >= 2)
   const turnGroup = useMemo(() => {
     void versions
     void stateRev
     if (results.length < 2) return null
     const items: ChoiceItem[] = []
     const owners: ToolResultNode[] = []
-    let sourcesWithChoices = 0
+    let freshSources = 0
     for (const block of results) {
       const found = choicesOfResult(block)
       if (found.length === 0) continue
-      sourcesWithChoices++
+      if (found.some(isChoiceFreshCandidate)) freshSources++
       owners.push(block)
       items.push(...found)
     }
     if (items.length === 0) return null
-    const storageCallId = items[0]!.callId
-    const hasFrozenOrDone = getUiState(storageCallId, `${TURN_GROUP_ID}:launchPrompt`) !== undefined
-      || getUiState(storageCallId, `${TURN_GROUP_ID}:done`) !== undefined
-    if (sourcesWithChoices < 2 && !hasFrozenOrDone) return null
-    return { items, storageCallId, policy: strictestPolicy(owners) }
-  }, [results, versions, stateRev])
+    const hasStored = hasOwnedStoredBatch(items, turnStorageCallId, TURN_GROUP_ID)
+    if (freshSources < 2 && !hasStored) return null
+    return { items, storageCallId: turnStorageCallId, policy: strictestPolicy(owners) }
+  }, [results, versions, stateRev, turnStorageCallId])
   const maxPromptChars = turnGroup?.policy.sendPromptMaxChars
   const turnPolicy = useMemo<WidgetPolicy>(
     () => maxPromptChars === undefined ? DEFAULT_POLICY : { ...DEFAULT_POLICY, sendPromptMaxChars: maxPromptChars },
@@ -186,6 +207,7 @@ export function TurnTail(props: TailProps) {
     <div className="diui-tail">
       {turnGroup && guard ? (
         <ChoiceGroup
+          scope="turn"
           items={turnGroup.items}
           storageCallId={turnGroup.storageCallId}
           groupNodeId={TURN_GROUP_ID}

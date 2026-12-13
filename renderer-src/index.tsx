@@ -176,6 +176,7 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
   }, [invalid, artifact.kind, artifact.uiId, definition, nodes, blocks, blockNodes, computed])
   const wrapChoices = (content: ReactNode) => shouldMountChoiceGroup(choices, artifact.uiId) ? (
     <ChoiceGroup
+      scope="surface"
       items={choices}
       storageCallId={artifact.uiId}
       streaming={false}

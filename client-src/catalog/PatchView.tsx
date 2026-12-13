@@ -98,10 +98,10 @@ export function PatchView(props: ToolViewProps) {
     send: async (text) => { await props.sendPrompt(guard.admitPrompt(text)) },
   }), [props.controlled, props.sessionId, nodes, t, ui, computed, policy, props.sendNewSessionPrompt, props.sendPrompt, guard])
 
-  const parentGroup = useChoiceGroup()
+  const ownedByTurn = useChoiceGroup()?.scope === 'turn'
   const choices = useMemo(
-    () => parentGroup || !ui ? [] : collectChoices(nodes, ui.root, ui.uiId, computed),
-    [parentGroup, ui, nodes, computed],
+    () => ownedByTurn || !ui ? [] : collectChoices(nodes, ui.root, ui.uiId, computed),
+    [ownedByTurn, ui, nodes, computed],
   )
 
   if (!block) return <Shell kind="render" title={title} state="generating" status={t('patch.updating')} />
@@ -133,8 +133,9 @@ export function PatchView(props: ToolViewProps) {
   const rendered = <div className="diui-render">{renderNode(ui.root, env)}</div>
   return (
     <Shell kind="render" title={title} state="ready" status={t('patch.version', { version: ui.version })}>
-      {!parentGroup && shouldMountChoiceGroup(choices, ui.uiId) ? (
+      {!ownedByTurn && shouldMountChoiceGroup(choices, ui.uiId) ? (
         <ChoiceGroup
+          scope="surface"
           items={choices}
           storageCallId={ui.uiId}
           streaming={false}

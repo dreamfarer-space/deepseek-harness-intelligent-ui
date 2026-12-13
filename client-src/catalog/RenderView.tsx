@@ -112,10 +112,10 @@ export function RenderView(props: ToolViewProps) {
       : () => Promise.reject(new Error(t('render.notReady'))),
   }), [props.controlled, props.sessionId, tree?.nodes, settled, stopped, t, props.callId, computed, policy, props.sendNewSessionPrompt, props.sendPrompt, guard])
 
-  const parentGroup = useChoiceGroup()
+  const ownedByTurn = useChoiceGroup()?.scope === 'turn'
   const choices = useMemo(
-    () => parentGroup || !tree?.root ? [] : collectChoices(tree.nodes, tree.root, props.callId ?? '', computed),
-    [parentGroup, tree, props.callId, computed],
+    () => ownedByTurn || !tree?.root ? [] : collectChoices(tree.nodes, tree.root, props.callId ?? '', computed),
+    [ownedByTurn, tree, props.callId, computed],
   )
 
   if (block && refused(block)) {
@@ -146,8 +146,9 @@ export function RenderView(props: ToolViewProps) {
       actions={stopped ? <HeadButton label={t('action.regenerate')} disabled={sending} onClick={() => { void regenerate() }} /> : undefined}
     >
       {content
-        ? (!parentGroup && shouldMountChoiceGroup(choices, props.callId ?? '') ? (
+        ? (!ownedByTurn && shouldMountChoiceGroup(choices, props.callId ?? '') ? (
             <ChoiceGroup
+              scope="surface"
               items={choices}
               storageCallId={props.callId ?? ''}
               streaming={env.streaming}

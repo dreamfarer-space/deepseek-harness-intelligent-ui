@@ -12,6 +12,7 @@ import { getUiState, setUiState, useUiState } from '../state.ts'
 import type { Translate } from '../types/dsh.ts'
 import {
   ChoiceGroup,
+  ChoiceGroupContext,
   choiceMemberKey,
   collectChoices,
   resolveChoiceSelection,
@@ -290,11 +291,12 @@ function Tabs(props: { labels: string[]; children: ReactNode[]; env: RenderEnv; 
   const list = useRef<HTMLDivElement>(null)
   const count = Math.min(props.labels.length, Math.max(1, props.children.length))
   const index = Math.min(active, count - 1)
-  const parentGroup = useChoiceGroup()
   const panelRootId = props.childIds?.[index]
+  // `collectChoices` stops at Tabs boundaries, so each tab panel always owns
+  // its own ChoiceGroup scope independently of any enclosing ChoiceGroup.
   const panelChoices = useMemo(
-    () => parentGroup ? [] : collectChoices(props.env.nodes, panelRootId, props.env.callId ?? '', props.env.computed),
-    [parentGroup, props.env.nodes, panelRootId, props.env.callId, props.env.computed],
+    () => collectChoices(props.env.nodes, panelRootId, props.env.callId ?? '', props.env.computed),
+    [props.env.nodes, panelRootId, props.env.callId, props.env.computed],
   )
   // WAI-ARIA tabs: arrows/Home/End move and activate; only the active tab is in the tab order.
   const onKey = (e: KeyboardEvent) => {
@@ -306,6 +308,7 @@ function Tabs(props: { labels: string[]; children: ReactNode[]; env: RenderEnv; 
     list.current?.querySelectorAll<HTMLButtonElement>('[role=tab]')[i]?.focus()
   }
   const activePanel = props.children[index]
+  const tabGroupId = `tabs:${props.nodeId}:${index}:$choiceGroup`
   return (
     <div className="diui-tabs">
       <div className="diui-tablist" role="tablist" ref={list} onKeyDown={onKey}>
@@ -326,11 +329,13 @@ function Tabs(props: { labels: string[]; children: ReactNode[]; env: RenderEnv; 
         ))}
       </div>
       <div className="diui-tabpanel" role="tabpanel" id={`${uid}-panel`} aria-labelledby={`${uid}-tab-${index}`}>
-        {!parentGroup && shouldMountChoiceGroup(panelChoices, props.env.callId ?? '', `tabs:${props.nodeId}:${index}:$choiceGroup`) ? (
+        {shouldMountChoiceGroup(panelChoices, props.env.callId ?? '', tabGroupId) ? (
           <ChoiceGroup
+            key={tabGroupId}
+            scope="tab"
             items={panelChoices}
             storageCallId={props.env.callId ?? ''}
-            groupNodeId={`tabs:${props.nodeId}:${index}:$choiceGroup`}
+            groupNodeId={tabGroupId}
             streaming={props.env.streaming}
             stopped={props.env.stopped}
             t={props.env.t}
@@ -340,7 +345,11 @@ function Tabs(props: { labels: string[]; children: ReactNode[]; env: RenderEnv; 
           >
             {activePanel}
           </ChoiceGroup>
-        ) : activePanel}
+        ) : (
+          <ChoiceGroupContext.Provider value={null}>
+            {activePanel}
+          </ChoiceGroupContext.Provider>
+        )}
       </div>
     </div>
   )
@@ -400,7 +409,8 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
   const [pickedMulti, setPickedMulti] = useUiState<(string | number)[]>(env.callId, `${nodeId}:pickedMulti`, [])
   const [done, setDone] = useUiState<SessionTarget | null>(env.callId, `${nodeId}:done`, null)
   const group = useChoiceGroup()
-  const grouped = group !== null && group.members.has(choiceMemberKey(env.callId, nodeId))
+  const groupMember = group?.members.get(choiceMemberKey(env.callId, nodeId))
+  const grouped = groupMember !== undefined
   const {
     isMulti,
     index,
@@ -439,10 +449,10 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
     })
   }
   const fieldsetDisabled = grouped
-    ? (done !== null || group.locked || group.frozen || env.streaming || !!env.stopped)
+    ? (done !== null || groupMember.locked || groupMember.frozen || env.streaming || !!env.stopped)
     : (locked || frozen)
   const fieldset = (
-    <fieldset disabled={fieldsetDisabled} aria-describedby={grouped ? group.hintId : `${uid}-hint`}>
+    <fieldset disabled={fieldsetDisabled} aria-describedby={grouped ? groupMember.hintId : `${uid}-hint`}>
       <legend className="diui-choice-question">{props.question}</legend>
       <div className="diui-choice-options" role={isMulti ? 'group' : 'radiogroup'} data-variant={props.variant ?? 'cards'}>
         {props.options.map((item, i) => {
