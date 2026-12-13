@@ -1,29 +1,33 @@
 /**
  * Coordinated multi-Choice submission (Issue #109).
  *
- * When a UI tree, composition, tab panel, or assistant turn renders two or more
+ * When a UI tree, composition, tab panel, or assistant turn mounts two or more
  * Choice cards with compatible session targets, users can answer them in any
  * order and confirm once: every chosen answer is combined into a single message
  * (so none are dropped) and every participating Choice locks together.
  *
- * Ownership is tracked per submitted/frozen batch (by member keys) AND mirrored
- * via durable per-member `:frozenBatch` references, so:
- * - Already-submitted groups stay locked without locking newly patched Choices.
- * - Standalone Choices with a pending frozen new-session launch keep their own
- *   Retry launch surface and are never absorbed into a later group.
- * - Frozen multi-Choice groups remain frozen across turns, patches, and scope
- *   changes (e.g. TurnTail -> PatchView or Surface -> TurnTail), retaining their
- *   exact original payload, uiId/callId, and launch actionId, with exactly one
- *   live Retry launch entry on the page.
- * - Nested Tabs form independent ChoiceGroup scopes without blocking or leaking
- *   into enclosing groups.
+ * Membership is driven by actually mounted `<Choice>` components registering
+ * their live resolved props & surface policy into their enclosing `<ChoiceGroup>`,
+ * so:
+ * - Unmounted / omitted / failing / disabled extension children never block
+ *   submission or leak hidden answers.
+ * - Cross-turn TurnTail coordination uses the exact rendered props (including
+ *   PatchView `ui.scope`, live shared fields, and computed interpolation) and
+ *   computes the strictest effective policy across participating members without
+ *   clamping configured limits down to `DEFAULT_POLICY`.
+ * - In-flight submissions are tracked by stable group/batch and member identity
+ *   outside React instance state, surviving Tabs switches, remounts, and patches.
+ * - Already-submitted groups and frozen new-session batches stay accurately
+ *   isolated across turns, patches, and scope boundaries, with at most one live
+ *   Retry launch entry per frozen batch on the page.
+ * - Nested Tabs form independent ChoiceGroup scopes keyed by stable panel ID.
  */
 import { createContext, useContext, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { componentEntry, validateComponentVersion, validateProps } from '../../src/catalog/catalog.js'
 import { resolveComputedProps } from '../../src/catalog/computed.js'
 import { BridgeGuard, formatChoiceGroupSubmission } from '../bridge.ts'
-import type { WidgetPolicy } from '../policy.ts'
-import { getUiState, setPersistentUiState, setUiState, useUiState, useUiStatesRevision } from '../state.ts'
+import { DEFAULT_POLICY, type WidgetPolicy } from '../policy.ts'
+import { getUiState, onResetUiStateMemory, setPersistentUiState, setUiState, useUiState, useUiStatesRevision } from '../state.ts'
 import type { Translate } from '../types/dsh.ts'
 import type { ComputedContext } from './computed-context.ts'
 import { extensionRenderer } from './extensions.tsx'
@@ -63,6 +67,10 @@ export interface ChoiceItem {
   callId: string
   nodeId: string
   props: ChoiceProps
+  /** Effective policy of the surface rendering this Choice. */
+  policy?: WidgetPolicy
+  /** Tool-result source identifier inside a TurnTail. */
+  sourceId?: string
 }
 
 export interface ChoiceSelection {
@@ -94,7 +102,7 @@ interface StoredBatch {
   members: string[]
   /** Set once submission succeeds. */
   done: SessionTarget | null
-  /** Durably frozen new-session payload & recovery action id. */
+  /** Durably frozen new-session payload & recovery action id (discarded once `done` is set). */
   launch?: { text: string; nodeId: string }
   /** True only when synthesized from pre-batch flat `:done`/`:launchPrompt` storage keys. */
   legacy?: boolean
@@ -117,9 +125,129 @@ export interface ResolvedFrozenBatch {
   priority: 0 | 1
 }
 
+export function groupScopeKey(storageCallId: string, groupNodeId: string): string {
+  return `${storageCallId}\0${groupNodeId}`
+}
+
 export function batchGlobalKey(storageCallId: string, groupNodeId: string, batchId: string): string {
   return `${storageCallId}\0${groupNodeId}\0${batchId}`
 }
+
+/**
+ * Compute the strictest effective policy across participating members.
+ * Never clamps custom limits (e.g. 8000) down to `DEFAULT_POLICY` (4000);
+ * falls back to `DEFAULT_POLICY` only when no policy contributes.
+ */
+export function strictestPolicyOf(policies: readonly (WidgetPolicy | undefined)[]): WidgetPolicy {
+  let first: WidgetPolicy | undefined
+  let minMaxChars = Infinity
+  for (const p of policies) {
+    if (!p) continue
+    if (!first) first = p
+    if (p.sendPromptMaxChars < minMaxChars) minMaxChars = p.sendPromptMaxChars
+  }
+  if (!first || !Number.isFinite(minMaxChars)) return DEFAULT_POLICY
+  return first.sendPromptMaxChars === minMaxChars ? first : { ...first, sendPromptMaxChars: minMaxChars }
+}
+
+// ---------------------------------------------------------------------------
+// Module-level in-flight submission store (survives unmount, Tabs switch, patch).
+// Keyed by stable group scope / frozen batch key AND tracks participating member
+// keys so switching tabs or patching while a request is pending can never send
+// the same submission twice.
+// ---------------------------------------------------------------------------
+
+interface InFlightSubmission {
+  key: string
+  target: SessionTarget
+  members: ReadonlySet<string>
+}
+
+const inFlightByKey = new Map<string, InFlightSubmission>()
+const statusNotes = new Map<string, string>()
+const inFlightListeners = new Set<() => void>()
+let inFlightRevision = 0
+
+function notifyInFlight(): void {
+  inFlightRevision++
+  for (const listener of [...inFlightListeners]) listener()
+}
+
+function subscribeInFlight(listener: () => void): () => void {
+  inFlightListeners.add(listener)
+  return () => { inFlightListeners.delete(listener) }
+}
+
+function getInFlightRevision(): number {
+  return inFlightRevision
+}
+
+function useInFlightRevision(): number {
+  return useSyncExternalStore(subscribeInFlight, getInFlightRevision, getInFlightRevision)
+}
+
+function getActiveInFlight(key: string, memberKeys?: readonly string[]): InFlightSubmission | undefined {
+  const direct = inFlightByKey.get(key)
+  if (direct) return direct
+  if (memberKeys && memberKeys.length > 0) {
+    for (const entry of inFlightByKey.values()) {
+      for (const m of memberKeys) {
+        if (entry.members.has(m)) return entry
+      }
+    }
+  }
+  return undefined
+}
+
+export function isMemberInFlight(memberKey: string): boolean {
+  for (const entry of inFlightByKey.values()) {
+    if (entry.members.has(memberKey)) return true
+  }
+  return false
+}
+
+export function useMemberInFlight(memberKey: string): boolean {
+  const rev = useInFlightRevision()
+  return useMemo(() => {
+    void rev
+    return isMemberInFlight(memberKey)
+  }, [rev, memberKey])
+}
+
+function beginInFlight(key: string, target: SessionTarget, memberKeys: readonly string[], note: string): boolean {
+  if (getActiveInFlight(key, memberKeys)) return false
+  inFlightByKey.set(key, { key, target, members: new Set(memberKeys) })
+  statusNotes.set(key, note)
+  notifyInFlight()
+  return true
+}
+
+function setStatusNote(key: string, note: string | undefined): void {
+  const prev = statusNotes.get(key)
+  if (prev === note) return
+  if (note === undefined) statusNotes.delete(key)
+  else statusNotes.set(key, note)
+  notifyInFlight()
+}
+
+function endInFlight(key: string, finalNote?: string): void {
+  const removed = inFlightByKey.delete(key)
+  const noteChanged = finalNote !== undefined && statusNotes.get(key) !== finalNote
+  if (finalNote !== undefined) statusNotes.set(key, finalNote)
+  if (removed || noteChanged) notifyInFlight()
+}
+
+function getStatusNote(key: string): string | undefined {
+  return statusNotes.get(key)
+}
+
+// Clear in-memory in-flight & transient status notes when tests/reload reset UI state memory.
+onResetUiStateMemory(() => {
+  if (inFlightByKey.size === 0 && statusNotes.size === 0) return
+  inFlightByKey.clear()
+  statusNotes.clear()
+  notifyInFlight()
+})
 
 // ---------------------------------------------------------------------------
 // Single live Retry-button ownership registry per frozen batch key.
@@ -173,6 +301,7 @@ function subscribeRetryKey(key: string, listener: () => void): () => void {
 }
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
+const EMPTY_FROZEN: readonly ResolvedFrozenBatch[] = Object.freeze([])
 
 function useOwnedFrozenBatchKeys(
   entries: readonly { key: string; priority: 0 | 1 }[],
@@ -217,6 +346,143 @@ function useOwnedFrozenBatchKeys(
     [ownedSig],
   )
 }
+
+// ---------------------------------------------------------------------------
+// Mounted `<Choice>` live registration & TurnTail delegation bridge.
+// ---------------------------------------------------------------------------
+
+interface RegisteredChoice extends ChoiceItem {
+  key: string
+  element: Element | null
+  seq: number
+}
+
+function choiceItemContentEqual(a: ChoiceItem, b: ChoiceItem): boolean {
+  if (a.callId !== b.callId || a.nodeId !== b.nodeId || a.sourceId !== b.sourceId) return false
+  if ((a.policy?.sendPromptMaxChars ?? DEFAULT_POLICY.sendPromptMaxChars)
+    !== (b.policy?.sendPromptMaxChars ?? DEFAULT_POLICY.sendPromptMaxChars)) return false
+  const pa = a.props
+  const pb = b.props
+  if (pa.question !== pb.question
+    || pa.submitLabel !== pb.submitLabel
+    || pa.sessionTarget !== pb.sessionTarget
+    || pa.multiple !== pb.multiple
+    || pa.minSelect !== pb.minSelect
+    || pa.maxSelect !== pb.maxSelect
+    || pa.options.length !== pb.options.length) return false
+  for (let i = 0; i < pa.options.length; i++) {
+    const oa = pa.options[i]!
+    const ob = pb.options[i]!
+    if (oa.id !== ob.id || oa.label !== ob.label || oa.prompt !== ob.prompt) return false
+  }
+  return true
+}
+
+class ChoiceRegistry {
+  private readonly entries = new Map<string, RegisteredChoice>()
+  private readonly listeners = new Set<() => void>()
+  private seq = 0
+  private cached: ChoiceItem[] = []
+  private dirty = true
+
+  private notify(): void {
+    this.dirty = true
+    for (const listener of [...this.listeners]) listener()
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  private sortEntries(): RegisteredChoice[] {
+    return [...this.entries.values()].sort((a, b) => {
+      if (a.element && b.element && a.element !== b.element && a.element.isConnected && b.element.isConnected) {
+        const pos = a.element.compareDocumentPosition(b.element)
+        if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1
+        if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1
+      }
+      return a.seq - b.seq
+    })
+  }
+
+  register(entry: Omit<RegisteredChoice, 'seq'>): void {
+    const prev = this.entries.get(entry.key)
+    const next: RegisteredChoice = { ...entry, seq: prev ? prev.seq : ++this.seq }
+    this.entries.set(entry.key, next)
+    if (prev && choiceItemContentEqual(prev, next)) {
+      const sorted = this.sortEntries()
+      const current = this.snapshot()
+      if (current.length === sorted.length && sorted.every((s, i) => choiceMemberKey(current[i]!.callId, current[i]!.nodeId) === s.key)) {
+        return
+      }
+    }
+    this.notify()
+  }
+
+  unregister(key: string): void {
+    if (this.entries.delete(key)) this.notify()
+  }
+
+  unregisterSource(sourceId: string): void {
+    let changed = false
+    for (const [k, v] of this.entries) {
+      if (v.sourceId === sourceId) {
+        this.entries.delete(k)
+        changed = true
+      }
+    }
+    if (changed) this.notify()
+  }
+
+  rawEntries(): RegisteredChoice[] {
+    return [...this.entries.values()]
+  }
+
+  snapshot = (): ChoiceItem[] => {
+    if (this.dirty) {
+      this.cached = this.sortEntries().map(
+        ({ callId, nodeId, props, policy, sourceId }) => ({ callId, nodeId, props, policy, sourceId }),
+      )
+      this.dirty = false
+    }
+    return this.cached
+  }
+}
+
+export interface ChoiceRegistrar {
+  register: (item: ChoiceItem, element: Element | null) => void
+  unregister: (memberKey: string) => void
+}
+
+interface TurnRegistrar {
+  register: (sourceId: string, item: ChoiceItem, element: Element | null) => void
+  unregister: (sourceId: string, memberKey: string) => void
+  unregisterSource: (sourceId: string) => void
+}
+
+interface TurnBridge {
+  active: boolean
+  turnContext: ChoiceGroupContextValue | null
+  registrar: TurnRegistrar
+}
+
+const ChoiceRegistrationContext = createContext<ChoiceRegistrar | null>(null)
+const TurnBridgeContext = createContext<TurnBridge | null>(null)
+const ChoiceSourceContext = createContext<string | undefined>(undefined)
+
+export function useChoiceRegistrar(): ChoiceRegistrar | null {
+  return useContext(ChoiceRegistrationContext)
+}
+
+/** Tags mounted surfaces inside one TurnTail tool result so TurnTail can count distinct sources. */
+export function ChoiceSourceProvider({ sourceId, children }: { sourceId: string; children: ReactNode }) {
+  return <ChoiceSourceContext.Provider value={sourceId}>{children}</ChoiceSourceContext.Provider>
+}
+
+// ---------------------------------------------------------------------------
+// Shared Choice send helpers & selection / storage utilities.
+// ---------------------------------------------------------------------------
 
 export function useSend(env: Pick<SendEnv, 't' | 'send'>, newSession = false): [(text: string) => Promise<boolean>, boolean, string | undefined] {
   const [busy, setBusy] = useState(false)
@@ -303,7 +569,7 @@ export function readMemberFrozenBatchRef(item: Pick<ChoiceItem, 'callId' | 'node
 /**
  * Look up an active frozen group batch (`done === null` and `launch !== undefined`)
  * that owns `item`, even when `item` is currently rendered inside a different turn
- * or scope (e.g. a later `PatchView` or a new `TurnTail`).
+ * or scope (e.g. a later `PatchView`, a moved `Tabs` panel, or a new `TurnTail`).
  */
 export function readMemberFrozenBatch(item: Pick<ChoiceItem, 'callId' | 'nodeId'>): ResolvedFrozenBatch | undefined {
   if (isChoiceDone(item)) return undefined
@@ -376,8 +642,8 @@ export function readChoiceSelection(item: ChoiceItem): ChoiceSelection {
 
 /**
  * Walk reachable valid `Choice` nodes from `root` in DFS render order.
- * Stops at `Tabs` boundaries because each tab panel is a mutually exclusive
- * view that coordinates its own choices (even when an outer ChoiceGroup exists).
+ * Stops at `Tabs` and extension boundaries (runtime grouping uses mounted
+ * `<Choice>` registration so extension children participate only when mounted).
  */
 export function collectChoices(
   nodes: ReadonlyMap<string, ChoiceNodeShape>,
@@ -400,7 +666,7 @@ export function collectChoices(
       out.push({ callId, nodeId: node.id, props: (shaped.props ?? {}) as unknown as ChoiceProps })
       return
     }
-    if (node.type === 'Tabs' || !entry?.children || !Array.isArray(node.children)) return
+    if (node.type === 'Tabs' || entry?.propsSchema || !entry?.children || !Array.isArray(node.children)) return
     const nextTrail = new Set(trail).add(id)
     for (const childId of node.children) walk(childId, depth + 1, nextTrail)
   }
@@ -470,14 +736,7 @@ export function hasOwnedStoredBatch(
   return batches.some(b => b.legacy || b.members.some(m => keys.has(m)))
 }
 
-/**
- * True when a surface needs `<ChoiceGroup>` mounted:
- * - 2+ Choices exist (and may coordinate), OR
- * - a previously submitted/frozen local batch still owns at least one item, OR
- * - any item belongs to a cross-scope/cross-turn frozen batch (e.g. a TurnTail
- *   frozen member patched in a later turn).
- * Leaves ordinary single-Choice UIs untouched.
- */
+/** True when a set of items warrants active group tracking. */
 export function shouldMountChoiceGroup(
   items: readonly ChoiceItem[],
   storageCallId: string,
@@ -507,7 +766,8 @@ export function useChoiceGroup(): ChoiceGroupContextValue | null {
 }
 
 export interface ChoiceGroupProps {
-  items: readonly ChoiceItem[]
+  /** Optional static items override; when omitted, mounted `<Choice>` descendants register dynamically. */
+  items?: readonly ChoiceItem[]
   /** Call id where group-level batch & recovery state lives. */
   storageCallId: string
   /** Stable group key within `storageCallId`. */
@@ -518,8 +778,8 @@ export interface ChoiceGroupProps {
   stopped?: boolean
   t: Translate
   policy: WidgetPolicy
-  send: (text: string) => Promise<void>
-  sendNewSession?: (text: string, nodeId: string, uiId?: string) => Promise<void>
+  send: (text: string, effectivePolicy?: WidgetPolicy) => Promise<void>
+  sendNewSession?: (text: string, nodeId: string, uiId?: string, effectivePolicy?: WidgetPolicy) => Promise<void>
   children: ReactNode
 }
 
@@ -528,7 +788,7 @@ function persistBatches(storageCallId: string, groupNodeId: string, batches: rea
     id: b.id,
     members: b.members,
     done: b.done,
-    ...(b.launch ? { launch: b.launch } : {}),
+    ...(b.done === null && b.launch ? { launch: b.launch } : {}),
   }))
   return durable
     ? setPersistentUiState(storageCallId, `${groupNodeId}:batches`, serialized)
@@ -579,54 +839,45 @@ function nextBatchIdOf(groupNodeId: string, batches: readonly StoredBatch[]): st
 /** Retry footer for one frozen new-session multi-Choice batch. */
 function FrozenBatchFooter({
   entry,
+  effectivePolicy,
   streaming,
   stopped,
   t,
-  policy,
   sendNewSession,
   hintId,
-  externalBusy,
+  busy,
   note,
-  onNote,
 }: {
   entry: ResolvedFrozenBatch
+  effectivePolicy: WidgetPolicy
   streaming: boolean
   stopped?: boolean
   t: Translate
-  policy: WidgetPolicy
-  sendNewSession?: (text: string, nodeId: string, uiId?: string) => Promise<void>
+  sendNewSession?: (text: string, nodeId: string, uiId?: string, effectivePolicy?: WidgetPolicy) => Promise<void>
   hintId: string
-  externalBusy: boolean
+  busy: boolean
   note?: string
-  onNote: (batchKey: string, message: string) => void
 }) {
   const { batch, storageCallId, groupNodeId, key } = entry
-  const [localBusy, setLocalBusy] = useState(false)
-  const inFlight = useRef(false)
-  const busy = localBusy || externalBusy
   const locked = batch.done !== null || busy || streaming || !!stopped
   const retry = async () => {
-    if (inFlight.current || locked || !batch.launch) return
-    inFlight.current = true
-    setLocalBusy(true)
-    onNote(key, t('bridge.sending'))
+    if (locked || !batch.launch) return
+    if (!beginInFlight(key, 'new', batch.members, t('bridge.sending'))) return
     try {
       if (!sendNewSession) throw new Error(t('session.unavailable'))
-      const payload = new BridgeGuard({ policy, armDelayMs: 0, minIntervalMs: 0 }).admitPrompt(batch.launch.text)
+      const payload = new BridgeGuard({ policy: effectivePolicy, armDelayMs: 0, minIntervalMs: 0 }).admitPrompt(batch.launch.text)
       // Always pass the originating storageCallId so createNewSessionSender reuses
       // the exact original durable recovery record and session identity.
-      await sendNewSession(payload, batch.launch.nodeId, storageCallId)
+      await sendNewSession(payload, batch.launch.nodeId, storageCallId, effectivePolicy)
       const current = readStoredBatches(storageCallId, groupNodeId)
-      const next = current.map(b => b.id === batch.id ? { ...b, done: 'new' as const } : b)
+      // Drop launch payload once completed; keep only membership and completion target.
+      const next = current.map(b => b.id === batch.id ? { id: b.id, members: b.members, done: 'new' as const } : b)
       persistBatches(storageCallId, groupNodeId, next, false)
       markMembersDone(batch.members, 'new')
       if (batch.legacy) setUiState(storageCallId, `${groupNodeId}:done`, 'new')
-      onNote(key, t('session.started'))
+      endInFlight(key, t('session.started'))
     } catch (err) {
-      onNote(key, t('bridge.failed', { reason: err instanceof Error ? err.message : String(err) }))
-    } finally {
-      inFlight.current = false
-      setLocalBusy(false)
+      endInFlight(key, t('bridge.failed', { reason: err instanceof Error ? err.message : String(err) }))
     }
   }
   const label = targetLabel(t('session.retry'), { t }, true)
@@ -656,121 +907,124 @@ function FreshGroupFooter({
   explicitTarget,
   storageCallId,
   groupNodeId,
+  effectivePolicy,
   streaming,
   stopped,
   t,
-  policy,
   send,
   sendNewSession,
   hintId,
-  onBusyChange,
-  onBatchBusy,
-  onBatchNote,
+  busy,
+  busyNew,
+  note,
+  onSplit,
 }: {
   items: readonly ChoiceItem[]
   selections: readonly ChoiceSelection[]
   explicitTarget?: SessionTarget
   storageCallId: string
   groupNodeId: string
+  effectivePolicy: WidgetPolicy
   streaming: boolean
   stopped?: boolean
   t: Translate
-  policy: WidgetPolicy
-  send: (text: string) => Promise<void>
-  sendNewSession?: (text: string, nodeId: string, uiId?: string) => Promise<void>
+  send: (text: string, effectivePolicy?: WidgetPolicy) => Promise<void>
+  sendNewSession?: (text: string, nodeId: string, uiId?: string, effectivePolicy?: WidgetPolicy) => Promise<void>
   hintId: string
-  onBusyChange: (busy: boolean) => void
-  onBatchBusy: (batchKey: string, busy: boolean) => void
-  onBatchNote: (batchKey: string, message: string) => void
+  busy: boolean
+  busyNew: boolean
+  note?: string
+  onSplit: () => void
 }) {
-  const [busy, setBusy] = useState(false)
-  const [busyNew, setBusyNew] = useState(false)
-  const [note, setNote] = useState<string | undefined>(undefined)
-  const inFlight = useRef(false)
-
+  const scopeKey = groupScopeKey(storageCallId, groupNodeId)
   const answeredCount = selections.reduce((n, sel) => n + (sel.hasValidSelection ? 1 : 0), 0)
   const allValid = items.length > 0 && answeredCount === items.length
+  const combinedPayload = allValid
+    ? formatChoiceGroupSubmission(items.map((item, idx) => ({
+        question: item.props.question,
+        prompt: selections[idx]!.groupPromptPayload,
+      })))
+    : ''
+  const maxChars = effectivePolicy.sendPromptMaxChars
+  const combinedTooLong = allValid && combinedPayload.length > maxChars
   const locked = busy || streaming || !!stopped
   const primaryTarget: SessionTarget = explicitTarget === 'new' ? 'new' : 'current'
 
   const go = async (target: SessionTarget) => {
-    if (inFlight.current || locked || !allValid) return
-    const payload = formatChoiceGroupSubmission(items.map((item, idx) => ({
-      question: item.props.question,
-      prompt: selections[idx]!.groupPromptPayload,
-    })))
+    if (locked || !allValid || combinedTooLong) return
+    const payload = combinedPayload
     const memberKeys = items.map(item => choiceMemberKey(item.callId, item.nodeId))
     const launchSuffix = items.map((item, idx) => `${item.nodeId}=${selections[idx]!.launchSuffix}`).join('&')
 
-    inFlight.current = true
-    setBusy(true)
-    onBusyChange(true)
-    if (target === 'new') setBusyNew(true)
-    setNote(t('bridge.sending'))
-
-    let frozenBatchKey: string | undefined
-    try {
-      if (target === 'new') {
-        if (!sendNewSession) throw new Error(t('session.unavailable'))
-        const admitted = new BridgeGuard({ policy, armDelayMs: 0, minIntervalMs: 0 }).admitPrompt(payload)
-        const existing = readStoredBatches(storageCallId, groupNodeId)
-        const batchId = nextBatchIdOf(groupNodeId, existing)
-        const actionId = `${batchId}#${launchSuffix}`
-        const key = batchGlobalKey(storageCallId, groupNodeId, batchId)
-        const frozenBatch: StoredBatch = {
-          id: batchId,
-          members: memberKeys,
-          done: null,
-          launch: { text: admitted, nodeId: actionId },
-        }
-        // Mark in-flight BEFORE persisting so the immediately mounted FrozenBatchFooter
-        // stays disabled and shows "Sending…" until sendNewSession settles.
-        onBatchBusy(key, true)
-        onBatchNote(key, t('bridge.sending'))
+    if (target === 'new') {
+      if (!sendNewSession) {
+        setStatusNote(scopeKey, t('bridge.failed', { reason: t('session.unavailable') }))
+        return
+      }
+      let admitted: string
+      try {
+        admitted = new BridgeGuard({ policy: effectivePolicy, armDelayMs: 0, minIntervalMs: 0 }).admitPrompt(payload)
+      } catch (err) {
+        setStatusNote(scopeKey, t('bridge.failed', { reason: err instanceof Error ? err.message : String(err) }))
+        return
+      }
+      const existing = readStoredBatches(storageCallId, groupNodeId)
+      const batchId = nextBatchIdOf(groupNodeId, existing)
+      const actionId = `${batchId}#${launchSuffix}`
+      const frozenKey = batchGlobalKey(storageCallId, groupNodeId, batchId)
+      const frozenBatch: StoredBatch = {
+        id: batchId,
+        members: memberKeys,
+        done: null,
+        launch: { text: admitted, nodeId: actionId },
+      }
+      // Register in-flight BEFORE persisting so the immediately mounted FrozenBatchFooter
+      // stays disabled and shows "Sending…" even across Tabs switches or remounts.
+      if (!beginInFlight(frozenKey, 'new', memberKeys, t('bridge.sending'))) return
+      try {
         // Persist per-member refs first, then the batch record; roll back refs on failure
         // so partial writes never leave a member stranded or frozen without a batch.
         if (!persistMemberFrozenRefs(memberKeys, { storageCallId, groupNodeId, batchId })) {
-          onBatchBusy(key, false)
-          throw new Error(t('session.recoveryUnavailable'))
+          endInFlight(frozenKey)
+          setStatusNote(scopeKey, t('bridge.failed', { reason: t('session.recoveryUnavailable') }))
+          return
         }
         if (!persistBatches(storageCallId, groupNodeId, [...existing, frozenBatch], true)) {
           clearMemberFrozenRefs(memberKeys)
-          onBatchBusy(key, false)
-          throw new Error(t('session.recoveryUnavailable'))
+          endInFlight(frozenKey)
+          setStatusNote(scopeKey, t('bridge.failed', { reason: t('session.recoveryUnavailable') }))
+          return
         }
-        frozenBatchKey = key
-        await sendNewSession(admitted, actionId, storageCallId)
+        setStatusNote(scopeKey, undefined)
+        await sendNewSession(admitted, actionId, storageCallId, effectivePolicy)
         const after = readStoredBatches(storageCallId, groupNodeId)
+        // Drop launch payload once completed; keep only membership and completion target.
         persistBatches(
           storageCallId,
           groupNodeId,
-          after.map(b => b.id === batchId ? { ...b, done: 'new' as const } : b),
+          after.map(b => b.id === batchId ? { id: b.id, members: b.members, done: 'new' as const } : b),
           false,
         )
         markMembersDone(memberKeys, 'new')
-        onBatchNote(key, t('session.started'))
-      } else {
-        await send(payload)
-        const existing = readStoredBatches(storageCallId, groupNodeId)
-        const batchId = nextBatchIdOf(groupNodeId, existing)
-        const completedBatch: StoredBatch = { id: batchId, members: memberKeys, done: 'current' }
-        persistBatches(storageCallId, groupNodeId, [...existing, completedBatch], false)
-        markMembersDone(memberKeys, 'current')
-        setNote(t('choice.sent'))
+        endInFlight(frozenKey, t('session.started'))
+      } catch (err) {
+        endInFlight(frozenKey, t('bridge.failed', { reason: err instanceof Error ? err.message : String(err) }))
       }
+      return
+    }
+
+    if (!beginInFlight(scopeKey, 'current', memberKeys, t('bridge.sending'))) return
+    try {
+      const admitted = new BridgeGuard({ policy: effectivePolicy, armDelayMs: 0, minIntervalMs: 0 }).admitPrompt(payload)
+      await send(admitted, effectivePolicy)
+      const existing = readStoredBatches(storageCallId, groupNodeId)
+      const batchId = nextBatchIdOf(groupNodeId, existing)
+      const completedBatch: StoredBatch = { id: batchId, members: memberKeys, done: 'current' }
+      persistBatches(storageCallId, groupNodeId, [...existing, completedBatch], false)
+      markMembersDone(memberKeys, 'current')
+      endInFlight(scopeKey, t('choice.sent'))
     } catch (err) {
-      const msg = t('bridge.failed', { reason: err instanceof Error ? err.message : String(err) })
-      if (frozenBatchKey) onBatchNote(frozenBatchKey, msg)
-      else setNote(msg)
-    } finally {
-      inFlight.current = false
-      if (frozenBatchKey) {
-        onBatchBusy(frozenBatchKey, false)
-      } else {
-        setBusy(false)
-        setBusyNew(false)
-      }
-      onBusyChange(false)
+      endInFlight(scopeKey, t('bridge.failed', { reason: err instanceof Error ? err.message : String(err) }))
     }
   }
 
@@ -779,6 +1033,9 @@ function FreshGroupFooter({
   const label = explicitTarget ? targetLabel(submitLabel ?? t('choice.continue'), { t }, primaryTarget === 'new')
     : submitLabel ? targetLabel(submitLabel, { t }, false) : t('choice.continue')
   const hint = t('choice.groupHint', { total: items.length })
+  const displayNote = combinedTooLong
+    ? t('choice.groupTooLong', { length: combinedPayload.length, max: maxChars })
+    : note
 
   return (
     <form className="diui-choice-group-footer" data-batch-state="active" onSubmit={event => { event.preventDefault(); void go(primaryTarget) }}>
@@ -790,7 +1047,7 @@ function FreshGroupFooter({
           type="submit"
           className="diui-button diui-choice-submit"
           data-variant="primary"
-          disabled={locked || !allValid}
+          disabled={locked || !allValid || combinedTooLong}
           aria-busy={busy || undefined}
         >
           {label}
@@ -800,14 +1057,26 @@ function FreshGroupFooter({
             type="button"
             className="diui-button"
             data-variant="secondary"
-            disabled={locked || !allValid}
+            disabled={locked || !allValid || combinedTooLong}
             aria-busy={busyNew || undefined}
             onClick={() => { void go('new') }}
           >
             {t('choice.newSession')}
           </button>
         )}
-        <span className="diui-note" role="status" aria-live="polite">{note}</span>
+        {combinedTooLong && (
+          <button
+            type="button"
+            className="diui-button"
+            data-variant="secondary"
+            data-action="split-choices"
+            disabled={locked}
+            onClick={onSplit}
+          >
+            {t('choice.submitSeparately')}
+          </button>
+        )}
+        <span className="diui-note" role="status" aria-live="polite">{displayNote}</span>
       </div>
       <span className="diui-choice-hint" id={hintId}>{hint}</span>
     </form>
@@ -815,12 +1084,13 @@ function FreshGroupFooter({
 }
 
 /**
- * Coordinates 2+ fresh Choice components into a single combined submission while
- * keeping completed batches, local & cross-scope frozen group batches,
- * solo-frozen Choices, and newly patched Choices accurately isolated.
+ * Coordinates 2+ mounted fresh Choice components into a single combined
+ * submission while keeping completed batches, local & cross-scope frozen group
+ * batches, solo-frozen Choices, extension children, and newly patched Choices
+ * accurately isolated.
  */
 export function ChoiceGroup({
-  items,
+  items: staticItems,
   storageCallId,
   groupNodeId = '$choiceGroup',
   scope = 'surface',
@@ -833,36 +1103,119 @@ export function ChoiceGroup({
   children,
 }: ChoiceGroupProps) {
   const uid = useId()
-  const [freshBusy, setFreshBusy] = useState(false)
-  const [busyBatches, setBusyBatches] = useState<ReadonlySet<string>>(() => new Set())
-  const [batchNotes, setBatchNotes] = useState<Record<string, string>>({})
-  const onBatchBusy = (batchKey: string, isBusy: boolean) => {
-    setBusyBatches(prev => {
-      if (isBusy === prev.has(batchKey)) return prev
-      const next = new Set(prev)
-      if (isBusy) next.add(batchKey)
-      else next.delete(batchKey)
-      return next
-    })
-  }
-  const onBatchNote = (batchKey: string, message: string) => {
-    setBatchNotes(prev => (prev[batchKey] === message ? prev : { ...prev, [batchKey]: message }))
-  }
+  const parentTurnBridge = useContext(TurnBridgeContext)
+  const sourceId = useContext(ChoiceSourceContext)
+  const forwardBridge = scope === 'surface' ? parentTurnBridge : null
+  const turnRegistrar = forwardBridge?.registrar ?? null
+  const effectiveSourceId = sourceId ?? storageCallId
+  const registry = useMemo(() => new ChoiceRegistry(), [])
 
-  // Subscribe to this group's storage, every member's callId, AND the originating
-  // storageCallId of any cross-scope frozen batch referenced by a member.
-  // Computed per render (useUiStatesRevision deduplicates internally by joined key)
-  // so a newly written `:frozenBatch` pointer immediately subscribes to its host.
+  const registrar = useMemo<ChoiceRegistrar>(() => ({
+    register(item, element) {
+      const key = choiceMemberKey(item.callId, item.nodeId)
+      const enriched = { ...item, key, element, sourceId: effectiveSourceId }
+      registry.register(enriched)
+      turnRegistrar?.register(effectiveSourceId, item, element)
+    },
+    unregister(memberKey) {
+      registry.unregister(memberKey)
+      turnRegistrar?.unregister(effectiveSourceId, memberKey)
+    },
+  }), [registry, turnRegistrar, effectiveSourceId])
+
+  // Keep TurnTail synchronized only when this surface attaches to or detaches from a TurnTail.
+  useLayoutEffect(() => {
+    if (!turnRegistrar) return
+    for (const entry of registry.rawEntries()) {
+      turnRegistrar.register(effectiveSourceId, entry, entry.element)
+    }
+    return () => {
+      turnRegistrar.unregisterSource(effectiveSourceId)
+    }
+  }, [turnRegistrar, effectiveSourceId, registry])
+
+  const mountedItems = useSyncExternalStore(registry.subscribe, registry.snapshot, registry.snapshot)
+  const items = staticItems ?? mountedItems
+  const delegatedToTurn = forwardBridge?.active === true
+  const inFlightRev = useInFlightRevision()
+  const [splitMembersSig, setSplitMembersSig] = useState<string | null>(null)
+
+  const scopeKey = groupScopeKey(storageCallId, groupNodeId)
+
+  // Only watch UI state revisions when this group actually has 2+ Choices, an
+  // owned stored batch, or an external frozen-batch member (leaves ordinary
+  // single-Choice UIs completely quiet).
+  const watchStorage = !delegatedToTurn && items.length > 0 && (
+    items.length >= 2
+    || hasOwnedStoredBatch(items, storageCallId, groupNodeId)
+    || items.some(item => readMemberFrozenBatch(item) !== undefined)
+  )
   const callIds: string[] = [storageCallId]
-  for (const item of items) {
-    callIds.push(item.callId)
-    const ref = readMemberFrozenBatchRef(item)
-    if (ref) callIds.push(ref.storageCallId)
+  if (watchStorage) {
+    for (const item of items) {
+      callIds.push(item.callId)
+      const ref = readMemberFrozenBatchRef(item)
+      if (ref) callIds.push(ref.storageCallId)
+    }
   }
-  const stateRev = useUiStatesRevision(callIds, items.length > 0)
+  const stateRev = useUiStatesRevision(callIds, watchStorage)
 
   const plan = useMemo(() => {
     void stateRev
+    void inFlightRev
+    if (delegatedToTurn || items.length === 0) {
+      return {
+        turnActive: false,
+        active: false,
+        frozenEntries: [] as ResolvedFrozenBatch[],
+        doneBatches: [] as StoredBatch[],
+        freshItems: [] as ChoiceItem[],
+        freshSig: '',
+        freshGroupable: false,
+        freshGroupActive: false,
+        isSplit: false,
+        freshSelections: [] as ChoiceSelection[],
+        freshExplicitTarget: undefined as SessionTarget | undefined,
+        freshEffectivePolicy: policy,
+        freshInFlight: undefined as InFlightSubmission | undefined,
+        lastDoneBatch: undefined as StoredBatch | undefined,
+      }
+    }
+
+    // For TurnTail scope, activate only when 2+ distinct tool-result sources
+    // hold compatible fresh Choices, OR TurnTail owns a persisted/in-flight batch.
+    if (scope === 'turn') {
+      const freshSourceIds = new Set<string>()
+      const allFresh: ChoiceItem[] = []
+      for (const item of items) {
+        if (isChoiceFreshCandidate(item)) {
+          freshSourceIds.add(item.sourceId ?? item.callId)
+          allFresh.push(item)
+        }
+      }
+      const turnFreshGroupable = freshSourceIds.size >= 2 && resolveGroupSessionTarget(allFresh) !== 'conflict'
+      const hasOwnStored = hasOwnedStoredBatch(items, storageCallId, groupNodeId)
+      const turnInFlight = getActiveInFlight(scopeKey) !== undefined
+      if (!turnFreshGroupable && !hasOwnStored && !turnInFlight) {
+        return {
+          turnActive: false,
+          active: false,
+          frozenEntries: [] as ResolvedFrozenBatch[],
+          doneBatches: [] as StoredBatch[],
+          freshItems: [] as ChoiceItem[],
+          freshSig: '',
+          freshGroupable: false,
+          freshGroupActive: false,
+          isSplit: false,
+          freshSelections: [] as ChoiceSelection[],
+          freshExplicitTarget: undefined as SessionTarget | undefined,
+          freshEffectivePolicy: policy,
+          freshInFlight: undefined as InFlightSubmission | undefined,
+          lastDoneBatch: undefined as StoredBatch | undefined,
+        }
+      }
+    }
+
     const itemKeys = new Set(items.map(item => choiceMemberKey(item.callId, item.nodeId)))
     const stored = readStoredBatches(storageCallId, groupNodeId)
 
@@ -898,9 +1251,7 @@ export function ChoiceGroup({
       }
     }
 
-    // Discover cross-scope / cross-turn frozen batches referenced by any member
-    // (e.g. a TurnTail-frozen Choice patched in a later turn, or a surface-frozen
-    // batch appearing inside a later TurnTail).
+    // Discover cross-scope / cross-turn frozen batches referenced by any member.
     for (const item of items) {
       const k = choiceMemberKey(item.callId, item.nodeId)
       if (ownedKeys.has(k)) continue
@@ -924,13 +1275,19 @@ export function ChoiceGroup({
     })
 
     const freshTarget = resolveGroupSessionTarget(freshItems)
-    const freshGroupActive = freshItems.length >= 2 && freshTarget !== 'conflict'
+    const freshGroupable = freshItems.length >= 2 && freshTarget !== 'conflict'
+    const freshSig = freshItems.map(item => choiceMemberKey(item.callId, item.nodeId)).join('\x01')
+    const freshMemberKeys = freshItems.map(item => choiceMemberKey(item.callId, item.nodeId))
+    const freshInFlight = freshGroupable ? getActiveInFlight(scopeKey, freshMemberKeys) : undefined
+    const isSplit = freshGroupable && !freshInFlight && splitMembersSig !== null && splitMembersSig === freshSig
+    const freshGroupActive = freshGroupable && !isSplit
     const freshSelections = freshGroupActive ? freshItems.map(readChoiceSelection) : []
     const freshExplicitTarget = freshTarget === 'conflict' ? undefined : freshTarget
+    const freshEffectivePolicy = freshItems.length > 0
+      ? strictestPolicyOf(freshItems.map(item => item.policy ?? policy))
+      : policy
 
-    const freshKeySet = freshGroupActive
-      ? new Set(freshItems.map(item => choiceMemberKey(item.callId, item.nodeId)))
-      : new Set<string>()
+    const freshKeySet = freshGroupActive ? new Set(freshMemberKeys) : new Set<string>()
     const hasStandaloneItems = items.some(item => {
       const k = choiceMemberKey(item.callId, item.nodeId)
       return !ownedKeys.has(k) && !freshKeySet.has(k)
@@ -942,20 +1299,26 @@ export function ChoiceGroup({
       && !hasStandaloneItems
     const lastDoneBatch = showCompletedFooter ? doneBatches[doneBatches.length - 1]! : undefined
 
-    const active = frozenEntries.length > 0 || doneBatches.length > 0 || freshGroupActive
+    const active = frozenEntries.length > 0 || doneBatches.length > 0 || freshGroupActive || isSplit
     return {
+      turnActive: scope === 'turn',
       active,
       frozenEntries,
       doneBatches,
       freshItems,
+      freshSig,
+      freshGroupable,
       freshGroupActive,
+      isSplit,
       freshSelections,
       freshExplicitTarget,
+      freshEffectivePolicy,
+      freshInFlight,
       lastDoneBatch,
     }
-  }, [items, storageCallId, groupNodeId, stateRev])
+  }, [delegatedToTurn, items, scope, storageCallId, groupNodeId, scopeKey, policy, stateRev, inFlightRev, splitMembersSig])
 
-  const ownedRetryKeys = useOwnedFrozenBatchKeys(plan.frozenEntries)
+  const ownedRetryKeys = useOwnedFrozenBatchKeys(delegatedToTurn ? EMPTY_FROZEN : plan.frozenEntries)
   const freshHintId = `${uid}-choice-group-hint`
   const doneHintId = `${uid}-choice-group-done-hint`
 
@@ -975,7 +1338,7 @@ export function ChoiceGroup({
       }
     })
     if (plan.freshGroupActive) {
-      const locked = freshBusy || streaming || !!stopped
+      const locked = Boolean(plan.freshInFlight) || streaming || !!stopped
       for (const item of plan.freshItems) {
         map.set(choiceMemberKey(item.callId, item.nodeId), {
           locked,
@@ -984,34 +1347,82 @@ export function ChoiceGroup({
         })
       }
     }
-    return { members: map, scope }
-  }, [plan, ownedRetryKeys, freshBusy, streaming, stopped, uid, freshHintId, doneHintId, scope])
+    return map.size > 0 ? { members: map, scope } : null
+  }, [plan, ownedRetryKeys, streaming, stopped, uid, freshHintId, doneHintId, scope])
 
-  if (!ctxValue) return <>{children}</>
+  const ownTurnRegistrar = useMemo<TurnRegistrar | null>(() => {
+    if (scope !== 'turn') return null
+    return {
+      register(src, item, element) {
+        const key = choiceMemberKey(item.callId, item.nodeId)
+        registry.register({ ...item, key, element, sourceId: src })
+      },
+      unregister(_src, memberKey) {
+        registry.unregister(memberKey)
+      },
+      unregisterSource(src) {
+        registry.unregisterSource(src)
+      },
+    }
+  }, [scope, registry])
+
+  const turnBridgeValue = useMemo<TurnBridge | null>(() => {
+    if (scope !== 'turn' || !ownTurnRegistrar) return null
+    return {
+      active: plan.turnActive,
+      turnContext: ctxValue,
+      registrar: ownTurnRegistrar,
+    }
+  }, [scope, ownTurnRegistrar, plan.turnActive, ctxValue])
+
+  const itemPolicyByKey = useMemo(() => {
+    const map = new Map<string, WidgetPolicy>()
+    for (const item of items) {
+      if (item.policy) map.set(choiceMemberKey(item.callId, item.nodeId), item.policy)
+    }
+    return map
+  }, [items])
+
+  // Delegated surface: keep forwarding mount/unmount events up to TurnTail,
+  // and pass TurnTail's ChoiceGroupContext straight down without surface footers.
+  if (delegatedToTurn) {
+    return (
+      <ChoiceRegistrationContext.Provider value={registrar}>
+        <ChoiceGroupContext.Provider value={forwardBridge.turnContext}>
+          {children}
+        </ChoiceGroupContext.Provider>
+      </ChoiceRegistrationContext.Provider>
+    )
+  }
 
   const lastDoneTarget = plan.lastDoneBatch?.done
   const completedCount = plan.lastDoneBatch
     ? items.filter(i => plan.lastDoneBatch!.members.includes(choiceMemberKey(i.callId, i.nodeId))).length
     : items.length
 
-  return (
-    <ChoiceGroupContext.Provider value={ctxValue}>
+  const body = (
+    <>
       {children}
-      {plan.frozenEntries.map((entry, idx) => ownedRetryKeys.has(entry.key) ? (
-        <FrozenBatchFooter
-          key={entry.key}
-          entry={entry}
-          streaming={streaming}
-          stopped={stopped}
-          t={t}
-          policy={policy}
-          sendNewSession={sendNewSession}
-          hintId={`${uid}-frozen-${idx}`}
-          externalBusy={busyBatches.has(entry.key)}
-          note={batchNotes[entry.key]}
-          onNote={onBatchNote}
-        />
-      ) : null)}
+      {plan.frozenEntries.map((entry, idx) => {
+        if (!ownedRetryKeys.has(entry.key)) return null
+        const batchPolicies = entry.batch.members.map(k => itemPolicyByKey.get(k)).filter((p): p is WidgetPolicy => Boolean(p))
+        const effectiveBatchPolicy = batchPolicies.length > 0 ? strictestPolicyOf(batchPolicies) : policy
+        const busy = getActiveInFlight(entry.key, entry.batch.members) !== undefined
+        return (
+          <FrozenBatchFooter
+            key={entry.key}
+            entry={entry}
+            effectivePolicy={effectiveBatchPolicy}
+            streaming={streaming}
+            stopped={stopped}
+            t={t}
+            sendNewSession={sendNewSession}
+            hintId={`${uid}-frozen-${idx}`}
+            busy={busy}
+            note={getStatusNote(entry.key)}
+          />
+        )
+      })}
       {plan.freshGroupActive && (
         <FreshGroupFooter
           items={plan.freshItems}
@@ -1019,17 +1430,34 @@ export function ChoiceGroup({
           explicitTarget={plan.freshExplicitTarget}
           storageCallId={storageCallId}
           groupNodeId={groupNodeId}
+          effectivePolicy={plan.freshEffectivePolicy}
           streaming={streaming}
           stopped={stopped}
           t={t}
-          policy={policy}
           send={send}
           sendNewSession={sendNewSession}
           hintId={freshHintId}
-          onBusyChange={setFreshBusy}
-          onBatchBusy={onBatchBusy}
-          onBatchNote={onBatchNote}
+          busy={Boolean(plan.freshInFlight)}
+          busyNew={plan.freshInFlight?.target === 'new'}
+          note={getStatusNote(scopeKey)}
+          onSplit={() => setSplitMembersSig(plan.freshSig)}
         />
+      )}
+      {plan.isSplit && (
+        <div className="diui-choice-group-footer" data-batch-state="split">
+          <div className="diui-choice-actions">
+            <button
+              type="button"
+              className="diui-button"
+              data-variant="secondary"
+              data-action="combine-choices"
+              disabled={streaming || !!stopped}
+              onClick={() => setSplitMembersSig(null)}
+            >
+              {t('choice.combineAgain')}
+            </button>
+          </div>
+        </div>
       )}
       {lastDoneTarget && (
         <div className="diui-choice-group-footer" data-batch-state="done">
@@ -1047,10 +1475,40 @@ export function ChoiceGroup({
             </span>
           </div>
           <span className="diui-choice-hint" id={doneHintId}>
-            {t('choice.groupHint', { total: completedCount })}
+            {t('choice.groupDoneHint', { total: completedCount })}
           </span>
         </div>
       )}
-    </ChoiceGroupContext.Provider>
+    </>
+  )
+
+  if (scope === 'turn') {
+    return (
+      <TurnBridgeContext.Provider value={turnBridgeValue}>
+        <ChoiceGroupContext.Provider value={plan.turnActive ? ctxValue : null}>
+          {body}
+        </ChoiceGroupContext.Provider>
+      </TurnBridgeContext.Provider>
+    )
+  }
+
+  if (scope === 'tab') {
+    return (
+      <TurnBridgeContext.Provider value={null}>
+        <ChoiceRegistrationContext.Provider value={registrar}>
+          <ChoiceGroupContext.Provider value={ctxValue}>
+            {body}
+          </ChoiceGroupContext.Provider>
+        </ChoiceRegistrationContext.Provider>
+      </TurnBridgeContext.Provider>
+    )
+  }
+
+  return (
+    <ChoiceRegistrationContext.Provider value={registrar}>
+      <ChoiceGroupContext.Provider value={ctxValue}>
+        {body}
+      </ChoiceGroupContext.Provider>
+    </ChoiceRegistrationContext.Provider>
   )
 }

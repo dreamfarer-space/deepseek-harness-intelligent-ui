@@ -9,7 +9,7 @@ import { patchedUiOf } from '../turn.ts'
 import { argsRawOf, interrupted, refused, resultText, type ToolViewProps } from '../types/dsh.ts'
 import { useLatestUiVersion } from '../versions.ts'
 import { renderNode, type RenderEnv } from './components.tsx'
-import { ChoiceGroup, collectChoices, shouldMountChoiceGroup, useChoiceGroup } from './choice-group.tsx'
+import { ChoiceGroup } from './choice-group.tsx'
 import { collectBindings, useComputedContext } from './computed-context.ts'
 import { useLiveScope } from './live-scope.ts'
 import { indexNodes } from './RenderView.tsx'
@@ -98,12 +98,6 @@ export function PatchView(props: ToolViewProps) {
     send: async (text) => { await props.sendPrompt(guard.admitPrompt(text)) },
   }), [props.controlled, props.sessionId, nodes, t, ui, computed, policy, props.sendNewSessionPrompt, props.sendPrompt, guard])
 
-  const ownedByTurn = useChoiceGroup()?.scope === 'turn'
-  const choices = useMemo(
-    () => ownedByTurn || !ui ? [] : collectChoices(nodes, ui.root, ui.uiId, computed),
-    [ownedByTurn, ui, nodes, computed],
-  )
-
   if (!block) return <Shell kind="render" title={title} state="generating" status={t('patch.updating')} />
   if (refused(block)) {
     return (
@@ -133,20 +127,17 @@ export function PatchView(props: ToolViewProps) {
   const rendered = <div className="diui-render">{renderNode(ui.root, env)}</div>
   return (
     <Shell kind="render" title={title} state="ready" status={t('patch.version', { version: ui.version })}>
-      {!ownedByTurn && shouldMountChoiceGroup(choices, ui.uiId) ? (
-        <ChoiceGroup
-          scope="surface"
-          items={choices}
-          storageCallId={ui.uiId}
-          streaming={false}
-          t={t}
-          policy={policy}
-          send={env.send}
-          sendNewSession={env.sendNewSession}
-        >
-          {rendered}
-        </ChoiceGroup>
-      ) : rendered}
+      <ChoiceGroup
+        scope="surface"
+        storageCallId={ui.uiId}
+        streaming={false}
+        t={t}
+        policy={policy}
+        send={env.send}
+        sendNewSession={env.sendNewSession}
+      >
+        {rendered}
+      </ChoiceGroup>
     </Shell>
   )
 }

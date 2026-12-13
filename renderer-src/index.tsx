@@ -13,7 +13,7 @@ import { STYLES } from '../client-src/styles.ts'
 import { themePalette } from '../client-src/theme.ts'
 import { en, zh } from '../client-src/locales.ts'
 import { renderNode, type UiNode, type RenderEnv } from '../client-src/catalog/components.tsx'
-import { ChoiceGroup, collectChoices, shouldMountChoiceGroup, type ChoiceItem } from '../client-src/catalog/choice-group.tsx'
+import { ChoiceGroup } from '../client-src/catalog/choice-group.tsx'
 import { collectBindings, useComputedContext } from '../client-src/catalog/computed-context.ts'
 import { WidgetWithErrors } from '../client-src/widget/WidgetWithErrors.tsx'
 import { Markdown } from '../client-src/compose/Markdown.tsx'
@@ -158,26 +158,9 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
     }
     return out
   }, [blocks, blockNodes, env, artifact.uiId])
-  const choices = useMemo<ChoiceItem[]>(() => {
-    if (invalid || !definition) return []
-    if (artifact.kind === 'declarative') {
-      return collectChoices(nodes, typeof definition.root === 'string' ? definition.root : undefined, artifact.uiId, computed)
-    }
-    if (artifact.kind === 'composition') {
-      const out: ChoiceItem[] = []
-      for (const block of blocks) {
-        if (block.type !== 'catalog' || typeof block.id !== 'string' || typeof block.root !== 'string') continue
-        const map = blockNodes.get(block.id)
-        if (map) out.push(...collectChoices(map, block.root, `${artifact.uiId}#${block.id}`, computed))
-      }
-      return out
-    }
-    return []
-  }, [invalid, artifact.kind, artifact.uiId, definition, nodes, blocks, blockNodes, computed])
-  const wrapChoices = (content: ReactNode) => shouldMountChoiceGroup(choices, artifact.uiId) ? (
+  const wrapChoices = (content: ReactNode) => (
     <ChoiceGroup
       scope="surface"
-      items={choices}
       storageCallId={artifact.uiId}
       streaming={false}
       t={t}
@@ -186,7 +169,7 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
     >
       {content}
     </ChoiceGroup>
-  ) : content
+  )
   return (
     <div className="diui diui-remote" style={vars}>
       <div className="diui-remote-title">{title}</div>

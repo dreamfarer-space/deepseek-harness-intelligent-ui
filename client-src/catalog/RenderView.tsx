@@ -6,7 +6,7 @@ import { parseArgs, scanPartialObject } from '../stream/partial-json.ts'
 import { useStashOnDrop } from '../interrupted.ts'
 import { argsRawOf, interrupted, refused, resultText, type ToolViewProps } from '../types/dsh.ts'
 import { renderNode, type RenderEnv, type UiNode } from './components.tsx'
-import { ChoiceGroup, collectChoices, shouldMountChoiceGroup, useChoiceGroup } from './choice-group.tsx'
+import { ChoiceGroup } from './choice-group.tsx'
 import { collectBindings, useComputedContext } from './computed-context.ts'
 import { usePartialArguments } from '../stream/args.ts'
 import { useLatestUiVersion } from '../versions.ts'
@@ -112,12 +112,6 @@ export function RenderView(props: ToolViewProps) {
       : () => Promise.reject(new Error(t('render.notReady'))),
   }), [props.controlled, props.sessionId, tree?.nodes, settled, stopped, t, props.callId, computed, policy, props.sendNewSessionPrompt, props.sendPrompt, guard])
 
-  const ownedByTurn = useChoiceGroup()?.scope === 'turn'
-  const choices = useMemo(
-    () => ownedByTurn || !tree?.root ? [] : collectChoices(tree.nodes, tree.root, props.callId ?? '', computed),
-    [ownedByTurn, tree, props.callId, computed],
-  )
-
   if (block && refused(block)) {
     return (
       <Shell kind="render" title={title} state="error">
@@ -146,10 +140,9 @@ export function RenderView(props: ToolViewProps) {
       actions={stopped ? <HeadButton label={t('action.regenerate')} disabled={sending} onClick={() => { void regenerate() }} /> : undefined}
     >
       {content
-        ? (!ownedByTurn && shouldMountChoiceGroup(choices, props.callId ?? '') ? (
+        ? (
             <ChoiceGroup
               scope="surface"
-              items={choices}
               storageCallId={props.callId ?? ''}
               streaming={env.streaming}
               stopped={stopped}
@@ -160,7 +153,7 @@ export function RenderView(props: ToolViewProps) {
             >
               {content}
             </ChoiceGroup>
-          ) : content)
+          )
         : stopped
           ? <Problem t={t} message={t('render.nothingToShow')} detail={block ? resultText(block) : undefined} />
           : <Placeholder messages={[]} fallback={t('render.generating')} />}

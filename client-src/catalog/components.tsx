@@ -1,4 +1,4 @@
-import { memo, useId, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { memo, useId, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { newRequestId, projectData } from '../../src/controlled/runtime.js'
 import { contextOf, type ControlledEnv, type DataRef } from '../controlled.ts'
 import { componentEntry, validateProps, validateComponentVersion } from '../../src/catalog/catalog.js'
@@ -12,14 +12,14 @@ import { getUiState, setUiState, useUiState } from '../state.ts'
 import type { Translate } from '../types/dsh.ts'
 import {
   ChoiceGroup,
-  ChoiceGroupContext,
   choiceMemberKey,
-  collectChoices,
+  isMemberInFlight,
   readMemberFrozenBatch,
   resolveChoiceSelection,
-  shouldMountChoiceGroup,
   targetLabel,
   useChoiceGroup,
+  useChoiceRegistrar,
+  useMemberInFlight,
   useSend,
   useSessionSend,
   type ChoiceOption,
@@ -294,12 +294,6 @@ function Tabs(props: { labels: string[]; children: ReactNode[]; env: RenderEnv; 
   const count = Math.min(props.labels.length, Math.max(1, props.children.length))
   const index = Math.min(active, count - 1)
   const panelRootId = props.childIds?.[index]
-  // `collectChoices` stops at Tabs boundaries, so each tab panel always owns
-  // its own ChoiceGroup scope independently of any enclosing ChoiceGroup.
-  const panelChoices = useMemo(
-    () => collectChoices(props.env.nodes, panelRootId, props.env.callId ?? '', props.env.computed),
-    [props.env.nodes, panelRootId, props.env.callId, props.env.computed],
-  )
   // WAI-ARIA tabs: arrows/Home/End move and activate; only the active tab is in the tab order.
   const onKey = (e: KeyboardEvent) => {
     const next = e.key === 'ArrowRight' ? index + 1 : e.key === 'ArrowLeft' ? index - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? count - 1 : undefined
@@ -310,7 +304,10 @@ function Tabs(props: { labels: string[]; children: ReactNode[]; env: RenderEnv; 
     list.current?.querySelectorAll<HTMLButtonElement>('[role=tab]')[i]?.focus()
   }
   const activePanel = props.children[index]
-  const tabGroupId = `tabs:${props.nodeId}:${index}:$choiceGroup`
+  // Key tab batch recovery by stable panel root ID (falls back to position only when absent).
+  const tabGroupId = panelRootId
+    ? `tabs:${props.nodeId}:panel:${panelRootId}:$choiceGroup`
+    : `tabs:${props.nodeId}:${index}:$choiceGroup`
   return (
     <div className="diui-tabs">
       <div className="diui-tablist" role="tablist" ref={list} onKeyDown={onKey}>
@@ -331,27 +328,20 @@ function Tabs(props: { labels: string[]; children: ReactNode[]; env: RenderEnv; 
         ))}
       </div>
       <div className="diui-tabpanel" role="tabpanel" id={`${uid}-panel`} aria-labelledby={`${uid}-tab-${index}`}>
-        {shouldMountChoiceGroup(panelChoices, props.env.callId ?? '', tabGroupId) ? (
-          <ChoiceGroup
-            key={tabGroupId}
-            scope="tab"
-            items={panelChoices}
-            storageCallId={props.env.callId ?? ''}
-            groupNodeId={tabGroupId}
-            streaming={props.env.streaming}
-            stopped={props.env.stopped}
-            t={props.env.t}
-            policy={props.env.policy}
-            send={props.env.send}
-            sendNewSession={props.env.sendNewSession}
-          >
-            {activePanel}
-          </ChoiceGroup>
-        ) : (
-          <ChoiceGroupContext.Provider value={null}>
-            {activePanel}
-          </ChoiceGroupContext.Provider>
-        )}
+        <ChoiceGroup
+          key={tabGroupId}
+          scope="tab"
+          storageCallId={props.env.callId ?? ''}
+          groupNodeId={tabGroupId}
+          streaming={props.env.streaming}
+          stopped={props.env.stopped}
+          t={props.env.t}
+          policy={props.env.policy}
+          send={props.env.send}
+          sendNewSession={props.env.sendNewSession}
+        >
+          {activePanel}
+        </ChoiceGroup>
       </div>
     </div>
   )
@@ -411,9 +401,21 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
   const [pickedMulti, setPickedMulti] = useUiState<(string | number)[]>(env.callId, `${nodeId}:pickedMulti`, [])
   const [done, setDone] = useUiState<SessionTarget | null>(env.callId, `${nodeId}:done`, null)
   const [frozenBatchRef] = useUiState<MemberFrozenBatchRef | null>(env.callId, `${nodeId}:frozenBatch`, null)
+  const registrar = useChoiceRegistrar()
   const group = useChoiceGroup()
-  const groupMember = group?.members.get(choiceMemberKey(env.callId, nodeId))
+  const memberKey = choiceMemberKey(env.callId, nodeId)
+  const groupMember = group?.members.get(memberKey)
   const grouped = groupMember !== undefined
+  const memberInFlight = useMemberInFlight(memberKey)
+  const rootRef = useRef<HTMLDivElement & HTMLFormElement>(null)
+  useLayoutEffect(() => {
+    if (!registrar) return
+    registrar.register({ callId: env.callId ?? '', nodeId, props, policy: env.policy }, rootRef.current)
+  }, [registrar, env.callId, nodeId, props, env.policy, grouped])
+  useLayoutEffect(() => {
+    if (!registrar) return
+    return () => { registrar.unregister(memberKey) }
+  }, [registrar, memberKey])
   const externalFrozen = !grouped && done === null && frozenBatchRef !== null
     && readMemberFrozenBatch({ callId: env.callId ?? '', nodeId }) !== undefined
   const {
@@ -432,10 +434,10 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
   const [last, setLast] = useState<SessionTarget | null>(null)
   const inFlight = useRef(false)
   const uid = useId()
-  const locked = done !== null || externalFrozen || busyHere || busyNew || env.streaming || !!env.stopped
+  const locked = done !== null || externalFrozen || memberInFlight || busyHere || busyNew || env.streaming || !!env.stopped
   const primaryTarget: SessionTarget = frozen || props.sessionTarget === 'new' ? 'new' : 'current'
   const go = async (target: SessionTarget) => {
-    if (inFlight.current || locked || (!hasValidSelection && !frozen)) return
+    if (inFlight.current || locked || isMemberInFlight(memberKey) || (!hasValidSelection && !frozen)) return
     if (target === 'current' && (
       getUiState(env.callId ?? '', `${nodeId}:launchPrompt`) !== undefined
       || readMemberFrozenBatch({ callId: env.callId ?? '', nodeId }) !== undefined
@@ -457,7 +459,7 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
     })
   }
   const fieldsetDisabled = grouped
-    ? (done !== null || groupMember.locked || groupMember.frozen || env.streaming || !!env.stopped)
+    ? (done !== null || memberInFlight || groupMember.locked || groupMember.frozen || env.streaming || !!env.stopped)
     : (locked || frozen)
   const fieldset = (
     <fieldset disabled={fieldsetDisabled} aria-describedby={grouped ? groupMember.hintId : `${uid}-hint`}>
@@ -491,7 +493,7 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
     </fieldset>
   )
   if (grouped) {
-    return <div className="diui-choice" data-grouped="true">{fieldset}</div>
+    return <div ref={rootRef} className="diui-choice" data-grouped="true">{fieldset}</div>
   }
   const label = done ? env.t(done === 'new' ? 'session.started' : 'choice.sent')
     : frozen ? targetLabel(env.t('session.retry'), env, true)
@@ -500,7 +502,7 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
   const note = done ? env.t(done === 'new' ? 'session.started' : 'choice.sent')
     : last === 'new' ? noteNew : noteHere
   return (
-    <form className="diui-choice" onSubmit={event => { event.preventDefault(); void go(primaryTarget) }}>
+    <form ref={rootRef} className="diui-choice" onSubmit={event => { event.preventDefault(); void go(primaryTarget) }}>
       {fieldset}
       <div className="diui-choice-actions">
         <button type="submit" className="diui-button diui-choice-submit" data-variant="primary"

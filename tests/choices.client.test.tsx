@@ -3,12 +3,14 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyPatch, snapshotOf } from '../src/catalog/patch.js'
+import { registerComponentExtension, CATALOG_API_VERSION, type CatalogExtension, type ExtensionHandle } from '../client-src/catalog/extensions.tsx'
 import { ComposeView } from '../client-src/compose/ComposeView.tsx'
 import { RenderView } from '../client-src/catalog/RenderView.tsx'
 import { PatchView } from '../client-src/catalog/PatchView.tsx'
 import { TurnTail } from '../client-src/TurnTail.tsx'
+import { mount as mountPortable } from '../renderer-src/index.tsx'
 import { en } from '../client-src/locales.ts'
-import { resetUiStateMemory } from '../client-src/state.ts'
+import { resetUiStateMemory, setUiState } from '../client-src/state.ts'
 import { noteUiVersion, resetUiVersions } from '../client-src/versions.ts'
 import type { ToolResultNode, ToolViewProps } from '../client-src/types/dsh.ts'
 
@@ -43,6 +45,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 const base = () => ({ callId: 'choices', toolName: 'ui_render', t, sendPrompt: send, sendNewSessionPrompt: sendNew })
@@ -1434,5 +1437,518 @@ describe('Multi-Choice groups (Issue #109)', () => {
     expect(sendNew).toHaveBeenLastCalledWith(expectedPayload, expectedCallId, expectedActionId)
     expect(send).toHaveBeenCalledTimes(1)
     expect(host.querySelector('[data-batch-state=frozen]')).toBeNull()
+  })
+
+  // -------------------------------------------------------------------------
+  // PR #125 round-3 review regressions:
+  // 1. Custom policy limits (8000 / 8000+3000) & oversized combined fallback
+  // 2. In-flight deduplication across Tabs switches (active & frozen retry) + panel ID stability
+  // 3. Extension children (omitted, dynamically disabled, answered-then-disabled)
+  // 4. Cross-turn TurnTail + PatchView shared-field (ui.scope) computed interpolation
+  // 5. Completed batch launch payload cleanup & completion hint copy
+  // -------------------------------------------------------------------------
+
+  it('allows ~5000-char combined TurnTail submission under custom 8000-char policies and enforces stricter limits with separate fallback', async () => {
+    let now = 100_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+    const longA = 'A'.repeat(2500)
+    const longB = 'B'.repeat(2500)
+    const choiceLongA = {
+      id: 'la', type: 'Choice', props: {
+        question: 'First detailed choice?',
+        options: [
+          { id: 'a1', label: 'Long A', prompt: longA },
+          { id: 'a2', label: 'Short A', prompt: 'Short A.' },
+        ],
+      },
+    }
+    const choiceLongB = {
+      id: 'lb', type: 'Choice', props: {
+        question: 'Second detailed choice?',
+        options: [
+          { id: 'b1', label: 'Long B', prompt: longB },
+          { id: 'b2', label: 'Short B', prompt: 'Short B.' },
+        ],
+      },
+    }
+
+    // 1. Both results allow 8000 chars -> ~5000-char combined submission succeeds in one call.
+    const r8a: ToolResultNode = {
+      ...renderBlock('pol-8a', 1, 'Part A', { root: 'la', components: [choiceLongA] }),
+      meta: { ok: true, policy: { sendPromptMaxChars: 8000 } },
+    }
+    const r8b: ToolResultNode = {
+      ...renderBlock('pol-8b', 2, 'Part B', { root: 'lb', components: [choiceLongB] }),
+      meta: { ok: true, policy: { sendPromptMaxChars: 8000 } },
+    }
+    render(<TurnTail key="pol-8000" {...makeTurnOwner(3, [r8a, r8b])} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />)
+    act(() => host.querySelector<HTMLInputElement>('input[value=a1]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=b1]')!.click())
+    expect(submitButton().disabled).toBe(false)
+    await act(async () => { submitButton().click() })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]![0]).toBe(`1. First detailed choice?\n${longA}\n\n2. Second detailed choice?\n${longB}`)
+    expect(send.mock.calls[0]![0].length).toBeGreaterThan(5000)
+
+    // 2. Mixed 8000 + 3000 -> strictest limit (3000) blocks combined ~5000-char send with explicit feedback
+    //    and offers a "Submit separately" fallback that sends both 2500-char prompts intact without truncation.
+    send.mockClear()
+    const rMixA: ToolResultNode = {
+      ...renderBlock('pol-mix-a', 4, 'Part A', { root: 'la', components: [choiceLongA] }),
+      meta: { ok: true, policy: { sendPromptMaxChars: 8000 } },
+    }
+    const rMixB: ToolResultNode = {
+      ...renderBlock('pol-mix-b', 5, 'Part B', { root: 'lb', components: [choiceLongB] }),
+      meta: { ok: true, policy: { sendPromptMaxChars: 3000 } },
+    }
+    render(<TurnTail key="pol-mix" {...makeTurnOwner(6, [rMixA, rMixB])} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />)
+    act(() => host.querySelector<HTMLInputElement>('input[value=a1]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=b1]')!.click())
+    expect(submitButton().disabled).toBe(true)
+    expect(host.querySelector('[role=status]')!.textContent).toContain('3000')
+    await act(async () => { host.querySelector<HTMLFormElement>('[data-batch-state=active]')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    expect(send).not.toHaveBeenCalled()
+
+    const splitBtn = host.querySelector<HTMLButtonElement>('[data-action="split-choices"]')!
+    expect(splitBtn.textContent).toBe(en['choice.submitSeparately'])
+    act(() => { splitBtn.click() })
+    const individualSubmits = [...host.querySelectorAll<HTMLButtonElement>('form.diui-choice .diui-choice-submit')]
+    expect(individualSubmits).toHaveLength(2)
+    expect(individualSubmits.every(b => !b.disabled)).toBe(true)
+
+    now += 1500
+    await act(async () => { individualSubmits[0]!.click() })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenLastCalledWith(longA)
+
+    now += 1500
+    await act(async () => { host.querySelector<HTMLButtonElement>('form.diui-choice .diui-choice-submit:not(:disabled)')!.click() })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send).toHaveBeenLastCalledWith(longB)
+
+    // 3. Missing policy on one member falls back to DEFAULT_POLICY (4000) rather than silently exceeding it.
+    send.mockClear()
+    const rDefA: ToolResultNode = {
+      ...renderBlock('pol-def-a', 7, 'Part A', { root: 'la', components: [choiceLongA] }),
+      meta: { ok: true, policy: { sendPromptMaxChars: 8000 } },
+    }
+    const rDefB: ToolResultNode = renderBlock('pol-def-b', 8, 'Part B', { root: 'lb', components: [choiceLongB] })
+    render(<TurnTail key="pol-def" {...makeTurnOwner(9, [rDefA, rDefB])} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />)
+    act(() => host.querySelector<HTMLInputElement>('input[value=a1]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=b1]')!.click())
+    expect(submitButton().disabled).toBe(true)
+    expect(host.querySelector('[role=status]')!.textContent).toContain('4000')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('prevents duplicate submissions when switching Tabs while a grouped submit or frozen retry is in-flight, and preserves tab recovery across panel reorder', async () => {
+    let now = 110_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+    const tabbedTree = {
+      root: 'tabs',
+      components: [
+        { id: 'tabs', type: 'Tabs', props: { labels: ['Panel 1', 'Panel 2'] }, children: ['panel1', 'panel2'] },
+        { id: 'panel1', type: 'Stack', children: ['c1', 'c2'] },
+        c1,
+        c2,
+        { id: 'panel2', type: 'Text', props: { text: 'Second tab' } },
+      ],
+    }
+
+    let resolveFirst!: () => void
+    send.mockImplementationOnce(() => new Promise<void>(resolve => { resolveFirst = resolve }))
+    render(<RenderView key="tab-inflight" {...base()} callId="tab-inflight" phase="result" block={{ ...block(tabbedTree), callId: 'tab-inflight' }} />)
+
+    act(() => host.querySelector<HTMLInputElement>('input[value=react]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=pg]')!.click())
+    await act(async () => { submitButton().click() })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(submitButton().disabled).toBe(true)
+
+    // Switch to Panel 2, advance clock > 1000ms (past BridgeGuard minInterval), switch back to Panel 1.
+    const tabBtns = () => [...host.querySelectorAll<HTMLButtonElement>('[role=tab]')]
+    act(() => { tabBtns()[1]!.click() })
+    expect(host.textContent).toContain('Second tab')
+    now += 2500
+    act(() => { tabBtns()[0]!.click() })
+
+    // Submit button and fieldsets MUST remain locked while the original promise is still pending.
+    expect(submitButton().disabled).toBe(true)
+    expect([...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')].every(fs => fs.disabled)).toBe(true)
+    await act(async () => {
+      submitButton().click()
+      host.querySelector<HTMLFormElement>('[data-batch-state=active]')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+
+    // Resolving the pending send permanently locks the panel and uses completion hint text.
+    await act(async () => { resolveFirst() })
+    expect(submitButton().disabled).toBe(true)
+    expect([...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')].every(fs => fs.disabled)).toBe(true)
+    expect(host.querySelector('.diui-choice-hint')!.textContent).toBe(en['choice.groupDoneHint'].replace('{total}', '2'))
+
+    // Failure allows clean retry after tab switch.
+    send.mockClear()
+    let rejectFail!: (err: Error) => void
+    send.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectFail = reject }))
+    render(<RenderView key="tab-fail" {...base()} callId="tab-fail" phase="result" block={{ ...block(tabbedTree), callId: 'tab-fail' }} />)
+    act(() => host.querySelector<HTMLInputElement>('input[value=vue]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=sqlite]')!.click())
+    await act(async () => { submitButton().click() })
+    act(() => { tabBtns()[1]!.click() })
+    await act(async () => { rejectFail(new Error('network blip')) })
+    now += 1500
+    act(() => { tabBtns()[0]!.click() })
+    expect(submitButton().disabled).toBe(false)
+    expect(host.querySelector('[role=status]')!.textContent).toContain('network blip')
+    await act(async () => { submitButton().click() })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(submitButton().disabled).toBe(true)
+
+    // Frozen batch retry in-flight across tab switch AND tab panel reorder via ui_patch (stable panel ID)
+    // AND launch payload cleanup on completion.
+    sendNew.mockClear()
+    sendNew.mockRejectedValueOnce(new Error('offline'))
+    render(<RenderView key="tab-frozen" {...base()} callId="tab-frozen" phase="result" block={{ ...block(tabbedTree), callId: 'tab-frozen' }} />)
+    act(() => host.querySelector<HTMLInputElement>('input[value=react]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=sqlite]')!.click())
+    const newBtn = [...host.querySelectorAll<HTMLButtonElement>('.diui-choice-actions button')].find(b => b.textContent === en['choice.newSession'])!
+    now += 1500
+    await act(async () => { newBtn.click() })
+    expect(sendNew).toHaveBeenCalledTimes(1)
+    const frozenPayload = sendNew.mock.calls[0]![0]
+    const frozenActionId = sendNew.mock.calls[0]![2]
+
+    // Patch inserts a new panel BEFORE panel1 -> panel1 moves from index 0 to index 1, keeping its panel ID.
+    const reordered = applyPatch(snapshotOf('tab-frozen', tabbedTree), {
+      uiId: 'tab-frozen',
+      baseVersion: 1,
+      ops: [
+        { op: 'insertChild', parent: 'tabs', id: 'panel0', index: 0, nodes: [{ id: 'panel0', type: 'Text', props: { text: 'Prepended tab' } }] },
+        { op: 'setProps', id: 'tabs', props: { labels: ['Intro', 'Panel 1', 'Panel 2'] } },
+      ],
+    })
+    if (!reordered.ok) throw new Error(reordered.errors.join('\n'))
+    render(<PatchView key="tab-frozen-v2" {...base()} callId="patch-tab-frozen" toolName="ui_patch" phase="result"
+      block={{ kind: 'tool-result', callId: 'patch-tab-frozen', call: null, content: [], isError: false, meta: { ok: true, ui: reordered.ui } }} />)
+    // Open the moved Panel 1 (now index 1) -> frozen retry is preserved and both choices stay locked!
+    act(() => { tabBtns()[1]!.click() })
+    expect([...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')].map(fs => fs.disabled)).toEqual([true, true])
+    expect(submitButton().textContent).toContain(en['session.retry'])
+
+    // Start a pending retry, switch to Intro tab, wait > 1000ms, switch back -> retry button stays blocked!
+    let resolveRetry!: () => void
+    sendNew.mockImplementationOnce(() => new Promise<void>(resolve => { resolveRetry = resolve }))
+    now += 1500
+    await act(async () => { submitButton().click() })
+    expect(sendNew).toHaveBeenCalledTimes(2)
+    expect(sendNew).toHaveBeenLastCalledWith(frozenPayload, 'tab-frozen', frozenActionId)
+    act(() => { tabBtns()[0]!.click() })
+    now += 2500
+    act(() => { tabBtns()[1]!.click() })
+    expect(submitButton().disabled).toBe(true)
+    await act(async () => { submitButton().click() })
+    expect(sendNew).toHaveBeenCalledTimes(2)
+
+    // Complete retry -> batch marked done AND duplicate launch payload is purged from persisted storage.
+    await act(async () => { resolveRetry() })
+    expect(host.querySelector('[data-batch-state=frozen]')).toBeNull()
+    expect(submitButton().disabled).toBe(true)
+    const persistedBag = JSON.parse(localStorage.getItem('diui:v1:tab-frozen') ?? '{}').v as Record<string, unknown>
+    const storedBatches = persistedBag['tabs:tabs:panel:panel1:$choiceGroup:batches'] as Array<Record<string, unknown>>
+    expect(storedBatches).toHaveLength(1)
+    expect(storedBatches[0]!.done).toBe('new')
+    expect(storedBatches[0]!.launch).toBeUndefined()
+  })
+
+  it('does not block submission when an extension with children:true omits ctx.children', async () => {
+    const extManifest: CatalogExtension = {
+      apiVersion: CATALOG_API_VERSION,
+      namespace: 'test.omit',
+      version: '1.0.0',
+      components: [{ name: 'SilentBox', description: 'Omits children', children: true, propsSchema: { type: 'object', additionalProperties: false, properties: {} } }],
+    }
+    let handle!: ExtensionHandle
+    act(() => {
+      handle = registerComponentExtension(extManifest, {
+        SilentBox: ({ h }) => h('div', { className: 'silent-box' }, 'Custom without children'),
+      })
+    })
+    try {
+      // 1 visible Choice + 1 unmounted Choice inside SilentBox -> visible Choice submits standalone.
+      const singleVisible = {
+        root: 'stack',
+        components: [
+          { id: 'stack', type: 'Stack', children: ['c1', 'ext'] },
+          c1,
+          { id: 'ext', type: 'test.omit/SilentBox', componentVersion: '1.0.0', props: {}, children: ['c2'] },
+          c2,
+        ],
+      }
+      render(<RenderView key="ext-omit-1" {...base()} callId="ext-omit-1" phase="result" block={{ ...block(singleVisible), callId: 'ext-omit-1' }} />)
+      expect(host.querySelectorAll('.diui-choice')).toHaveLength(1)
+      expect(host.querySelector('.diui-choice-group-progress')).toBeNull()
+      act(() => host.querySelector<HTMLInputElement>('input[value=react]')!.click())
+      expect(submitButton().disabled).toBe(false)
+      await act(async () => { submitButton().click() })
+      expect(send).toHaveBeenCalledExactlyOnceWith('Use React with TypeScript.')
+
+      // 2 visible Choices + 1 unmounted Choice inside SilentBox -> progress is 0/2 (not 0/3) and sends only the 2 visible.
+      send.mockClear()
+      const twoVisible = {
+        root: 'stack',
+        components: [
+          { id: 'stack', type: 'Stack', children: ['c1', 'c2', 'ext'] },
+          c1,
+          c2,
+          { id: 'ext', type: 'test.omit/SilentBox', componentVersion: '1.0.0', props: {}, children: ['c3'] },
+          c3,
+        ],
+      }
+      render(<RenderView key="ext-omit-2" {...base()} callId="ext-omit-2" phase="result" block={{ ...block(twoVisible), callId: 'ext-omit-2' }} />)
+      expect(host.querySelectorAll('.diui-choice')).toHaveLength(2)
+      expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
+      act(() => host.querySelector<HTMLInputElement>('input[value=vue]')!.click())
+      act(() => host.querySelector<HTMLInputElement>('input[value=pg]')!.click())
+      expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('2 / 2 answered')
+      await act(async () => { submitButton().click() })
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        '1. Which frontend?\nUse Vue 3 with TypeScript.\n\n2. Which database?\nUse PostgreSQL.',
+      )
+    } finally {
+      act(() => handle.dispose())
+    }
+  })
+
+  it('unblocks submission when an extension rendering a child Choice is dynamically disabled (across RenderView, PatchView, ComposeView, TurnTail, and portable renderer)', async () => {
+    const extManifest: CatalogExtension = {
+      apiVersion: CATALOG_API_VERSION,
+      namespace: 'test.wrap',
+      version: '1.0.0',
+      components: [{ name: 'Wrapper', description: 'Renders children', children: true, propsSchema: { type: 'object', additionalProperties: false, properties: {} } }],
+    }
+    let handle!: ExtensionHandle
+    act(() => {
+      handle = registerComponentExtension(extManifest, {
+        Wrapper: ({ h, children }) => h('div', { className: 'ext-wrap' }, ...children),
+      })
+    })
+    try {
+      const def = {
+        root: 'stack',
+        components: [
+          { id: 'stack', type: 'Stack', children: ['c1', 'ext'] },
+          c1,
+          { id: 'ext', type: 'test.wrap/Wrapper', componentVersion: '1.0.0', props: {}, children: ['c2'] },
+          c2,
+        ],
+      }
+
+      // RenderView: starts as 0 / 2 -> disabling extension immediately switches Choice A to standalone submittable.
+      render(<RenderView key="ext-dis-rv" {...base()} callId="ext-dis-rv" phase="result" block={{ ...block(def), callId: 'ext-dis-rv' }} />)
+      expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
+      act(() => handle.setEnabled(false))
+      expect(host.querySelectorAll('.diui-choice')).toHaveLength(1)
+      expect(host.querySelector('.diui-choice-group-progress')).toBeNull()
+      act(() => host.querySelector<HTMLInputElement>('input[value=react]')!.click())
+      expect(submitButton().disabled).toBe(false)
+      await act(async () => { submitButton().click() })
+      expect(send).toHaveBeenCalledExactlyOnceWith('Use React with TypeScript.')
+
+      // Re-enable and verify PatchView, ComposeView, TurnTail, and portable composition also react cleanly.
+      send.mockClear()
+      act(() => handle.setEnabled(true))
+      const snap = snapshotOf('ext-dis-pv', def)
+      render(<PatchView key="ext-dis-pv" {...base()} callId="ext-dis-pv-call" toolName="ui_patch" phase="result"
+        block={{ kind: 'tool-result', callId: 'ext-dis-pv-call', call: null, content: [], isError: false, meta: { ok: true, ui: { ...snap, version: 2 } } }} />)
+      expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
+      act(() => handle.setEnabled(false))
+      expect(host.querySelector('.diui-choice-group-progress')).toBeNull()
+      act(() => handle.setEnabled(true))
+      expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
+
+      // ComposeView: disabling extension unmounts block 2's child Choice and unblocks block 1's Choice.
+      const composedExt = {
+        title: 'Composed Ext',
+        blocks: [
+          { id: 'b1', type: 'catalog', root: 'c1', components: [c1] },
+          { id: 'b2', type: 'catalog', root: 'ext', components: [{ id: 'ext', type: 'test.wrap/Wrapper', componentVersion: '1.0.0', props: {}, children: ['c2'] }, c2] },
+        ],
+      }
+      render(
+        <ComposeView key="ext-dis-comp" {...base()} callId="ext-dis-comp" toolName="ui_compose" phase="result"
+          block={{ kind: 'tool-result', callId: 'ext-dis-comp', call: { name: 'ui_compose', argsRaw: JSON.stringify(composedExt) }, content: [], isError: false, meta: { ok: true } }} />,
+      )
+      expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
+      act(() => handle.setEnabled(false))
+      expect(host.querySelectorAll('.diui-choice')).toHaveLength(1)
+      expect(host.querySelector('.diui-choice-group-progress')).toBeNull()
+      act(() => handle.setEnabled(true))
+      expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
+
+      // TurnTail: disabling extension in result 2 immediately releases result 1's Choice to standalone.
+      const extTurn1 = renderBlock('ext-tt-1', 1, 'R1', { root: 'c1', components: [c1] })
+      const extTurn2 = renderBlock('ext-tt-2', 2, 'R2', { root: 'ext', components: [{ id: 'ext', type: 'test.wrap/Wrapper', componentVersion: '1.0.0', props: {}, children: ['c2'] }, c2] })
+      render(<TurnTail key="ext-dis-tt" {...makeTurnOwner(3, [extTurn1, extTurn2])} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />)
+      expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
+      act(() => handle.setEnabled(false))
+      expect(host.querySelectorAll('.diui-choice')).toHaveLength(1)
+      expect(host.querySelector('.diui-choice-group-progress')).toBeNull()
+      act(() => handle.setEnabled(true))
+      expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
+
+      // Portable composition artifact: disabling extension unmounts child Choice and unblocks visible Choice.
+      vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+      const portableHost = document.createElement('div')
+      document.body.append(portableHost)
+      const portableSend = vi.fn(async () => {})
+      const mounted = mountPortable(portableHost, { sendPrompt: portableSend })
+      try {
+        act(() => mounted.render({
+          kind: 'composition',
+          uiId: 'portable-ext',
+          version: 1,
+          definition: {
+            blocks: [
+              { id: 'b1', type: 'catalog', root: 'c1', components: [c1] },
+              { id: 'b2', type: 'catalog', root: 'ext', components: [{ id: 'ext', type: 'test.wrap/Wrapper', componentVersion: '1.0.0', props: {}, children: ['c2'] }, c2] },
+            ],
+          },
+        }))
+        expect(portableHost.querySelector('.diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
+        act(() => handle.setEnabled(false))
+        expect(portableHost.querySelectorAll('.diui-choice')).toHaveLength(1)
+        expect(portableHost.querySelector('.diui-choice-group-progress')).toBeNull()
+      } finally {
+        act(() => mounted.dispose())
+        portableHost.remove()
+      }
+    } finally {
+      act(() => handle.dispose())
+    }
+  })
+
+  it('excludes an already-answered Choice inside an extension from submission once the extension is disabled', async () => {
+    const extManifest: CatalogExtension = {
+      apiVersion: CATALOG_API_VERSION,
+      namespace: 'test.ans',
+      version: '1.0.0',
+      components: [{ name: 'Box', description: 'Renders children', children: true, propsSchema: { type: 'object', additionalProperties: false, properties: {} } }],
+    }
+    let handle!: ExtensionHandle
+    act(() => {
+      handle = registerComponentExtension(extManifest, {
+        Box: ({ h, children }) => h('div', { className: 'ext-box' }, ...children),
+      })
+    })
+    try {
+      const def = {
+        root: 'stack',
+        components: [
+          { id: 'stack', type: 'Stack', children: ['c1', 'ext'] },
+          c1,
+          { id: 'ext', type: 'test.ans/Box', componentVersion: '1.0.0', props: {}, children: ['c2'] },
+          c2,
+        ],
+      }
+      render(<RenderView key="ext-ans-1" {...base()} callId="ext-ans-1" phase="result" block={{ ...block(def), callId: 'ext-ans-1' }} />)
+      expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
+
+      // Answer Choice B inside extension first.
+      act(() => host.querySelector<HTMLInputElement>('input[value=pg]')!.click())
+      expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('1 / 2 answered')
+
+      // Disable extension -> Choice B disappears and MUST NOT be included when Choice A submits.
+      act(() => handle.setEnabled(false))
+      expect(host.querySelectorAll('.diui-choice')).toHaveLength(1)
+      expect(host.querySelector('.diui-choice-group-progress')).toBeNull()
+
+      act(() => host.querySelector<HTMLInputElement>('input[value=react]')!.click())
+      await act(async () => { submitButton().click() })
+      expect(send).toHaveBeenCalledExactlyOnceWith('Use React with TypeScript.')
+      expect(send.mock.calls[0]![0]).not.toContain('PostgreSQL')
+
+      // Same guarantee when another visible Choice C remains alongside A (A+C submit only A+C, never hidden B).
+      send.mockClear()
+      act(() => handle.setEnabled(true))
+      const def3 = {
+        root: 'stack',
+        components: [
+          { id: 'stack', type: 'Stack', children: ['c1', 'ext', 'c3'] },
+          c1,
+          { id: 'ext', type: 'test.ans/Box', componentVersion: '1.0.0', props: {}, children: ['c2'] },
+          c2,
+          c3,
+        ],
+      }
+      render(<RenderView key="ext-ans-2" {...base()} callId="ext-ans-2" phase="result" block={{ ...block(def3), callId: 'ext-ans-2' }} />)
+      act(() => host.querySelector<HTMLInputElement>('input[value=sqlite]')!.click())
+      expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('1 / 3 answered')
+      act(() => handle.setEnabled(false))
+      expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
+      act(() => host.querySelector<HTMLInputElement>('input[value=vue]')!.click())
+      act(() => host.querySelector<HTMLInputElement>('input[value=docker]')!.click())
+      await act(async () => { submitButton().click() })
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        '1. Which frontend?\nUse Vue 3 with TypeScript.\n\n2. Which deployment target?\nDeploy with Docker.',
+      )
+      expect(send.mock.calls[0]![0]).not.toContain('SQLite')
+    } finally {
+      act(() => handle.dispose())
+    }
+  })
+
+  it('uses the exact PatchView live shared-field scope when TurnTail submits a patched composition Choice alongside another Choice', async () => {
+    let now = 120_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+    // Seed shared composition field `budget = 42` under root callId `comp-scope`.
+    setUiState('comp-scope', 'budget', 42)
+
+    const patchedChoiceUi = {
+      uiId: 'comp-scope#b2',
+      version: 2,
+      title: 'Budget decision',
+      root: 'c-budget',
+      scope: ['budget'],
+      components: [
+        {
+          id: 'c-budget',
+          type: 'Choice',
+          props: {
+            question: 'Confirm {{budget}}?',
+            options: [
+              { id: 'confirm', label: 'Yes', prompt: 'Use budget {{budget}}' },
+              { id: 'cancel', label: 'No', prompt: 'Reject budget {{budget}}' },
+            ],
+          },
+        },
+      ],
+    }
+
+    const pBlock = patchBlock('patch-scope-1', 1, { uiId: 'comp-scope#b2', baseVersion: 1, ops: [] }, patchedChoiceUi)
+    const rBlock = renderBlock('render-scope-2', 2, 'Deploy', { root: 'c3', components: [c3] })
+    const turnOwner = makeTurnOwner(3, [pBlock, rBlock])
+
+    render(<TurnTail key="scope-tt" {...turnOwner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />)
+
+    // Verify rendered question shows interpolated 42.
+    expect(host.textContent).toContain('Confirm 42?')
+    expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
+
+    // Dynamically edit shared field `budget` from 42 -> 99 before submitting.
+    act(() => { setUiState('comp-scope', 'budget', 99) })
+    expect(host.textContent).toContain('Confirm 99?')
+
+    act(() => host.querySelector<HTMLInputElement>('input[value=confirm]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=docker]')!.click())
+    await act(async () => { submitButton().click() })
+
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      '1. Confirm 99?\nUse budget 99\n\n2. Which deployment target?\nDeploy with Docker.',
+    )
+    expect(send.mock.calls[0]![0]).not.toContain('{{budget}}')
   })
 })

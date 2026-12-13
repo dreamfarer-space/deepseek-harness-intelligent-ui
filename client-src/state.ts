@@ -313,9 +313,18 @@ export function useUiState<T>(callId: string | undefined, key: string, initial: 
   return [value, set]
 }
 
+const resetListeners = new Set<() => void>()
+
+/** Register a cleanup hook invoked when {@link resetUiStateMemory} clears in-memory state. */
+export function onResetUiStateMemory(listener: () => void): () => void {
+  resetListeners.add(listener)
+  return () => { resetListeners.delete(listener) }
+}
+
 /** Test hook: forget in-memory state (storage is left alone). */
 export function resetUiStateMemory(): void {
   memory.clear()
   changedAt.clear()
   sharedChangedAt.clear()
+  for (const listener of [...resetListeners]) listener()
 }

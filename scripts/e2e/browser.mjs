@@ -480,6 +480,9 @@ async function checkMultiChoice() {
 
   // Confirm once: both answers are sent together in one message and both Choices lock.
   const callsBeforeSubmit = mock().length
+  const userBubblesBefore = await page.evaluate(() =>
+    document.querySelectorAll('[class*="userRow"] [class*="bubble"], [data-role="user"]').length,
+  )
   await page.evaluate(() => {
     const shell = [...document.querySelectorAll('.diui-tail .diui-shell[data-state=ready]')].find(
       s => s.querySelector('.diui-shell-title')?.textContent === 'Multi-choice setup',
@@ -489,21 +492,26 @@ async function checkMultiChoice() {
   await waitIdle()
   const sent = mock().slice(callsBeforeSubmit)
   const text = sent[0]?.lastText ?? ''
-  const locked = await page.evaluate(() => {
+  const locked = await page.evaluate((beforeCount) => {
     const shell = [...document.querySelectorAll('.diui-tail .diui-shell[data-state=ready]')].find(
       s => s.querySelector('.diui-shell-title')?.textContent === 'Multi-choice setup',
     )
     const fieldsets = [...(shell?.querySelectorAll('.diui-choice fieldset') ?? [])]
-    const transcript = document.body.innerText || ''
+    const bubbles = [...document.querySelectorAll('[class*="userRow"] [class*="bubble"], [data-role="user"]')]
+    const addedTexts = bubbles.slice(beforeCount).map(el => (el.textContent || '').trim())
+    const bothInSameUserMessage = addedTexts.some(msg =>
+      msg.includes('Use Vue 3 with TypeScript.') && msg.includes('Use PostgreSQL.') && !msg.startsWith('Received:'),
+    )
     return {
       submitDisabled: shell?.querySelector('.diui-choice-submit')?.disabled ?? false,
       allFieldsetsDisabled: fieldsets.length === 2 && fieldsets.every(fs => fs.disabled),
-      bothVisibleInTranscript: transcript.includes('Use Vue 3 with TypeScript.') && transcript.includes('Use PostgreSQL.'),
+      newUserBubbles: addedTexts.length,
+      bothInSameUserMessage,
     }
-  })
+  }, userBubblesBefore)
   check('14i. confirming multi-Choice sends BOTH answers together and locks both Choice cards',
     sent.length === 1 && /Use Vue 3 with TypeScript\./.test(text) && /Use PostgreSQL\./.test(text)
-      && locked.submitDisabled && locked.allFieldsetsDisabled && locked.bothVisibleInTranscript,
+      && locked.submitDisabled && locked.allFieldsetsDisabled && locked.bothInSameUserMessage,
     `calls=${callsBeforeSubmit}→${mock().length} text=${JSON.stringify(text.slice(0, 180))} locked=${JSON.stringify(locked)}`)
 }
 
