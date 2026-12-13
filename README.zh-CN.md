@@ -201,6 +201,8 @@ npx deepseek-harness-intelligent-ui doctor      # 只诊断，不做修改
 - **可访问、自适应。** 图表可获得焦点并用键盘查看，树形组件使用 `role=tree`，触屏上控件更大；图表按卡片实际宽度布局，手机上坐标轴文字依然清晰。
 - **`Math` 与 `Mermaid`** 在与组件相同的沙箱中从 CDN 白名单加载，CDN 不可达时显示静态降级；使用[离线资源包](docs/offline-resources.md)可完全离线。
 
+制作实时计算器或筛选器时，在 `Form.props` 中设置 `localOnly: true`，省略 `prompt`、`submitLabel` 和 `sessionTarget`。字段仍会实时更新 `computed` 结果并保留输入。界面不显示提交按钮，按回车也不会发送消息。
+
 ### 选择题与新开会话
 
 `Choice` 显示一个问题、若干选项卡片和两个按钮。**在当前会话中继续**会把选中项的 prompt 作为下一条消息发送；**新开会话**会在同一工作区创建新会话、提交该 prompt 并跳转过去。新会话不会复制当前对话历史，所以每个选项的 prompt 都是自包含的。`Button` 设置 `sessionTarget: "new"` 也能做到同样的事。启动过程是幂等的：双击、失败后重试或刷新页面都不会把任务启动两次。

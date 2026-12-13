@@ -766,8 +766,8 @@ function Form({ props, env, nodeId }: { props: Record<string, any>; env: RenderE
     }
     if (await send(formatFormSubmission(props.title, props.prompt, out))) setDone(true)
   }
-  return (
-    <form className="diui-form" onSubmit={e => { void onSubmit(e) }}>
+  const controls = (
+    <>
       {props.title && <h4 className="diui-form-title">{props.title}</h4>}
       {fields.map((f) => {
         const id = `${uid}-${f.name}`
@@ -866,6 +866,15 @@ function Form({ props, env, nodeId }: { props: Record<string, any>; env: RenderE
           </label>
         )
       })}
+    </>
+  )
+  // Without a form owner, pressing Enter cannot implicitly submit a local control.
+  if (props.localOnly === true) {
+    return <div className="diui-form" role="group" aria-label={props.title}>{controls}</div>
+  }
+  return (
+    <form className="diui-form" onSubmit={e => { void onSubmit(e) }}>
+      {controls}
       <div className="diui-form-actions">
         <button type="submit" className="diui-button" data-variant="primary" disabled={busy || done || env.streaming || !!env.stopped} aria-busy={busy || undefined}>
           {done ? env.t(isNew ? 'session.started' : 'form.submitted') : targetLabel(frozen ? env.t('session.retry') : props.submitLabel ?? env.t('form.submit'), env, isNew)}
