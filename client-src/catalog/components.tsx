@@ -8,18 +8,19 @@ import { fieldInitialValue, type BoundField, type ComputedContext } from './comp
 import { ExtensionBoundary, ExtensionSurface, extensionRenderer } from './extensions.tsx'
 import { BridgeGuard, formatFormSubmission } from '../bridge.ts'
 import type { WidgetPolicy } from '../policy.ts'
-import { getUiState, setUiState, useUiState } from '../state.ts'
+import { getUiState, setPersistentUiState, setUiState, useUiState } from '../state.ts'
 import type { Translate } from '../types/dsh.ts'
 import {
   ChoiceGroup,
+  beginSoloInFlight,
   choiceMemberKey,
-  isMemberInFlight,
+  endSoloInFlight,
   readMemberFrozenBatch,
   resolveChoiceSelection,
   targetLabel,
   useChoiceGroup,
   useChoiceRegistrar,
-  useMemberInFlight,
+  useMemberInFlightState,
   useSend,
   useSessionSend,
   type ChoiceOption,
@@ -399,14 +400,16 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
   // Numeric selections and launch ids preserve existing id-less Choice cards.
   const [picked, setPicked] = useUiState<string | number | null>(env.callId, `${nodeId}:picked`, null)
   const [pickedMulti, setPickedMulti] = useUiState<(string | number)[]>(env.callId, `${nodeId}:pickedMulti`, [])
-  const [done, setDone] = useUiState<SessionTarget | null>(env.callId, `${nodeId}:done`, null)
+  const [done] = useUiState<SessionTarget | null>(env.callId, `${nodeId}:done`, null)
+  const [launchText] = useUiState<string | { text: string; nodeId: string } | undefined>(env.callId, `${nodeId}:launchPrompt`, undefined)
   const [frozenBatchRef] = useUiState<MemberFrozenBatchRef | null>(env.callId, `${nodeId}:frozenBatch`, null)
   const registrar = useChoiceRegistrar()
   const group = useChoiceGroup()
   const memberKey = choiceMemberKey(env.callId, nodeId)
   const groupMember = group?.members.get(memberKey)
   const grouped = groupMember !== undefined
-  const memberInFlight = useMemberInFlight(memberKey)
+  const soloState = useMemberInFlightState(memberKey)
+  const memberInFlight = soloState.inFlight
   const rootRef = useRef<HTMLDivElement & HTMLFormElement>(null)
   useLayoutEffect(() => {
     if (!registrar) return
@@ -428,25 +431,42 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
     promptPayload,
     launchSuffix,
   } = resolveChoiceSelection(props, picked, pickedMulti)
-  const [sendHere, busyHere, noteHere] = useSend(env)
-  const { send: sendNew, busy: busyNew, note: noteNew, frozen } =
-    useSessionSend(env, nodeId, 'new', true, `${nodeId}#${launchSuffix}`)
-  const [last, setLast] = useState<SessionTarget | null>(null)
-  const inFlight = useRef(false)
+  const frozen = launchText !== undefined
+  const busyHere = memberInFlight && soloState.target === 'current'
+  const busyNew = memberInFlight && soloState.target === 'new'
   const uid = useId()
-  const locked = done !== null || externalFrozen || memberInFlight || busyHere || busyNew || env.streaming || !!env.stopped
+  const locked = done !== null || externalFrozen || memberInFlight || env.streaming || !!env.stopped
   const primaryTarget: SessionTarget = frozen || props.sessionTarget === 'new' ? 'new' : 'current'
   const go = async (target: SessionTarget) => {
-    if (inFlight.current || locked || isMemberInFlight(memberKey) || (!hasValidSelection && !frozen)) return
+    if (locked || (!hasValidSelection && !frozen)) return
+    const launchKey = `${nodeId}:launchPrompt`
+    const existingLaunch = getUiState<string | { text: string; nodeId: string }>(env.callId ?? '', launchKey)
     if (target === 'current' && (
-      getUiState(env.callId ?? '', `${nodeId}:launchPrompt`) !== undefined
+      existingLaunch !== undefined
       || readMemberFrozenBatch({ callId: env.callId ?? '', nodeId }) !== undefined
     )) return
-    inFlight.current = true
-    setLast(target)
+    const effectiveTarget: SessionTarget = target === 'new' || existingLaunch !== undefined ? 'new' : 'current'
+    if (!beginSoloInFlight(memberKey, effectiveTarget, env.t('bridge.sending'))) return
     try {
-      if (await (target === 'new' ? sendNew : sendHere)(promptPayload)) setDone(target)
-    } finally { inFlight.current = false }
+      if (effectiveTarget === 'new') {
+        if (!env.sendNewSession) throw new Error(env.t('session.unavailable'))
+        const payload = new BridgeGuard({ policy: env.policy, armDelayMs: 0, minIntervalMs: 0 })
+          .admitPrompt((typeof existingLaunch === 'string' ? existingLaunch : existingLaunch?.text) ?? promptPayload)
+        const actionId = typeof existingLaunch === 'string' ? nodeId : existingLaunch?.nodeId ?? `${nodeId}#${launchSuffix}`
+        if (!setPersistentUiState(env.callId ?? '', launchKey, { text: payload, nodeId: actionId })) {
+          throw new Error(env.t('session.recoveryUnavailable'))
+        }
+        await env.sendNewSession(payload, actionId)
+        setUiState(env.callId ?? '', `${nodeId}:done`, 'new')
+        endSoloInFlight(memberKey, env.t('session.started'))
+      } else {
+        await env.send(promptPayload)
+        setUiState(env.callId ?? '', `${nodeId}:done`, 'current')
+        endSoloInFlight(memberKey, env.t('choice.sent'))
+      }
+    } catch (err) {
+      endSoloInFlight(memberKey, env.t('bridge.failed', { reason: err instanceof Error ? err.message : String(err) }))
+    }
   }
   const toggleMulti = (item: ChoiceOption, i: number) => {
     const key = item.id ?? i
@@ -500,7 +520,7 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
     : props.sessionTarget ? targetLabel(props.submitLabel ?? env.t('choice.continue'), env, primaryTarget === 'new')
     : props.submitLabel ? targetLabel(props.submitLabel, env, false) : env.t('choice.continue')
   const note = done ? env.t(done === 'new' ? 'session.started' : 'choice.sent')
-    : last === 'new' ? noteNew : noteHere
+    : soloState.note
   return (
     <form ref={rootRef} className="diui-choice" onSubmit={event => { event.preventDefault(); void go(primaryTarget) }}>
       {fieldset}

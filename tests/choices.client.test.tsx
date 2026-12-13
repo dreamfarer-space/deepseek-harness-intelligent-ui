@@ -1951,4 +1951,311 @@ describe('Multi-Choice groups (Issue #109)', () => {
     )
     expect(send.mock.calls[0]![0]).not.toContain('{{budget}}')
   })
+
+  // -------------------------------------------------------------------------
+  // PR #125 round-4 review regressions: split-choices shared member in-flight
+  // -------------------------------------------------------------------------
+
+  const longChoiceA = {
+    id: 'sa', type: 'Choice', props: {
+      question: 'Detailed plan A?',
+      options: [
+        { id: 'sa-long', label: 'Full plan A', prompt: 'A'.repeat(2500) },
+        { id: 'sa-short', label: 'Short plan A', prompt: 'Short A.' },
+      ],
+    },
+  }
+  const longChoiceB = {
+    id: 'sb', type: 'Choice', props: {
+      question: 'Detailed plan B?',
+      options: [
+        { id: 'sb-long', label: 'Full plan B', prompt: 'B'.repeat(2500) },
+        { id: 'sb-short', label: 'Short plan B', prompt: 'Short B.' },
+      ],
+    },
+  }
+  const splitTabsTree = (panelChildren = ['sa', 'sb'], extraNodes: unknown[] = []) => ({
+    root: 'tabs',
+    components: [
+      { id: 'tabs', type: 'Tabs', props: { labels: ['Panel 1', 'Panel 2'] }, children: ['panel1', 'panel2'] },
+      { id: 'panel1', type: 'Stack', children: panelChildren },
+      longChoiceA,
+      longChoiceB,
+      ...extraNodes,
+      { id: 'panel2', type: 'Text', props: { text: 'Second tab' } },
+    ],
+  })
+
+  it('keeps an in-flight split Choice locked across Tabs switches and prevents duplicate submission for current and new session targets', async () => {
+    let now = 130_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+    let resolveA!: () => void
+    send.mockImplementationOnce(() => new Promise<void>(resolve => { resolveA = resolve }))
+    render(<RenderView key="split-tab-cur" {...base()} callId="split-tab-cur" phase="result" block={{ ...block(splitTabsTree()), callId: 'split-tab-cur' }} />)
+
+    act(() => host.querySelector<HTMLInputElement>('input[value=sa-long]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=sb-long]')!.click())
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="split-choices"]')!.click())
+
+    const forms = () => [...host.querySelectorAll<HTMLFormElement>('form.diui-choice')]
+    const fieldsets = () => [...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')]
+    const tabBtns = () => [...host.querySelectorAll<HTMLButtonElement>('[role=tab]')]
+
+    // Submit A (stays pending); A locks while B remains editable and independently submittable.
+    await act(async () => { forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.click() })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]![0]).toBe('A'.repeat(2500))
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([true, false])
+    expect(forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.disabled).toBe(true)
+    expect(forms()[1]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.disabled).toBe(false)
+
+    // Switch to Tab 2, wait > 1000ms (past BridgeGuard minInterval), switch back to Tab 1.
+    act(() => { tabBtns()[1]!.click() })
+    expect(host.textContent).toContain('Second tab')
+    now += 2500
+    act(() => { tabBtns()[0]!.click() })
+
+    // A MUST still be locked and blocked from duplicate submission; B remains usable.
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([true, false])
+    const submitA = forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!
+    expect(submitA.disabled).toBe(true)
+    expect(submitA.getAttribute('aria-busy')).toBe('true')
+    await act(async () => {
+      submitA.click()
+      forms()[0]!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+
+    // Resolve A while away on Tab 2 -> returning to Tab 1 shows A permanently locked and B still usable.
+    act(() => { tabBtns()[1]!.click() })
+    await act(async () => { resolveA() })
+    act(() => { tabBtns()[0]!.click() })
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([true, false])
+    expect(forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.textContent).toBe(en['choice.sent'])
+    expect(forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.disabled).toBe(true)
+
+    // Same guarantee for standalone split submission targeting a NEW session across Tabs switch.
+    sendNew.mockClear()
+    let resolveNewA!: () => void
+    sendNew.mockImplementationOnce(() => new Promise<void>(resolve => { resolveNewA = resolve }))
+    render(<RenderView key="split-tab-new" {...base()} callId="split-tab-new" phase="result" block={{ ...block(splitTabsTree()), callId: 'split-tab-new' }} />)
+    act(() => host.querySelector<HTMLInputElement>('input[value=sa-long]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=sb-long]')!.click())
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="split-choices"]')!.click())
+    const newBtnA = [...forms()[0]!.querySelectorAll<HTMLButtonElement>('.diui-choice-actions button')].find(b => b.textContent === en['choice.newSession'])!
+    now += 1500
+    await act(async () => { newBtnA.click() })
+    expect(sendNew).toHaveBeenCalledTimes(1)
+    expect(sendNew).toHaveBeenLastCalledWith('A'.repeat(2500), 'split-tab-new', 'sa#sa-long')
+
+    act(() => { tabBtns()[1]!.click() })
+    now += 2500
+    act(() => { tabBtns()[0]!.click() })
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([true, false])
+    expect(forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.disabled).toBe(true)
+    await act(async () => {
+      forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.click()
+      forms()[0]!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(sendNew).toHaveBeenCalledTimes(1)
+
+    await act(async () => { resolveNewA() })
+    expect(forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.textContent).toBe(en['session.started'])
+    expect(forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.disabled).toBe(true)
+  })
+
+  it('prevents an in-flight split Choice A from being re-combined into a current-session group submission while keeping other Choices usable', async () => {
+    let now = 140_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+    let resolveA!: () => void
+    send.mockImplementationOnce(() => new Promise<void>(resolve => { resolveA = resolve }))
+    render(<RenderView key="split-recombine-cur" {...base()} callId="split-recombine-cur" phase="result" block={{ ...block(splitTabsTree()), callId: 'split-recombine-cur' }} />)
+
+    act(() => host.querySelector<HTMLInputElement>('input[value=sa-long]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=sb-long]')!.click())
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="split-choices"]')!.click())
+
+    const forms = () => [...host.querySelectorAll<HTMLFormElement>('form.diui-choice')]
+    const fieldsets = () => [...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')]
+
+    // Submit A (remains pending).
+    await act(async () => { forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.click() })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]![0]).toBe('A'.repeat(2500))
+
+    // Shorten B while A is still in-flight: A cannot be re-combined with B, while B stays editable & submittable alone.
+    act(() => host.querySelector<HTMLInputElement>('input[value=sb-short]')!.click())
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([true, false])
+    expect(host.querySelector('[data-action="combine-choices"]')).toBeNull()
+    expect(host.querySelector('[data-batch-state=active]')).toBeNull()
+
+    // Submitting B sends ONLY B (never re-sends A).
+    now += 1500
+    await act(async () => { forms()[1]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.click() })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send).toHaveBeenLastCalledWith('Short B.')
+    expect(send.mock.calls[1]![0]).not.toContain('AAA')
+    await act(async () => { resolveA() })
+
+    // With 3 choices [A, B, C]: while A is in-flight, B and C can coordinate and submit ONLY B+C (excluding A).
+    send.mockClear()
+    let resolveA3!: () => void
+    send.mockImplementationOnce(() => new Promise<void>(resolve => { resolveA3 = resolve }))
+    render(<RenderView key="split-recombine-3" {...base()} callId="split-recombine-3" phase="result"
+      block={{ ...block(splitTabsTree(['sa', 'sb', 'c3'], [c3])), callId: 'split-recombine-3' }} />)
+    act(() => host.querySelector<HTMLInputElement>('input[value=sa-long]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=sb-long]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=docker]')!.click())
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="split-choices"]')!.click())
+
+    await act(async () => { host.querySelector<HTMLFormElement>('form.diui-choice')!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.click() })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]![0]).toBe('A'.repeat(2500))
+
+    // Shorten B -> B and C form a 2-item group without A!
+    act(() => host.querySelector<HTMLInputElement>('input[value=sb-short]')!.click())
+    expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('2 / 2 answered')
+    now += 1500
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-batch-state=active] .diui-choice-submit')!.click() })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send).toHaveBeenLastCalledWith(
+      '1. Detailed plan B?\nShort B.\n\n2. Which deployment target?\nDeploy with Docker.',
+    )
+    expect(send.mock.calls[1]![0]).not.toContain('AAA')
+    await act(async () => { resolveA3() })
+  })
+
+  it('prevents an in-flight split Choice A from being sent to a new session while its current-session request is pending', async () => {
+    let now = 150_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+    let resolveA!: () => void
+    send.mockImplementationOnce(() => new Promise<void>(resolve => { resolveA = resolve }))
+    render(<RenderView key="split-cross-target" {...base()} callId="split-cross-target" phase="result" block={{ ...block(splitTabsTree()), callId: 'split-cross-target' }} />)
+
+    act(() => host.querySelector<HTMLInputElement>('input[value=sa-long]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=sb-long]')!.click())
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="split-choices"]')!.click())
+
+    const forms = () => [...host.querySelectorAll<HTMLFormElement>('form.diui-choice')]
+    await act(async () => { forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.click() })
+    expect(send).toHaveBeenCalledTimes(1)
+
+    // Shorten B -> cannot re-combine A into a group to click Start new session, and A's own Start new session button is disabled.
+    act(() => host.querySelector<HTMLInputElement>('input[value=sb-short]')!.click())
+    expect(host.querySelector('[data-action="combine-choices"]')).toBeNull()
+    expect(host.querySelector('[data-batch-state=active]')).toBeNull()
+    const newBtnA = [...forms()[0]!.querySelectorAll<HTMLButtonElement>('.diui-choice-actions button')].find(b => b.textContent === en['choice.newSession'])!
+    expect(newBtnA.disabled).toBe(true)
+    now += 1500
+    await act(async () => { newBtnA.click() })
+    expect(sendNew).not.toHaveBeenCalled()
+
+    // B can still independently start a new session with ONLY B's prompt.
+    const newBtnB = [...forms()[1]!.querySelectorAll<HTMLButtonElement>('.diui-choice-actions button')].find(b => b.textContent === en['choice.newSession'])!
+    expect(newBtnB.disabled).toBe(false)
+    await act(async () => { newBtnB.click() })
+    expect(sendNew).toHaveBeenCalledExactlyOnceWith('Short B.', 'split-cross-target', 'sb#sb-short')
+
+    await act(async () => { resolveA() })
+    expect(forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.textContent).toBe(en['choice.sent'])
+    expect(forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.disabled).toBe(true)
+  })
+
+  it('releases the shared member in-flight lock on failure and allows clean retry (current & new session, including across Tabs switch)', async () => {
+    let now = 160_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+    let rejectA!: (err: Error) => void
+    send.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectA = reject }))
+    render(<RenderView key="split-retry-cur" {...base()} callId="split-retry-cur" phase="result" block={{ ...block(splitTabsTree()), callId: 'split-retry-cur' }} />)
+
+    act(() => host.querySelector<HTMLInputElement>('input[value=sa-long]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=sb-long]')!.click())
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="split-choices"]')!.click())
+
+    const forms = () => [...host.querySelectorAll<HTMLFormElement>('form.diui-choice')]
+    const tabBtns = () => [...host.querySelectorAll<HTMLButtonElement>('[role=tab]')]
+
+    await act(async () => { forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.click() })
+    expect(send).toHaveBeenCalledTimes(1)
+
+    // Switch away while failing -> lock releases and failure note persists when returning.
+    act(() => { tabBtns()[1]!.click() })
+    await act(async () => { rejectA(new Error('offline')) })
+    now += 1500
+    act(() => { tabBtns()[0]!.click() })
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="split-choices"]')!.click())
+
+    expect(forms()[0]!.querySelector<HTMLFieldSetElement>('fieldset')!.disabled).toBe(false)
+    expect(forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.disabled).toBe(false)
+    expect(forms()[0]!.querySelector('[role=status]')!.textContent).toContain('offline')
+
+    await act(async () => { forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.click() })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send).toHaveBeenLastCalledWith('A'.repeat(2500))
+    expect(forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.disabled).toBe(true)
+
+    // New-session failure on split A releases in-flight lock while keeping frozen Retry launch intact.
+    sendNew.mockClear()
+    let rejectNewA!: (err: Error) => void
+    sendNew.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectNewA = reject }))
+    render(<RenderView key="split-retry-new" {...base()} callId="split-retry-new" phase="result" block={{ ...block(splitTabsTree()), callId: 'split-retry-new' }} />)
+    act(() => host.querySelector<HTMLInputElement>('input[value=sa-long]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=sb-long]')!.click())
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="split-choices"]')!.click())
+    const newBtnA = [...forms()[0]!.querySelectorAll<HTMLButtonElement>('.diui-choice-actions button')].find(b => b.textContent === en['choice.newSession'])!
+    now += 1500
+    await act(async () => { newBtnA.click() })
+    expect(sendNew).toHaveBeenCalledTimes(1)
+    await act(async () => { rejectNewA(new Error('offline')) })
+
+    expect(forms()[0]!.querySelector<HTMLFieldSetElement>('fieldset')!.disabled).toBe(true)
+    const retryA = forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!
+    expect(retryA.disabled).toBe(false)
+    expect(retryA.textContent).toContain(en['session.retry'])
+    expect(forms()[0]!.querySelector('[role=status]')!.textContent).toContain('offline')
+
+    now += 1500
+    await act(async () => { retryA.click() })
+    expect(sendNew).toHaveBeenCalledTimes(2)
+    expect(sendNew).toHaveBeenLastCalledWith('A'.repeat(2500), 'split-retry-new', 'sa#sa-long')
+    expect(retryA.disabled).toBe(true)
+  })
+
+  it('submits two oversized answers separately with complete intact payloads under the default 4000-char limit', async () => {
+    let now = 170_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+    const def = { root: 'stack', components: [{ id: 'stack', type: 'Stack', children: ['sa', 'sb'] }, longChoiceA, longChoiceB] }
+    render(<RenderView key="split-both-intact" {...base()} callId="split-both-intact" phase="result" block={{ ...block(def), callId: 'split-both-intact' }} />)
+
+    act(() => host.querySelector<HTMLInputElement>('input[value=sa-long]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=sb-long]')!.click())
+    expect(submitButton().disabled).toBe(true)
+    expect(host.querySelector('[role=status]')!.textContent).toContain('4000')
+    expect(send).not.toHaveBeenCalled()
+
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="split-choices"]')!.click())
+    const forms = () => [...host.querySelectorAll<HTMLFormElement>('form.diui-choice')]
+    const fieldsets = () => [...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')]
+    expect(forms()).toHaveLength(2)
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([false, false])
+
+    await act(async () => { forms()[0]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.click() })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]![0]).toBe('A'.repeat(2500))
+    expect(send.mock.calls[0]![0]).toHaveLength(2500)
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([true, false])
+
+    now += 1500
+    await act(async () => { forms()[1]!.querySelector<HTMLButtonElement>('.diui-choice-submit')!.click() })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[1]![0]).toBe('B'.repeat(2500))
+    expect(send.mock.calls[1]![0]).toHaveLength(2500)
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([true, true])
+    expect(sendNew).not.toHaveBeenCalled()
+  })
 })

@@ -199,6 +199,14 @@ function getActiveInFlight(key: string, memberKeys?: readonly string[]): InFligh
   return undefined
 }
 
+export function soloInFlightKey(memberKey: string): string {
+  return `solo\0${memberKey}`
+}
+
+export function isChoiceSoloInFlight(item: Pick<ChoiceItem, 'callId' | 'nodeId'>): boolean {
+  return inFlightByKey.has(soloInFlightKey(choiceMemberKey(item.callId, item.nodeId)))
+}
+
 export function isMemberInFlight(memberKey: string): boolean {
   for (const entry of inFlightByKey.values()) {
     if (entry.members.has(memberKey)) return true
@@ -212,6 +220,39 @@ export function useMemberInFlight(memberKey: string): boolean {
     void rev
     return isMemberInFlight(memberKey)
   }, [rev, memberKey])
+}
+
+export interface MemberInFlightState {
+  inFlight: boolean
+  target?: SessionTarget
+  note?: string
+}
+
+export function useMemberInFlightState(memberKey: string): MemberInFlightState {
+  const rev = useInFlightRevision()
+  return useMemo(() => {
+    void rev
+    let target: SessionTarget | undefined
+    for (const entry of inFlightByKey.values()) {
+      if (entry.members.has(memberKey)) {
+        target = entry.target
+        break
+      }
+    }
+    return {
+      inFlight: target !== undefined,
+      target,
+      note: statusNotes.get(soloInFlightKey(memberKey)),
+    }
+  }, [rev, memberKey])
+}
+
+export function beginSoloInFlight(memberKey: string, target: SessionTarget, note: string): boolean {
+  return beginInFlight(soloInFlightKey(memberKey), target, [memberKey], note)
+}
+
+export function endSoloInFlight(memberKey: string, finalNote?: string): void {
+  endInFlight(soloInFlightKey(memberKey), finalNote)
 }
 
 function beginInFlight(key: string, target: SessionTarget, memberKeys: readonly string[], note: string): boolean {
@@ -588,9 +629,12 @@ export function readMemberFrozenBatch(item: Pick<ChoiceItem, 'callId' | 'nodeId'
   }
 }
 
-/** True when a Choice is fresh (neither completed, solo-frozen, nor owned by any frozen group batch). */
+/** True when a Choice is fresh (neither completed, solo-frozen, solo-in-flight, nor owned by any frozen group batch). */
 export function isChoiceFreshCandidate(item: Pick<ChoiceItem, 'callId' | 'nodeId'>): boolean {
-  return !isChoiceDone(item) && !isChoiceSoloFrozen(item) && readMemberFrozenBatch(item) === undefined
+  return !isChoiceDone(item)
+    && !isChoiceSoloFrozen(item)
+    && !isChoiceSoloInFlight(item)
+    && readMemberFrozenBatch(item) === undefined
 }
 
 /** Compute selection validity, prompts, and recovery suffix for one Choice node. */
