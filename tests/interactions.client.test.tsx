@@ -96,6 +96,71 @@ describe('catalog interactions and state', () => {
     expect((host.querySelector('.diui-param input[type=range]') as HTMLInputElement).value).toBe('-2')
   })
 
+  it('honors a number field’s fractional step during native form submission', async () => {
+    const send = vi.fn(async () => {})
+    const fields = [{ name: 'radius', label: 'Radius', type: 'number', min: 0, step: 0.5 }]
+    const args = { root: 'f', components: [{ id: 'f', type: 'Form', props: { title: 'Sphere', fields } }] }
+    render(<RenderView {...base(send)} phase="result" block={settled('c1', 'ui_render', args)} />)
+    const input = host.querySelector<HTMLInputElement>('input[type=number]')!
+    act(() => setInputValue(input, '2.25'))
+    expect(input.validity.stepMismatch).toBe(true)
+    await act(async () => { input.form!.requestSubmit() })
+    expect(send).not.toHaveBeenCalled()
+    act(() => setInputValue(input, '2.5'))
+    await act(async () => { input.form!.requestSubmit() })
+    expect(send).toHaveBeenCalledWith('Form "Sphere" submitted:\n{\n  "radius": 2.5\n}')
+  })
+
+  it('rejects an off-step number when min is omitted, using default or zero as the base', async () => {
+    const send = vi.fn(async () => {})
+    const fields = [{ name: 'radius', label: 'Radius', type: 'number', step: 0.5, default: 0.25 }]
+    const args = { root: 'f', components: [{ id: 'f', type: 'Form', props: { title: 'Sphere', fields } }] }
+    render(<RenderView {...base(send)} phase="result" block={settled('c1', 'ui_render', args)} />)
+    const input = host.querySelector<HTMLInputElement>('input[type=number]')!
+    act(() => setInputValue(input, '0.5'))
+    await act(async () => { input.form!.requestSubmit() })
+    expect(send).not.toHaveBeenCalled()
+    act(() => setInputValue(input, '0.75'))
+    await act(async () => { input.form!.requestSubmit() })
+    expect(send).toHaveBeenCalledWith('Form "Sphere" submitted:\n{\n  "radius": 0.75\n}')
+  })
+
+  it('rejects near-step fractional values and tiny scientific-notation mismatches without min', async () => {
+    const cases: Array<{ id: string; step: number; bad: string; good: string; expected: number }> = [
+      { id: 'ns1', step: 1, bad: '1.01', good: '2', expected: 2 },
+      { id: 'ns2', step: 0.5, bad: '2.501', good: '2.5', expected: 2.5 },
+      { id: 'ns3', step: 0.1, bad: '0.101', good: '0.3', expected: 0.3 },
+      { id: 'ns4', step: 1e-13, bad: '0.00000000000015', good: '0.0000000000003', expected: 3e-13 },
+    ]
+    for (const c of cases) {
+      const send = vi.fn(async () => {})
+      const fields = [{ name: 'val', label: 'Val', type: 'number', step: c.step }]
+      const args = { root: 'f', components: [{ id: 'f', type: 'Form', props: { title: 'Exact', fields } }] }
+      render(<RenderView key={c.id} {...base(send)} callId={c.id} phase="result" block={settled(c.id, 'ui_render', args)} />)
+      const input = host.querySelector<HTMLInputElement>('input[type=number]')!
+      act(() => setInputValue(input, c.bad))
+      await act(async () => { input.form!.requestSubmit() })
+      expect(send).not.toHaveBeenCalled()
+      act(() => setInputValue(input, c.good))
+      await act(async () => { input.form!.requestSubmit() })
+      expect(send).toHaveBeenCalledWith(`Form "Exact" submitted:\n{\n  "val": ${c.expected}\n}`)
+    }
+  })
+
+  it('does not put step on a zero step, an omitted step, or a date field', () => {
+    const fields = [
+      { name: 'plain', label: 'Plain', type: 'number' },
+      { name: 'zero', label: 'Zero', type: 'number', step: 0 },
+      { name: 'when', label: 'When', type: 'date', step: 0.5 },
+    ]
+    const args = { root: 'f', components: [{ id: 'f', type: 'Form', props: { fields } }] }
+    render(<RenderView {...base()} phase="result" block={settled('c1', 'ui_render', args)} />)
+    const stepOf = (name: string) => host.querySelector<HTMLInputElement>(`input[name=${name}]`)!.getAttribute('step')
+    expect(stepOf('plain')).toBeNull()
+    expect(stepOf('zero')).toBeNull()
+    expect(stepOf('when')).toBeNull()
+  })
+
   it('keeps form values and the submitted lock across remounts', async () => {
     const send = vi.fn(async () => {})
     const args = { root: 'f', components: [{ id: 'f', type: 'Form', props: { title: 'Sphere', fields: [{ name: 'R', label: 'Radius', type: 'range', min: 0.5, max: 3, step: 0.5, default: 1 }] } }] }
