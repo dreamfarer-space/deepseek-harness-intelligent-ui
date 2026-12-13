@@ -526,6 +526,43 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
 
 interface FieldSpec { name: string; label: string; type: string; options?: string[]; required?: boolean; placeholder?: string; default?: unknown; min?: number; max?: number; step?: number; maxTags?: number; searchable?: boolean; bindKey?: string }
 
+function parseDecimal(value: number): { digits: bigint; scale: number } {
+  const [mantissa = '0', expPart] = String(value).toLowerCase().split('e')
+  const exp = expPart === undefined ? 0 : Number(expPart)
+  const dot = mantissa.indexOf('.')
+  const frac = dot < 0 ? 0 : mantissa.length - dot - 1
+  const digits = BigInt(dot < 0 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1))
+  const scale = frac - exp
+  return scale >= 0
+    ? { digits, scale }
+    : { digits: digits * 10n ** BigInt(-scale), scale: 0 }
+}
+
+/** `min`, otherwise a finite numeric `default`, otherwise 0. Never the live value attribute. */
+function numberStepBase(field: FieldSpec): number {
+  if (typeof field.min === 'number' && Number.isFinite(field.min)) return field.min
+  const fallback = typeof field.default === 'number'
+    ? field.default
+    : typeof field.default === 'string' && field.default.trim() !== ''
+      ? Number(field.default)
+      : NaN
+  return Number.isFinite(fallback) ? fallback : 0
+}
+
+/** True when `value` is base + n·step using exact decimal BigInt arithmetic. */
+function numberMatchesStep(field: FieldSpec, value: number): boolean {
+  const step = field.step
+  if (typeof step !== 'number' || !Number.isFinite(step) || !(step > 0) || !Number.isFinite(value)) return true
+  const b = parseDecimal(numberStepBase(field))
+  const s = parseDecimal(step)
+  const v = parseDecimal(value)
+  const scale = Math.max(b.scale, s.scale, v.scale)
+  const scaleUp = (d: { digits: bigint; scale: number }) => d.digits * 10n ** BigInt(scale - d.scale)
+  const scaledStep = scaleUp(s)
+  if (scaledStep === 0n) return true
+  return (scaleUp(v) - scaleUp(b)) % scaledStep === 0n
+}
+
 function initialValue(f: FieldSpec): unknown {
   return fieldInitialValue(f as BoundField)
 }
@@ -713,7 +750,16 @@ function Form({ props, env, nodeId }: { props: Record<string, any>; env: RenderE
         if (f.type === 'switch' && f.required && v !== true) return
         setOut(f.name, v === true)
       } else if (f.type === 'number' || f.type === 'range') {
-        setOut(f.name, v === '' || v === undefined ? null : Number(v))
+        const n = v === '' || v === undefined ? null : Number(v)
+        if (f.type === 'number' && n !== null && !numberMatchesStep(f, n)) {
+          const el = document.getElementById(`${uid}-${f.name}`)
+          if (el instanceof HTMLInputElement) {
+            el.setCustomValidity(env.t('form.step'))
+            el.reportValidity()
+          }
+          return
+        }
+        setOut(f.name, n)
       } else {
         setOut(f.name, v)
       }
@@ -807,8 +853,9 @@ function Form({ props, env, nodeId }: { props: Record<string, any>; env: RenderE
                 placeholder={f.placeholder}
                 min={f.min}
                 max={f.max}
+                step={f.type === 'number' && f.step !== undefined && f.step > 0 ? f.step : undefined}
                 value={String(v ?? '')}
-                onChange={e => set(f.name, e.target.value)}
+                onChange={e => { e.currentTarget.setCustomValidity(''); set(f.name, e.target.value) }}
               />
             )
         }
