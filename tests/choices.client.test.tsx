@@ -2258,4 +2258,82 @@ describe('Multi-Choice groups (Issue #109)', () => {
     expect(fieldsets().map(fs => fs.disabled)).toEqual([true, true])
     expect(sendNew).not.toHaveBeenCalled()
   })
+
+  it('does not count or submit a single-select Choice whose interpolated prompt resolves to an empty string until valid content is entered', async () => {
+    const def = {
+      root: 'stack',
+      components: [
+        { id: 'stack', type: 'Stack', children: ['form', 'c-dyn', 'c2'] },
+        { id: 'form', type: 'Form', props: { fields: [{ name: 'note', label: 'Note', type: 'text', bindKey: 'note', default: '' }] } },
+        {
+          id: 'c-dyn', type: 'Choice', props: {
+            question: 'Custom answer?',
+            options: [
+              { id: 'custom', label: 'Use note', prompt: '{{note}}' },
+              { id: 'fixed', label: 'Fixed', prompt: 'Use fixed answer.' },
+            ],
+          },
+        },
+        c2,
+      ],
+    }
+    render(<RenderView key="empty-prompt" {...base()} callId="empty-prompt" phase="result" block={{ ...block(def), callId: 'empty-prompt' }} />)
+
+    act(() => host.querySelector<HTMLInputElement>('input[value=custom]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=pg]')!.click())
+    expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('1 / 2 answered')
+    expect(submitButton().disabled).toBe(true)
+    await act(async () => { submitButton().click() })
+    expect(send).not.toHaveBeenCalled()
+
+    // Filling in non-empty content immediately makes the selection valid and submittable.
+    act(() => { setUiState('empty-prompt', 'note', 'Use custom Redis cache.') })
+    expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('2 / 2 answered')
+    expect(submitButton().disabled).toBe(false)
+    await act(async () => { submitButton().click() })
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      '1. Custom answer?\nUse custom Redis cache.\n\n2. Which database?\nUse PostgreSQL.',
+    )
+  })
+
+  it('does not count or submit single-select or multi-select Choices whose interpolated prompt resolves to whitespace only until valid content is entered', async () => {
+    const def = {
+      root: 'stack',
+      components: [
+        { id: 'stack', type: 'Stack', children: ['form', 'c-multi', 'c1'] },
+        { id: 'form', type: 'Form', props: { fields: [{ name: 'extra', label: 'Extra', type: 'text', bindKey: 'extra', default: '   \t\n ' }] } },
+        {
+          id: 'c-multi', type: 'Choice', props: {
+            question: 'Pick options',
+            multiple: true,
+            minSelect: 1,
+            options: [
+              { id: 'blank', label: 'Dynamic note', prompt: '{{extra}}' },
+              { id: 'ok', label: 'Static option', prompt: 'Keep static option.' },
+            ],
+          },
+        },
+        c1,
+      ],
+    }
+    render(<RenderView key="ws-prompt" {...base()} callId="ws-prompt" phase="result" block={{ ...block(def), callId: 'ws-prompt' }} />)
+
+    // Selecting both static and whitespace-only dynamic option -> invalid because one selected prompt trims to empty.
+    act(() => host.querySelector<HTMLInputElement>('input[value=ok]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=blank]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=react]')!.click())
+    expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('1 / 2 answered')
+    expect(submitButton().disabled).toBe(true)
+    await act(async () => { submitButton().click() })
+    expect(send).not.toHaveBeenCalled()
+
+    // Providing non-whitespace content restores 2 / 2 and allows grouped submission.
+    act(() => { setUiState('ws-prompt', 'extra', 'Add structured logging.') })
+    expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('2 / 2 answered')
+    expect(submitButton().disabled).toBe(false)
+    await act(async () => { submitButton().click() })
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      '1. Pick options\nAdd structured logging.\nKeep static option.\n\n2. Which frontend?\nUse React with TypeScript.',
+    )
+  })
 })

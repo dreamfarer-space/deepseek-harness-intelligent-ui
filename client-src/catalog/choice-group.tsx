@@ -624,9 +624,13 @@ export function resolveChoiceSelection(
   const selectedOptions = selectedIndices.map(i => props.options[i]!)
   const minReq = props.minSelect ?? 1
   const maxReq = props.maxSelect ?? props.options.length
+  const hasNonEmptyPrompt = (opt: ChoiceOption | undefined) =>
+    typeof opt?.prompt === 'string' && opt.prompt.trim().length > 0
   const hasValidSelection = isMulti
-    ? (selectedOptions.length >= minReq && selectedOptions.length <= maxReq)
-    : Boolean(option)
+    ? (selectedOptions.length >= minReq
+      && selectedOptions.length <= maxReq
+      && selectedOptions.every(hasNonEmptyPrompt))
+    : hasNonEmptyPrompt(option)
   const promptPayload = isMulti ? selectedOptions.map(o => o.prompt).join('\n\n') : (option?.prompt ?? '')
   const groupPromptPayload = isMulti ? selectedOptions.map(o => o.prompt).join('\n') : (option?.prompt ?? '')
   const launchSuffix = isMulti
