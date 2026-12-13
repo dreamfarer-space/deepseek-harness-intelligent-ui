@@ -526,34 +526,41 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
 
 interface FieldSpec { name: string; label: string; type: string; options?: string[]; required?: boolean; placeholder?: string; default?: unknown; min?: number; max?: number; step?: number; maxTags?: number; searchable?: boolean; bindKey?: string }
 
-function decimalPlaces(value: number): number {
-  if (!Number.isFinite(value)) return 0
-  const [coeff = '', expText] = String(value).toLowerCase().split('e')
-  const exp = expText === undefined ? 0 : Number(expText)
-  const fraction = (coeff.split('.')[1] ?? '').replace(/\D/g, '').length
-  return Math.max(0, fraction - exp)
+function parseDecimal(value: number): { digits: bigint; scale: number } {
+  const [mantissa = '0', expPart] = String(value).toLowerCase().split('e')
+  const exp = expPart === undefined ? 0 : Number(expPart)
+  const dot = mantissa.indexOf('.')
+  const frac = dot < 0 ? 0 : mantissa.length - dot - 1
+  const digits = BigInt(dot < 0 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1))
+  const scale = frac - exp
+  return scale >= 0
+    ? { digits, scale }
+    : { digits: digits * 10n ** BigInt(-scale), scale: 0 }
 }
 
-/** `min`, otherwise a finite `default`, otherwise 0. Never the live value attribute. */
+/** `min`, otherwise a finite numeric `default`, otherwise 0. Never the live value attribute. */
 function numberStepBase(field: FieldSpec): number {
   if (typeof field.min === 'number' && Number.isFinite(field.min)) return field.min
-  const fallback = typeof field.default === 'number' ? field.default : Number(field.default)
+  const fallback = typeof field.default === 'number'
+    ? field.default
+    : typeof field.default === 'string' && field.default.trim() !== ''
+      ? Number(field.default)
+      : NaN
   return Number.isFinite(fallback) ? fallback : 0
 }
 
-/** True when `value` is base + n·step. Integers avoid 0.1/0.3 binary noise. */
+/** True when `value` is base + n·step using exact decimal BigInt arithmetic. */
 function numberMatchesStep(field: FieldSpec, value: number): boolean {
   const step = field.step
-  if (typeof step !== 'number' || !(step > 0) || !Number.isFinite(value)) return true
-  const base = numberStepBase(field)
-  const places = Math.min(12, Math.max(decimalPlaces(base), decimalPlaces(step)) + 2)
-  const scale = 10 ** places
-  const scaledStep = Math.round(step * scale)
-  if (scaledStep === 0) return true
-  const scaledDelta = Math.round((value - base) * scale)
-  const remainder = ((scaledDelta % scaledStep) + scaledStep) % scaledStep
-  const slack = Math.max(1, Math.round(scale * step * 1e-8))
-  return remainder <= slack || scaledStep - remainder <= slack
+  if (typeof step !== 'number' || !Number.isFinite(step) || !(step > 0) || !Number.isFinite(value)) return true
+  const b = parseDecimal(numberStepBase(field))
+  const s = parseDecimal(step)
+  const v = parseDecimal(value)
+  const scale = Math.max(b.scale, s.scale, v.scale)
+  const scaleUp = (d: { digits: bigint; scale: number }) => d.digits * 10n ** BigInt(scale - d.scale)
+  const scaledStep = scaleUp(s)
+  if (scaledStep === 0n) return true
+  return (scaleUp(v) - scaleUp(b)) % scaledStep === 0n
 }
 
 function initialValue(f: FieldSpec): unknown {

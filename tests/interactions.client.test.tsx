@@ -125,6 +125,28 @@ describe('catalog interactions and state', () => {
     expect(send).toHaveBeenCalledWith('Form "Sphere" submitted:\n{\n  "radius": 0.75\n}')
   })
 
+  it('rejects near-step fractional values and tiny scientific-notation mismatches without min', async () => {
+    const cases: Array<{ id: string; step: number; bad: string; good: string; expected: number }> = [
+      { id: 'ns1', step: 1, bad: '1.01', good: '2', expected: 2 },
+      { id: 'ns2', step: 0.5, bad: '2.501', good: '2.5', expected: 2.5 },
+      { id: 'ns3', step: 0.1, bad: '0.101', good: '0.3', expected: 0.3 },
+      { id: 'ns4', step: 1e-13, bad: '0.00000000000015', good: '0.0000000000003', expected: 3e-13 },
+    ]
+    for (const c of cases) {
+      const send = vi.fn(async () => {})
+      const fields = [{ name: 'val', label: 'Val', type: 'number', step: c.step }]
+      const args = { root: 'f', components: [{ id: 'f', type: 'Form', props: { title: 'Exact', fields } }] }
+      render(<RenderView key={c.id} {...base(send)} callId={c.id} phase="result" block={settled(c.id, 'ui_render', args)} />)
+      const input = host.querySelector<HTMLInputElement>('input[type=number]')!
+      act(() => setInputValue(input, c.bad))
+      await act(async () => { input.form!.requestSubmit() })
+      expect(send).not.toHaveBeenCalled()
+      act(() => setInputValue(input, c.good))
+      await act(async () => { input.form!.requestSubmit() })
+      expect(send).toHaveBeenCalledWith(`Form "Exact" submitted:\n{\n  "val": ${c.expected}\n}`)
+    }
+  })
+
   it('does not put step on a zero step, an omitted step, or a date field', () => {
     const fields = [
       { name: 'plain', label: 'Plain', type: 'number' },
