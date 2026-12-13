@@ -108,6 +108,7 @@ export function WidgetView(props: ToolViewProps) {
       {showFrame
         ? (
             <WidgetFrame
+              t={t}
               controlled={props.controlled}
               sessionId={props.sessionId}
               callId={props.callId}

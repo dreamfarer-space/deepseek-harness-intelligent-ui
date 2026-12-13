@@ -911,7 +911,7 @@ await caption('4 · "Explain this surface" sends the current R back to the agent
 const ask = await sphere.frame.$eval('#ask', e => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })
 await moveMouse(fBox.x + ask.x, fBox.y + ask.y, 10)
 await page.mouse.click(fBox.x + ask.x, fBox.y + ask.y)
-const confirmSendSel = '[aria-label="Confirm widget prompt"] button[data-variant="primary"]'
+const confirmSendSel = '.diui-prompt-bar button[data-variant="primary"]'
 await page.waitForSelector(confirmSendSel)
 await scrollIntoView(confirmSendSel)
 await page.click(confirmSendSel)

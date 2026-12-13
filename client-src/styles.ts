@@ -29,7 +29,7 @@ export const STYLES = `
     ${DARK_TOKENS}
   }
 }
-.diui-shell{border:1px solid var(--ui-border);border-radius:var(--ui-radius);overflow:hidden;margin:8px 0;background:var(--ui-bg);max-width:100%;container-type:inline-size;box-shadow:none}
+.diui-shell{border:1px solid var(--ui-border);border-radius:var(--ui-radius);overflow:clip;margin:8px 0;background:var(--ui-bg);max-width:100%;container-type:inline-size;box-shadow:none}
 .diui-shell-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:8px 12px;color:var(--ui-muted);font-size:12px;min-height:32px}
 .diui-shell:has(.diui-shell-body) .diui-shell-head{border-bottom:1px solid var(--ui-border)}
 .diui-shell-icon{color:var(--ui-muted);font-size:13px;line-height:1}
@@ -490,15 +490,18 @@ th[aria-sort] .diui-sort{opacity:1;color:var(--ui-accent)}
 .diui-audio{margin:0;min-width:0;display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid color-mix(in srgb,var(--ui-border) 75%,transparent);border-radius:var(--ui-radius);background:var(--ui-surface)}
 .diui-audio-player{width:100%;height:38px}
 .diui-audio-fallback{display:flex;flex-direction:column;gap:2px;font-size:12.5px;padding:6px 0}
-.diui-prompt-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 12px;border-top:1px solid var(--ui-border);background:color-mix(in srgb,var(--ui-accent) 5%,var(--ui-surface));font-size:12.5px;line-height:1.45;animation:diui-prompt-in .12s ease-out}
+.diui-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+.diui-prompt-bar{position:sticky;bottom:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 12px;border-top:1px solid var(--ui-border);background:color-mix(in srgb,var(--ui-accent) 5%,var(--ui-surface));box-shadow:0 -2px 8px color-mix(in srgb,var(--ui-text) 6%,transparent);font-size:12.5px;line-height:1.45;animation:diui-prompt-in .12s ease-out}
+.diui-prompt-bar:focus-visible{outline:2px solid var(--ui-accent);outline-offset:-2px}
 .diui-shell[data-plain] .diui-prompt-bar{border:1px solid var(--ui-border);border-radius:var(--ui-radius);margin-top:8px}
 .diui-prompt-body{flex:1 1 200px;min-width:0;display:flex;align-items:baseline;gap:6px}
 .diui-prompt-label{flex:none;font-size:11.5px;font-weight:500;color:var(--ui-muted);user-select:none}
 .diui-prompt-text{flex:1 1 auto;min-width:0;color:var(--ui-text);white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow-y:auto}
 .diui-prompt-actions{flex:none;display:inline-flex;align-items:center;gap:6px;margin-left:auto}
-.diui-prompt-actions .diui-button{min-height:26px;padding:2px 10px;font-size:12px}
+.diui-prompt-actions .diui-button{min-height:28px;padding:3px 10px;font-size:12px}
 .diui-prompt-cancel{background:transparent;border-color:transparent;color:var(--ui-muted)}
 .diui-prompt-cancel:hover:not(:disabled){background:var(--ui-bg);border-color:var(--ui-border);color:var(--ui-text)}
+@media (pointer:coarse){.diui-prompt-bar{gap:8px 10px;padding:10px 12px}.diui-prompt-actions{gap:8px}.diui-prompt-actions .diui-button{min-height:44px;min-width:44px;padding:8px 14px;font-size:13px}}
 @keyframes diui-prompt-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.diui-dots i,.diui-skeleton,.diui-shimmer,.diui-photo-img,.diui-gallery-img,.diui-prompt-bar{animation:none}.diui-frame,.diui-progress-bar,.diui-accordion-caret,.diui-switch,.diui-switch-thumb{transition:none}}
 `

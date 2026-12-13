@@ -76,6 +76,29 @@ describe('theme bridge', () => {
     const theme = readTheme()
     expect(theme['--ui-mono']).toBe('"JetBrains Mono", monospace')
   })
+
+  it('detects scoped dark mode from ancestor data-theme or .dark markers', () => {
+    const wrapper = document.createElement('div')
+    wrapper.setAttribute('data-theme', 'dark')
+    const inner = document.createElement('div')
+    wrapper.append(inner)
+    document.body.append(wrapper)
+    try {
+      const theme = readTheme(document, inner)
+      expect(theme['--ui-scheme']).toBe('dark')
+      expect(theme['--ui-bg']).toBe('#151517')
+      expect(theme['--ui-surface']).toBe('#232324')
+      expect(theme['--ui-text']).toBe('#f9fafb')
+      expect(themeCss(theme)).toContain('--ui-text:#f9fafb;')
+      expect(themeCss(theme)).toContain('color-scheme:dark;')
+
+      wrapper.removeAttribute('data-theme')
+      wrapper.classList.add('dark')
+      expect(readTheme(document, inner)['--ui-scheme']).toBe('dark')
+    } finally {
+      wrapper.remove()
+    }
+  })
 })
 
 describe('WCAG 2.2 AA theme palette contrast and SSOT parity', () => {
@@ -113,6 +136,13 @@ describe('WCAG 2.2 AA theme palette contrast and SSOT parity', () => {
       const ratio = contrastRatio(palette['--ui-accent-text']!, palette[bg]!)
       expect(ratio, `${scheme} --ui-accent-text (${palette['--ui-accent-text']}) on ${bg} (${palette[bg]})`).toBeGreaterThanOrEqual(4.5)
     }
+  })
+
+  it.each(schemes)('meets >= 4.5:1 contrast for %s prompt confirmation bar text and muted labels', scheme => {
+    const palette = themePalette(scheme)
+    const barBg = mixHex(palette['--ui-accent']!, palette['--ui-surface']!, 0.05)
+    expect(contrastRatio(palette['--ui-text']!, barBg)).toBeGreaterThanOrEqual(4.5)
+    expect(contrastRatio(palette['--ui-muted']!, barBg)).toBeGreaterThanOrEqual(4.5)
   })
 
   it('keeps .diui styles aligned with THEME_TOKEN_MAP, dark overrides, and --dsh-font-mono fallback', () => {

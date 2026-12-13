@@ -1,11 +1,19 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { contextOf, type ControlledEnv, type ActionRequest } from '../controlled.ts'
 import { BridgeError, BridgeGuard, readFrameMessage } from '../bridge.ts'
+import { en } from '../locales.ts'
 import type { WidgetPolicy } from '../policy.ts'
 import { getUiState, setUiState } from '../state.ts'
 import { onThemeChange, readTheme } from '../theme.ts'
+import type { Translate } from '../types/dsh.ts'
 import { buildFrameDocument, codePayload, schemeOf, themeCss } from './frame.ts'
 import { processPartialHtml } from './partial-html.ts'
+
+const fallbackT: Translate = (key, vars) => {
+  let text: string = en[key]
+  if (vars) for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{${k}}`, String(v))
+  return text
+}
 
 /** Last known height per call, so a re-mounted frame opens at its previous size. */
 const heights = new Map<string, number>()
@@ -35,6 +43,7 @@ export interface WidgetFrameProps extends ControlledEnv {
   persist?: boolean
   /** Bump to rebuild the frame from scratch (manual reload after script errors). */
   generation?: number
+  t?: Translate
   onSending?: (sending: boolean) => void
   onSent?: (ok: boolean, reason?: string) => void
   onErrors?: (errors: readonly string[]) => void
@@ -64,6 +73,10 @@ export function WidgetFrame(props: WidgetFrameProps) {
   const pendingPrompt = useRef(false)
   const promptFlight = useRef(false)
   const promptEpoch = useRef(0)
+  const promptBarRef = useRef<HTMLDivElement>(null)
+  const promptReturnFocus = useRef<HTMLElement | null>(null)
+  const promptTextId = useId()
+  const tr = props.t ?? fallbackT
   /** The widget navigated its frame away; the card must say so. */
   const [strayedNotice, setStrayedNotice] = useState(false)
   const ready = useRef(false)
@@ -148,14 +161,20 @@ export function WidgetFrame(props: WidgetFrameProps) {
     post({ type: 'final', html: p.html, code: codePayload({ jsFunctions: p.jsFunctions, jsExpressions: p.jsExpressions, state: persist ? getUiState(p.callId, 'widget') : undefined }) })
   }
 
-  useEffect(() => onThemeChange(() => {
-    const next = readTheme()
+  const syncTheme = () => {
+    if (!port.current || strayed.current) return
+    const next = readTheme(document, ref.current)
     // DSH mutates <html>/<body> attributes for many reasons; only real token changes are sent.
     if (JSON.stringify(next) === JSON.stringify(theme.current)) return
     theme.current = next
     post({ type: 'theme', css: themeCss(next), scheme: schemeOf(next) })
+  }
+
+  useEffect(() => {
+    syncTheme()
+    return onThemeChange(syncTheme, document, ref.current)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [tok])
+  }, [tok])
 
   // A later load removes the foreign UI. This is only a visual containment
   // signal: an attacker can delay load with an unfinished subresource. Host
@@ -222,6 +241,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
       switch (msg.type) {
         case 'ready':
           ready.current = true
+          syncTheme()
           if (!msg.final) {
             if (p.mode === 'preview') post({ type: 'html', html: processPartialHtml(p.html) })
             else finalize()
@@ -327,6 +347,25 @@ export function WidgetFrame(props: WidgetFrameProps) {
       if (actionEpoch.current === epoch) { pendingAction.current = false; actionFlight.current = false; setAction(undefined) }
     }
   }
+  useEffect(() => {
+    const bar = promptBarRef.current
+    if (!promptReq || !bar) return
+    const active = document.activeElement
+    const fromWidget = !active || active === document.body || active === ref.current || bar.contains(active)
+    if (fromWidget) {
+      promptReturnFocus.current = active instanceof HTMLElement && active !== document.body ? active : ref.current
+      bar.focus({ preventScroll: true })
+    } else {
+      promptReturnFocus.current = null
+    }
+    const rect = bar.getBoundingClientRect()
+    const vh = window.innerHeight || document.documentElement.clientHeight
+    if (vh > 0 && (rect.top < 0 || rect.bottom > vh) && typeof bar.scrollIntoView === 'function') {
+      const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+      bar.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' })
+    }
+  }, [promptReq])
+
   const finishPrompt = async (event: Event, accepted: boolean) => {
     if (!promptReq || !pendingPrompt.current || promptFlight.current) return
     promptFlight.current = true
@@ -349,7 +388,14 @@ export function WidgetFrame(props: WidgetFrameProps) {
       post({ type: 'rpc-result', id, ok: false, error: reason }, source)
     } finally {
       // A rebuilt document may already have staged its own request; leave it.
-      if (promptEpoch.current === epoch) { pendingPrompt.current = false; promptFlight.current = false; setPromptSending(false); setPromptReq(undefined) }
+      if (promptEpoch.current === epoch) {
+        const restore = promptReturnFocus.current
+        promptReturnFocus.current = null
+        if (restore && restore.isConnected && promptBarRef.current?.contains(document.activeElement)) {
+          restore.focus({ preventScroll: true })
+        }
+        pendingPrompt.current = false; promptFlight.current = false; setPromptSending(false); setPromptReq(undefined)
+      }
     }
   }
   return (<>
@@ -373,11 +419,19 @@ export function WidgetFrame(props: WidgetFrameProps) {
         style={{ height }}
         data-mode={props.mode}
       />}
+    <span className="diui-sr-only" role="status" aria-live="polite" aria-atomic="true">
+      {promptReq && pendingPrompt.current
+        ? (promptSending ? tr('bridge.sending') : tr('bridge.promptPending', { text: promptReq.text }))
+        : ''}
+    </span>
     {promptReq && pendingPrompt.current && (
       <div
+        ref={promptBarRef}
         className="diui-prompt-bar"
-        role="group"
-        aria-label="Confirm widget prompt"
+        role="region"
+        aria-label={tr('bridge.confirmPrompt')}
+        aria-describedby={promptTextId}
+        tabIndex={-1}
         onKeyDown={e => {
           if (e.key === 'Escape' && !promptSending) {
             e.preventDefault()
@@ -386,8 +440,8 @@ export function WidgetFrame(props: WidgetFrameProps) {
         }}
       >
         <div className="diui-prompt-body">
-          <span className="diui-prompt-label" aria-hidden="true">↳ Send</span>
-          <span className="diui-prompt-text" data-prompt-text="">{promptReq.text}</span>
+          <span className="diui-prompt-label" aria-hidden="true">↳ {tr('bridge.send')}</span>
+          <span id={promptTextId} className="diui-prompt-text" data-prompt-text="">{promptReq.text}</span>
         </div>
         <div className="diui-prompt-actions">
           <button
@@ -398,7 +452,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
             aria-busy={promptSending || undefined}
             onClick={e => { void finishPrompt(e.nativeEvent, true) }}
           >
-            {promptSending ? 'Sending…' : 'Send'}
+            {promptSending ? tr('bridge.sending') : tr('bridge.send')}
           </button>
           <button
             type="button"
@@ -406,7 +460,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
             disabled={promptSending}
             onClick={e => { void finishPrompt(e.nativeEvent, false) }}
           >
-            Cancel
+            {tr('bridge.cancel')}
           </button>
         </div>
       </div>

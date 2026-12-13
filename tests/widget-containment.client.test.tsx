@@ -11,6 +11,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WidgetFrame } from '../client-src/widget/WidgetFrame.tsx'
 import { DEFAULT_POLICY } from '../client-src/policy.ts'
+import { zh } from '../client-src/locales.ts'
+import type { Translate } from '../client-src/types/dsh.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -322,5 +324,97 @@ describe('widget frame containment', () => {
       await expect(result).rejects.toThrow(/user click/)
       expect(posted.filter((m: any) => m?.type === 'rpc' && m?.method === 'sendPrompt')).toHaveLength(0)
     } finally { dom.window.close() }
+  })
+
+  it('localizes confirmation bar labels, announces via live region, manages focus safely, and scrolls into view when off-screen', async () => {
+    const tZh: Translate = (key, vars) => {
+      let text: string = zh[key]
+      if (vars) for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{${k}}`, String(v))
+      return text
+    }
+    let resolveSend!: () => void
+    const sendPrompt = vi.fn(() => new Promise<void>(r => { resolveSend = r }))
+    renderWidget({ t: tZh, sendPrompt })
+    const frame = frameOf()!
+    const liveRegion = el.querySelector('.diui-sr-only[role="status"][aria-live="polite"]')!
+    expect(liveRegion).toBeTruthy()
+    expect(liveRegion.textContent).toBe('')
+
+    // Simulate focus inside widget iframe before staging prompt
+    frame.tabIndex = 0
+    frame.focus()
+    expect(document.activeElement).toBe(frame)
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
+    const origScroll = Element.prototype.scrollIntoView
+    const scrollSpy = vi.fn()
+    Element.prototype.scrollIntoView = scrollSpy
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.classList.contains('diui-prompt-bar')) {
+        return { top: 900, bottom: 960, left: 0, right: 400, width: 400, height: 60, x: 0, y: 900, toJSON() {} }
+      }
+      return origRect.call(this)
+    }
+    try {
+      act(() => fromFrame(frame, { type: 'rpc', id: 1, method: 'sendPrompt', params: { text: '你好世界' } }))
+      const bar = el.querySelector('.diui-prompt-bar') as HTMLDivElement
+      expect(bar).toBeTruthy()
+      expect(bar.getAttribute('aria-label')).toBe(zh['bridge.confirmPrompt'])
+      const textEl = bar.querySelector('[data-prompt-text]')!
+      expect(bar.getAttribute('aria-describedby')).toBe(textEl.id)
+      const [sendBtn, cancelBtn] = [...bar.querySelectorAll('button')]
+      expect(sendBtn!.textContent).toBe(zh['bridge.send'])
+      expect(cancelBtn!.textContent).toBe(zh['bridge.cancel'])
+      expect(liveRegion.textContent).toContain('你好世界')
+      // Focus moves to the bar container, NOT the Send button (so Enter/Space cannot accidentally confirm)
+      expect(document.activeElement).toBe(bar)
+      expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest' }))
+
+      // Pressing Escape cancels and restores focus to the iframe
+      await act(async () => { bar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      expect(el.querySelector('.diui-prompt-bar')).toBeNull()
+      expect(document.activeElement).toBe(frame)
+      expect(liveRegion.textContent).toBe('')
+
+      // When focus is in an external input, staging must NOT steal focus
+      const extInput = document.createElement('input')
+      document.body.append(extInput)
+      extInput.focus()
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000)
+      try {
+        act(() => fromFrame(frame, { type: 'rpc', id: 2, method: 'sendPrompt', params: { text: 'second' } }))
+        expect(document.activeElement).toBe(extInput)
+        const bar2 = el.querySelector('.diui-prompt-bar') as HTMLDivElement
+        const sendBtn2 = bar2.querySelector('button[data-variant="primary"]') as HTMLButtonElement
+        act(() => { trustedClick(sendBtn2) })
+        expect(sendBtn2.textContent).toBe(zh['bridge.sending'])
+        expect(liveRegion.textContent).toBe(zh['bridge.sending'])
+        await act(async () => { resolveSend() })
+      } finally {
+        extInput.remove()
+      }
+    } finally {
+      Element.prototype.scrollIntoView = origScroll
+      HTMLElement.prototype.getBoundingClientRect = origRect
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('syncs scoped dark theme to iframe on ready handshake', async () => {
+    el.setAttribute('data-theme', 'dark')
+    try {
+      renderWidget()
+      const frame = frameOf()!
+      const port = channelFor(frame)
+      act(() => fromFrame(frame, { type: 'ready', final: true }))
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'theme',
+        scheme: 'dark',
+        css: expect.stringContaining('--ui-text:#f9fafb;'),
+      }))
+    } finally {
+      el.removeAttribute('data-theme')
+    }
   })
 })
