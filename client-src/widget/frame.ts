@@ -15,8 +15,12 @@
  * the finished widget, so there is no blank flash or height jump.
  */
 import { offlinePack, resourceMode } from '../resources.ts'
+import { themeBgRgba } from '../theme.ts'
 import IDIOMORPH_SOURCE from 'idiomorph-source'
 import type { WidgetPolicy } from '../policy.ts'
+
+const DARK_BG_RGBA = JSON.stringify(themeBgRgba('dark'))
+const LIGHT_BG_RGBA = JSON.stringify(themeBgRgba('light'))
 
 export interface FrameInput {
   token: string
@@ -127,7 +131,8 @@ button{cursor:pointer;border:1px solid var(--ui-border);background:var(--ui-surf
 button:hover:not(:disabled){border-color:var(--ui-accent)}
 button:disabled{opacity:.55;cursor:default}
 button[aria-busy=true]{cursor:progress}
-button.primary,button[data-variant=primary]{background:var(--ui-accent);border-color:var(--ui-accent);color:var(--ui-accent-text)}
+button.primary,button[data-variant=primary]{background:var(--ui-text);border-color:var(--ui-text);color:var(--ui-bg)}
+button.primary:hover:not(:disabled),button[data-variant=primary]:hover:not(:disabled){opacity:.88}
 :focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px}
 input,select,textarea{border:1px solid var(--ui-border);background:var(--ui-bg);border-radius:var(--ui-radius);padding:6px 8px;max-width:100%}
 input[type=range]{padding:0;accent-color:var(--ui-accent);border:0;background:transparent}
@@ -228,7 +233,7 @@ const BOOTSTRAP = `
       var c = parseColor(v);
       if (!c) return fallback || v;
       if (c[3] < 1) {
-        var bg = parseColor(UI.css('bg')) || (UI.scheme === 'dark' ? [21, 21, 23, 1] : [255, 255, 255, 1]);
+        var bg = parseColor(UI.css('bg')) || (UI.scheme === 'dark' ? ${DARK_BG_RGBA} : ${LIGHT_BG_RGBA});
         c = [0, 1, 2].map(function(i){ return c[i] * c[3] + bg[i] * (1 - c[3]); });
       }
       return '#' + [0, 1, 2].map(function(i){ return ('0' + Math.round(c[i]).toString(16)).slice(-2); }).join('');

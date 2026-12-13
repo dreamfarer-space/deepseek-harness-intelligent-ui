@@ -45,7 +45,7 @@ export interface MountedRenderer {
 
 const baseCss = [
   'html,body{margin:0;padding:0}',
-  '.diui-remote{padding:8px;background:var(--ui-bg);color:var(--ui-text);font:14px/1.5 var(--ui-font);overflow-wrap:anywhere}',
+  '.diui-remote{padding:8px;background:var(--ui-bg);color:var(--ui-text);font-size:14px;line-height:1.5;font-family:var(--ui-font);overflow-wrap:anywhere}',
   '.diui-remote-title{font-weight:500;margin:0 0 8px;color:var(--ui-text)}',
   '.diui-remote-error{padding:12px;color:var(--ui-error)}',
   '.diui-remote-widget{max-width:100%}',

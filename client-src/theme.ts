@@ -29,6 +29,43 @@ export const THEME_TOKEN_MAP: ReadonlyArray<readonly [string, readonly string[],
   ['--ui-mono', ['--ds-font-family-code', '--dsh-font-mono'], 'ui-monospace, SFMono-Regular, Consolas, monospace', 'ui-monospace, SFMono-Regular, Consolas, monospace'],
 ]
 
+function parseHexRgb(color: string): [number, number, number] | undefined {
+  const m = /^#([0-9a-f]{6})/i.exec(color) ?? /^#([0-9a-f]{3})\b/i.exec(color)
+  if (!m) return undefined
+  const hex = m[1]!.length === 3 ? m[1]!.split('').map(c => c + c).join('') : m[1]!
+  return [
+    parseInt(hex.slice(0, 2), 16),
+    parseInt(hex.slice(2, 4), 16),
+    parseInt(hex.slice(4, 6), 16),
+  ]
+}
+
+function cssVarChain(candidates: readonly string[], fallback: string): string {
+  return candidates.reduceRight((acc, name) => `var(${name},${acc})`, fallback)
+}
+
+/**
+ * Generate `--ui-*` CSS custom property declarations from `THEME_TOKEN_MAP`.
+ * - `'auto'` emits all 13 tokens with `light-dark()` fallbacks where light/dark differ.
+ * - `'light'` emits all 13 tokens with light fallbacks.
+ * - `'dark'` emits dark-scheme overrides (using `darkCandidates` when specified) for tokens that differ in dark mode.
+ */
+export function themeTokenCss(scheme: 'auto' | ThemeScheme = 'auto'): string {
+  const decls: string[] = []
+  for (const [name, candidates, light, darkFallback, darkCandidates] of THEME_TOKEN_MAP) {
+    if (scheme === 'dark') {
+      if (light === darkFallback && !darkCandidates) continue
+      decls.push(`${name}:${cssVarChain(darkCandidates ?? candidates, darkFallback)};`)
+    } else if (scheme === 'light') {
+      decls.push(`${name}:${cssVarChain(candidates, light)};`)
+    } else {
+      const fallback = light === darkFallback ? light : `light-dark(${light},${darkFallback})`
+      decls.push(`${name}:${cssVarChain(candidates, fallback)};`)
+    }
+  }
+  return decls.join('\n  ')
+}
+
 /** Resolve the built-in WCAG 2.2 AA `--ui-*` fallback palette for a scheme. */
 export function themePalette(scheme: ThemeScheme): Record<string, string> {
   const dark = scheme === 'dark'
@@ -40,13 +77,16 @@ export function themePalette(scheme: ThemeScheme): Record<string, string> {
   return out
 }
 
+/** Opaque `[r, g, b, 1]` fallback background for `scheme`, derived from `THEME_TOKEN_MAP`. */
+export function themeBgRgba(scheme: ThemeScheme): [number, number, number, number] {
+  const bg = themePalette(scheme)['--ui-bg'] ?? (scheme === 'dark' ? '#151517' : '#ffffff')
+  const rgb = parseHexRgb(bg)
+  return rgb ? [rgb[0], rgb[1], rgb[2], 1] : (scheme === 'dark' ? [21, 21, 23, 1] : [255, 255, 255, 1])
+}
+
 function luminanceDark(color: string): boolean | undefined {
-  const m = /^#([0-9a-f]{6})/i.exec(color) ?? /^#([0-9a-f]{3})\b/i.exec(color)
-  if (m) {
-    const hex = m[1]!.length === 3 ? m[1]!.split('').map(c => c + c).join('') : m[1]!
-    const [r, g, b] = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16))
-    return 0.299 * r! + 0.587 * g! + 0.114 * b! < 128
-  }
+  const hexRgb = parseHexRgb(color)
+  if (hexRgb) return 0.299 * hexRgb[0] + 0.587 * hexRgb[1] + 0.114 * hexRgb[2] < 128
   const rgb = /rgba?\((\d+)[ ,]+(\d+)[ ,]+(\d+)/.exec(color)
   if (rgb) return 0.299 * +rgb[1]! + 0.587 * +rgb[2]! + 0.114 * +rgb[3]! < 128
   return undefined

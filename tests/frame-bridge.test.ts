@@ -57,6 +57,8 @@ describe('frame runtime', () => {
     const bootstrap = scripts.find(s => s.includes('window.UI'))!
     expect(() => new Function(bootstrap)).not.toThrow()
     expect(bootstrap).toContain('/rgba?\\(([\\d.]+)')
+    expect(bootstrap).toContain('[21,21,23,1]')
+    expect(bootstrap).toContain('[255,255,255,1]')
   })
 
   it('builds the code payload a preview frame is finalized with', () => {

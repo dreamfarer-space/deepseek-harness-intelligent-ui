@@ -1,3 +1,8 @@
+import { themeTokenCss } from './theme.ts'
+
+const AUTO_TOKENS = themeTokenCss('auto')
+const DARK_TOKENS = themeTokenCss('dark')
+
 /**
  * Host-side styles for the tool cards and catalog components. Injected once
  * as a <style> element by the client plugin (removed on unload). All colors
@@ -5,21 +10,10 @@
  */
 export const STYLES = `
 .diui{
-  --ui-bg:var(--dsw-alias-bg-base,light-dark(#ffffff,#151517));
-  --ui-surface:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-1,light-dark(#f5f6f7,#232324)));
-  --ui-text:var(--dsw-alias-label-primary,light-dark(#0f1115,#f9fafb));
-  --ui-muted:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary,light-dark(#595f69,#adb2b8)));
-  --ui-border:var(--dsw-alias-border-l2,var(--dsw-alias-border-l1,light-dark(#00000014,#ffffff14)));
-  --ui-accent:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary,light-dark(#2b5fd9,#7aaaff)));
-  --ui-accent-text:var(--dsw-alias-label-primary-inverted,light-dark(#ffffff,#151517));
-  --ui-success:var(--dsw-alias-state-success-primary,light-dark(#157035,#22c55e));
-  --ui-warning:var(--dsw-alias-state-warn-primary,light-dark(#925200,#f59e0b));
-  --ui-error:var(--dsw-alias-state-error-primary,light-dark(#c41c1c,#f25a5a));
-  --ui-radius:var(--dsw-radius-sm,8px);
-  --ui-font:var(--dsw-font-family,var(--ds-font-family-sans,system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif));
-  --ui-mono:var(--ds-font-family-code,var(--dsh-font-mono,ui-monospace,SFMono-Regular,Consolas,monospace));
+  ${AUTO_TOKENS}
   background:var(--ui-bg);
   color:var(--ui-text);
+  font-family:var(--ui-font);
   font-size:var(--dsh-content-font-size,14px);
   line-height:1.5;
   overflow-wrap:anywhere;
@@ -27,30 +21,12 @@ export const STYLES = `
 }
 :is(:root[style*="color-scheme:dark"],:root[style*="color-scheme: dark"],[data-theme=dark],[data-color-scheme=dark],[data-ds-theme=dark],.dark) .diui,.diui:is([data-theme=dark],[data-color-scheme=dark],[data-ds-theme=dark],.dark){
   color-scheme:dark;
-  --ui-bg:var(--dsw-alias-bg-base,#151517);
-  --ui-surface:var(--dsw-alias-bg-layer-1,#232324);
-  --ui-text:var(--dsw-alias-label-primary,#f9fafb);
-  --ui-muted:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary,#adb2b8));
-  --ui-border:var(--dsw-alias-border-l2,var(--dsw-alias-border-l1,#ffffff14));
-  --ui-accent:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary,#7aaaff));
-  --ui-accent-text:var(--dsw-alias-label-primary-inverted,#151517);
-  --ui-success:var(--dsw-alias-state-success-primary,#22c55e);
-  --ui-warning:var(--dsw-alias-state-warn-primary,#f59e0b);
-  --ui-error:var(--dsw-alias-state-error-primary,#f25a5a);
+  ${DARK_TOKENS}
 }
 @media (prefers-color-scheme:dark){
   :root:not([style*="color-scheme:light"]):not([style*="color-scheme: light"]):not([data-theme=light]):not([data-color-scheme=light]):not([data-ds-theme=light]) .diui:not([data-theme=light]):not([data-color-scheme=light]):not([data-ds-theme=light]){
     color-scheme:dark;
-    --ui-bg:var(--dsw-alias-bg-base,#151517);
-    --ui-surface:var(--dsw-alias-bg-layer-1,#232324);
-    --ui-text:var(--dsw-alias-label-primary,#f9fafb);
-    --ui-muted:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary,#adb2b8));
-    --ui-border:var(--dsw-alias-border-l2,var(--dsw-alias-border-l1,#ffffff14));
-    --ui-accent:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary,#7aaaff));
-    --ui-accent-text:var(--dsw-alias-label-primary-inverted,#151517);
-    --ui-success:var(--dsw-alias-state-success-primary,#22c55e);
-    --ui-warning:var(--dsw-alias-state-warn-primary,#f59e0b);
-    --ui-error:var(--dsw-alias-state-error-primary,#f25a5a);
+    ${DARK_TOKENS}
   }
 }
 .diui-shell{border:1px solid var(--ui-border);border-radius:var(--ui-radius);overflow:hidden;margin:8px 0;background:var(--ui-bg);max-width:100%;container-type:inline-size;box-shadow:none}
