@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Each `## [<version>]` s
 
 ## [Unreleased]
 
+## [0.2.18]
+
 ### English
 
 #### Added
@@ -21,7 +23,7 @@ All notable changes to this project are documented here. Each `## [<version>]` s
 
 #### Fixed
 
-- Coordinated multiple `Choice` cards in the same `ui_render`, `ui_patch`, `ui_compose`, tab panel, or assistant turn (with compatible `sessionTarget`) into a single shared submission so users can answer in any order and confirm once to send all selected answers together instead of dropping the other choices, and updated system guidance to preserve the host's native `ask_user_question` tool for blocking mid-turn clarifying interviews (#109).
+- Coordinated multiple `Choice` cards in the same `ui_render`, `ui_patch`, `ui_compose`, tab panel, or assistant turn (with compatible `sessionTarget`) into a single shared submission so users can answer in any order and confirm once to send all selected answers together instead of dropping the other choices, and updated system guidance to preserve the host's native `ask_user_question` tool for blocking mid-turn clarifying interviews (#125).
 - Enforced a native parent-side confirmation bar below widget iframes for `Bridge.sendPrompt` (requiring a trusted parent click on **Send**, fast-failing non-click calls inside the iframe bootstrap, preventing duplicate overwrites, syncing scoped dark-mode theme tokens into widget frames, and providing localized `en`/`zh` labels, 44px coarse touch targets, sticky positioning, and safe focus/live-region handling) (#121).
 - `Form` number fields now pass positive `step` values to the input and validate fractional steps (such as `2.5` with `step: 0.5`) using exact decimal arithmetic, anchoring an omitted `min` to a finite `default` or `0` (#118).
 - Recognized DSH `0.3.0` structured tool cancellation error codes (`ABORTED`, `ABORTED_BEFORE_DISPATCH`) alongside `interrupted` in `client-src/types/dsh.ts`, and updated E2E Plugin Manager detection to wait dynamically for `[data-plugin-panel]` (#117).
@@ -45,7 +47,7 @@ All notable changes to this project are documented here. Each `## [<version>]` s
 
 #### 修复
 
-- 当同一个 `ui_render`、`ui_patch`、`ui_compose`、标签页或助手回合中出现多个 `sessionTarget` 兼容的 `Choice` 卡片时，自动合并为统一的提交栏：用户可按任意顺序作答并一次确认发送全部已选答案，避免遗漏其余选项；同时更新系统提示，明确回合中阻塞式澄清提问继续使用宿主原生 `ask_user_question` 工具 (#109)。
+- 当同一个 `ui_render`、`ui_patch`、`ui_compose`、标签页或助手回合中出现多个 `sessionTarget` 兼容的 `Choice` 卡片时，自动合并为统一的提交栏：用户可按任意顺序作答并一次确认发送全部已选答案，避免遗漏其余选项；同时更新系统提示，明确回合中阻塞式澄清提问继续使用宿主原生 `ask_user_question` 工具 (#125)。
 - 为 Widget 的 `Bridge.sendPrompt` 增加原生宿主侧确认栏（位于 iframe 下方，发送前必须经过宿主侧可信点击确认，并在 iframe 引导脚本中快速拒绝非点击调用、禁止并发覆盖、向 Widget 同步作用域深色主题 Token，支持中/英文本地化、移动端 44px 触控目标、吸底定位及安全的焦点与无障碍播报管理）(#121)。
 - `Form` 数字输入框现正确透传正数 `step` 属性，并使用精确十进制算术校验小数步长（如 `step: 0.5` 下的 `2.5`）；未设置 `min` 时以有限 `default` 或 `0` 作为基准 (#118)。
 - `client-src/types/dsh.ts` 新增识别 DSH `0.3.0` 结构化工具取消错误码（`ABORTED`、`ABORTED_BEFORE_DISPATCH`），并更新 E2E Plugin Manager 检测逻辑以动态等待 `[data-plugin-panel]` 加载完成 (#117)。
