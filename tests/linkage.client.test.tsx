@@ -148,6 +148,34 @@ describe('shared state pool', () => {
 })
 
 describe('RenderView linkage', () => {
+  it.each(['prompt', 'submitLabel', 'sessionTarget'])('rejects %s on a local-only form', key => {
+    const fields = [{ name: 'n', label: 'N', type: 'number' }]
+    const props = { fields, localOnly: true, [key]: 'current' }
+    const result = validateTree({ root: 'f', components: [{ id: 'f', type: 'Form', props }] })
+    expect(result.errors.join(' ')).toContain(`.${key}: omit for localOnly forms`)
+  })
+
+  it('keeps local-only controls linked across remounts without a submit action', () => {
+    const props = base('local')
+    const tree = {
+      ...DASHBOARD,
+      components: DASHBOARD.components.map(node => node.type === 'Form'
+        ? { ...node, props: { ...node.props, localOnly: true } } : node),
+    }
+    expect(validateTree(tree).ok).toBe(true)
+    const view = <RenderView {...props} phase="result" block={settledView('local', tree)} />
+    render(view)
+    expect(slider().form).toBeNull()
+    expect(host.querySelector('button[type=submit]')).toBeNull()
+    act(() => setInputValue(slider(), '50'))
+    expect(barTitles()).toEqual(['Now · Forecast: 50', 'Half · Forecast: 25'])
+    remount(view)
+    expect(slider().value).toBe('50')
+    expect(progressValue()).toBe('50')
+    expect(props.sendPrompt).not.toHaveBeenCalled()
+    expect(props.sendNewSessionPrompt).not.toHaveBeenCalled()
+  })
+
   it('moves a Progress bar and a formatted text from a bound slider', () => {
     const view = <RenderView {...base('link-1')} phase="result" block={settledView('link-1', DASHBOARD)} />
     render(view)
