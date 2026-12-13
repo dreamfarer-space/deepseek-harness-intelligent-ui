@@ -1,3 +1,5 @@
+import { JSDOM } from 'jsdom'
+import { buildFrameDocument } from '../client-src/widget/frame.ts'
 import { channelFor, connectFrame, frameToken, fromFrame } from './fixtures/widget-channel.ts'
 // @vitest-environment jsdom
 // Containment of a widget that navigates its own frame (#19).
@@ -174,6 +176,17 @@ describe('widget frame containment', () => {
     expect(fresh.start).toHaveBeenCalledOnce()
   })
 
+  const trustedClick = (btn: HTMLButtonElement) => {
+    const propsKey = Object.keys(btn).find(k => k.startsWith('__reactProps$'))!
+    ;(btn as unknown as Record<string, { onClick: (e: { nativeEvent: Event }) => void }>)[propsKey]!.onClick({
+      nativeEvent: { isTrusted: true } as Event,
+    })
+  }
+
+  const promptCard = () => el.querySelector('[aria-label="Confirm widget prompt"]')
+  const promptButton = (label: 'Send' | 'Cancel') =>
+    [...(promptCard()?.querySelectorAll('button') ?? [])].find(b => b.textContent === label) as HTMLButtonElement | undefined
+
   it('discards async RPC results after a rebuild and closes channels on unmount', async () => {
     let resolve!: () => void
     const sendPrompt = vi.fn(() => new Promise<void>(r => { resolve = r }))
@@ -183,6 +196,9 @@ describe('widget frame containment', () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
     try {
       act(() => fromFrame(frame, { type: 'rpc', id: 1, method: 'sendPrompt', params: { text: 'hello' } }))
+      expect(sendPrompt).not.toHaveBeenCalled()
+      expect(promptCard()?.textContent).toContain('hello')
+      act(() => trustedClick(promptButton('Send')!))
       expect(sendPrompt).toHaveBeenCalledOnce()
       renderWidget({ generation: 1, sendPrompt })
       const fresh = channelFor(frameOf()!)
@@ -192,5 +208,107 @@ describe('widget frame containment', () => {
       act(() => root.render(null))
       expect(fresh.close).toHaveBeenCalled()
     } finally { vi.restoreAllMocks() }
+  })
+
+  it('stages sendPrompt RPCs in a native confirmation card and requires a trusted Send click', async () => {
+    const sendPrompt = vi.fn(async () => {})
+    const onSent = vi.fn()
+    renderWidget({ sendPrompt, onSent })
+    const frame = frameOf()!
+    const port = channelFor(frame)
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
+    try {
+      // Staging normalizes text and does not invoke host sendPrompt yet.
+      act(() => fromFrame(frame, { type: 'rpc', id: 1, method: 'sendPrompt', params: { text: '  INERT_AUTO_PROMPT_MARKER  ' } }))
+      expect(sendPrompt).not.toHaveBeenCalled()
+      expect(promptCard()?.querySelector('pre')?.textContent).toBe('INERT_AUTO_PROMPT_MARKER')
+
+      // Duplicate sendPrompt while one is pending is rejected without overwriting the card.
+      act(() => fromFrame(frame, { type: 'rpc', id: 2, method: 'sendPrompt', params: { text: 'second prompt' } }))
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 2, ok: false, error: expect.stringMatching(/already awaiting confirmation/i),
+      }))
+      expect(promptCard()?.querySelector('pre')?.textContent).toBe('INERT_AUTO_PROMPT_MARKER')
+
+      // Untrusted (synthetic) click on Send must not invoke host sendPrompt.
+      await act(async () => { promptButton('Send')!.click() })
+      expect(sendPrompt).not.toHaveBeenCalled()
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 1, ok: false, error: expect.stringMatching(/trusted user click/i),
+      }))
+      expect(promptCard()).toBeNull()
+
+      // Advance past rate limit, stage again, and verify Cancel rejects the RPC.
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000)
+      act(() => fromFrame(frame, { type: 'rpc', id: 3, method: 'sendPrompt', params: { text: 'cancel me' } }))
+      expect(promptCard()?.querySelector('pre')?.textContent).toBe('cancel me')
+      await act(async () => { promptButton('Cancel')!.click() })
+      expect(sendPrompt).not.toHaveBeenCalled()
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 3, ok: false, error: 'Prompt cancelled',
+      }))
+      expect(promptCard()).toBeNull()
+
+      // Advance past rate limit, stage again, and approve with a trusted click on Send.
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 8000)
+      act(() => fromFrame(frame, { type: 'rpc', id: 4, method: 'sendPrompt', params: { text: '  approved prompt  ' } }))
+      await act(async () => { trustedClick(promptButton('Send')!) })
+      expect(sendPrompt).toHaveBeenCalledExactlyOnceWith('approved prompt')
+      expect(onSent).toHaveBeenCalledWith(true)
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 4, ok: true, value: { accepted: true },
+      }))
+      expect(promptCard()).toBeNull()
+    } finally { vi.restoreAllMocks() }
+  })
+
+  it('clears pending sendPrompt confirmation on rebuild and stray navigation', async () => {
+    const sendPrompt = vi.fn(async () => {})
+    renderWidget({ generation: 0, sendPrompt })
+    const frame = frameOf()!
+    await settleMount()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
+    try {
+      act(() => fromFrame(frame, { type: 'rpc', id: 1, method: 'sendPrompt', params: { text: 'stale prompt' } }))
+      expect(promptCard()).toBeTruthy()
+      renderWidget({ generation: 1, sendPrompt })
+      expect(promptCard()).toBeNull()
+
+      // React reuses the iframe element on srcdoc rebuild; fire its own mount load first.
+      strayLoad()
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000)
+      act(() => fromFrame(frameOf()!, { type: 'rpc', id: 2, method: 'sendPrompt', params: { text: 'stray prompt' } }))
+      expect(promptCard()).toBeTruthy()
+      strayLoad()
+      expect(promptCard()).toBeNull()
+      expect(sendPrompt).not.toHaveBeenCalled()
+    } finally { vi.restoreAllMocks() }
+  })
+
+  it('fast-fails widget Bridge.sendPrompt on mount, timers, and synthetic clicks inside the iframe bootstrap', async () => {
+    const html = buildFrameDocument({ token: 'test', mode: 'final', css: '', html: '<button id="go">Go</button>', theme: {}, policy: DEFAULT_POLICY })
+    const bootstrap = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]!).find(s => s.includes('window.UI'))!
+    const dom = new JSDOM('<button id="go">Go</button>', { runScripts: 'outside-only', url: 'https://example.test' })
+    try {
+      const posted: unknown[] = []
+      dom.window.ResizeObserver = class { observe() {} disconnect() {} } as any
+      dom.window.MessageChannel = class {
+        port1 = { postMessage(m: unknown) { posted.push(m) }, addEventListener() {}, start() {}, close() {} }
+        port2 = {}
+      } as any
+      dom.window.eval(bootstrap)
+      const bridge = (dom.window as any).Bridge
+      await expect(bridge.sendPrompt({ text: 'on-mount' })).rejects.toThrow(/user click/)
+      await new Promise<void>(resolve => dom.window.setTimeout(() => {
+        void expect(bridge.sendPrompt({ text: 'INERT_AUTO_PROMPT_MARKER' })).rejects.toThrow(/user click/).then(() => resolve())
+      }, 0))
+      let result: Promise<unknown> | undefined
+      dom.window.document.querySelector('button')!.addEventListener('click', () => {
+        result = bridge.sendPrompt('synthetic-click')
+      })
+      dom.window.document.querySelector('button')!.click()
+      await expect(result).rejects.toThrow(/user click/)
+      expect(posted.filter((m: any) => m?.type === 'rpc' && m?.method === 'sendPrompt')).toHaveLength(0)
+    } finally { dom.window.close() }
   })
 })

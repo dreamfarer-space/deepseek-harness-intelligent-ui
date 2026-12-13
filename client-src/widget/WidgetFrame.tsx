@@ -59,6 +59,10 @@ export function WidgetFrame(props: WidgetFrameProps) {
   const actionFlight = useRef(false)
   const actionEpoch = useRef(0)
   const [actionStatus, setActionStatus] = useState('')
+  const [promptReq, setPromptReq] = useState<{ id: number; text: string; source: MessagePort } | undefined>(undefined)
+  const pendingPrompt = useRef(false)
+  const promptFlight = useRef(false)
+  const promptEpoch = useRef(0)
   /** The widget navigated its frame away; the card must say so. */
   const [strayedNotice, setStrayedNotice] = useState(false)
   const ready = useRef(false)
@@ -116,12 +120,17 @@ export function WidgetFrame(props: WidgetFrameProps) {
     actionEpoch.current++
     setAction(undefined)
     setActionStatus('')
+    pendingPrompt.current = false
+    promptFlight.current = false
+    promptEpoch.current++
+    setPromptReq(undefined)
     setStrayedNotice(false)
     return () => {
       port.current?.close()
       port.current = null
       ready.current = false
       actionEpoch.current++
+      promptEpoch.current++
     }
   }, [srcDoc])
 
@@ -158,6 +167,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
     port.current?.close()
     port.current = null
     actionEpoch.current++
+    promptEpoch.current++
     ready.current = false
     finalized.current = false
     errors.current = []
@@ -165,6 +175,9 @@ export function WidgetFrame(props: WidgetFrameProps) {
     setAction(undefined)
     pendingAction.current = false
     actionFlight.current = false
+    setPromptReq(undefined)
+    pendingPrompt.current = false
+    promptFlight.current = false
     live.current.onErrors?.([])
   }
 
@@ -238,11 +251,11 @@ export function WidgetFrame(props: WidgetFrameProps) {
       try {
         if (!finalized.current || p.mode !== 'final') throw new BridgeError('unavailable', 'the widget is still generating')
         if (method === 'sendPrompt') {
+          if (pendingPrompt.current) throw new BridgeError('unavailable', 'A prompt is already awaiting confirmation')
           const text = guard.admitPrompt(params.text)
-          p.onSending?.(true)
-          try { await p.sendPrompt(text) } finally { p.onSending?.(false) }
-          p.onSent?.(true)
-          reply({ type: 'rpc-result', id, ok: true, value: { accepted: true } })
+          pendingPrompt.current = true
+          setPromptReq({ id, text, source })
+          // Generated code never receives authority to send. A native host control below does.
         } else if (method === 'readData') {
           if (!p.controlled) throw new Error('Data binding unavailable')
           const entry = p.controlled.readData(contextOf(p), params.dataRef)
@@ -311,7 +324,39 @@ export function WidgetFrame(props: WidgetFrameProps) {
       if (actionEpoch.current === epoch) { pendingAction.current = false; actionFlight.current = false; setAction(undefined) }
     }
   }
+  const finishPrompt = async (event: Event, accepted: boolean) => {
+    if (!promptReq || !pendingPrompt.current || promptFlight.current) return
+    promptFlight.current = true
+    const epoch = promptEpoch.current
+    const { id, text, source } = promptReq
+    const p = live.current
+    try {
+      if (!accepted) throw new Error('Prompt cancelled')
+      if (event.isTrusted !== true) throw new Error('Explicit trusted user click required')
+      p.onSending?.(true)
+      try { await p.sendPrompt(text) } finally { p.onSending?.(false) }
+      if (promptEpoch.current !== epoch) return
+      p.onSent?.(true)
+      post({ type: 'rpc-result', id, ok: true, value: { accepted: true } }, source)
+    } catch (err) {
+      if (promptEpoch.current !== epoch) return
+      const reason = err instanceof Error ? err.message : String(err)
+      p.onSent?.(false, reason)
+      post({ type: 'rpc-result', id, ok: false, error: reason }, source)
+    } finally {
+      // A rebuilt document may already have staged its own request; leave it.
+      if (promptEpoch.current === epoch) { pendingPrompt.current = false; promptFlight.current = false; setPromptReq(undefined) }
+    }
+  }
   return (<>
+    {promptReq && pendingPrompt.current && <div className="diui-card" role="group" aria-label="Confirm widget prompt">
+      <strong>Send message from widget?</strong>
+      <pre className="diui-code" style={{ whiteSpace: 'pre-wrap' }}>{promptReq.text}</pre>
+      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+        <button type="button" className="diui-button" data-variant="primary" onClick={e => { void finishPrompt(e.nativeEvent, true) }}>Send</button>
+        <button type="button" className="diui-button" onClick={e => { void finishPrompt(e.nativeEvent, false) }}>Cancel</button>
+      </div>
+    </div>}
     {action && pendingAction.current && <div className="diui-card" role="group" aria-label="Requested action">
       <strong>{action.request.actionId}</strong><pre className="diui-code">{JSON.stringify(action.request.args, null, 2)}</pre>
       <button type="button" className="diui-button" onClick={e => { void finishAction(e.nativeEvent, true) }}>Run action</button>

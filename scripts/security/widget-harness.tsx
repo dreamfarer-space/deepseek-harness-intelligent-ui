@@ -11,10 +11,11 @@ const api = window as any
 api.widgetMount = (extra = {}) => {
   flushSync(() => root.render(null))
   api.promptPending = false
+  api.sentPrompts = []
   props = {
     callId: 'audit', mode: 'final', title: 'Audit widget', policy: { ...DEFAULT_POLICY, cdn: [] },
     css: '', html: '<p id="x">widget</p>', generation: 0, persist: false,
-    sendPrompt: () => new Promise<void>(resolve => { api.promptPending = true; api.resolvePrompt = resolve }),
+    sendPrompt: text => new Promise<void>(resolve => { api.sentPrompts.push(text); api.promptPending = true; api.resolvePrompt = resolve }),
     ...extra,
   }
   flushSync(() => root.render(<WidgetFrame {...props} />))
