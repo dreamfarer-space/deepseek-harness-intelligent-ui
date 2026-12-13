@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { BridgeGuard } from '../bridge.ts'
-import { DEFAULT_POLICY, policyFromMeta } from '../policy.ts'
+import { PENDING_POLICY, policyFromMeta } from '../policy.ts'
 import { HeadButton, Placeholder, Problem, Shell, useThrottled } from '../shell.tsx'
 import { parseArgs, scanPartialObject } from '../stream/partial-json.ts'
 import { useStashOnDrop } from '../interrupted.ts'
@@ -84,7 +84,7 @@ export function RenderView(props: ToolViewProps) {
   const bindings = useMemo(() => collectBindings(tree?.nodes.values() ?? [], tree?.root), [tree])
   const computedSpecs = useMemo(() => [tree?.computed ?? []], [tree])
   const computed = useComputedContext(props.callId, bindings, computedSpecs)
-  const policy = useMemo(() => meta === undefined ? DEFAULT_POLICY : policyFromMeta(meta), [meta])
+  const policy = useMemo(() => meta === undefined ? PENDING_POLICY : policyFromMeta(meta), [meta])
   const guard = useMemo(() => new BridgeGuard({ policy, armDelayMs: 0, minIntervalMs: 1000 }), [policy])
   const [sending, setSending] = useState(false)
   // A later ui_patch shows this UI's newer version; this copy becomes a pointer.

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { BridgeGuard } from '../bridge.ts'
-import { DEFAULT_POLICY, policyFromMeta } from '../policy.ts'
+import { PENDING_POLICY, policyFromMeta } from '../policy.ts'
 import { HeadButton, Placeholder, Problem, Shell, useThrottled } from '../shell.tsx'
 import { usePartialArguments } from '../stream/args.ts'
 import { useStashOnDrop } from '../interrupted.ts'
@@ -151,7 +151,7 @@ export function ComposeView(props: ToolViewProps) {
   }, [bindings, live])
   const computed = useComputedContext(props.callId, shared, computedSpecs)
   const meta = block?.meta
-  const policy = useMemo(() => meta === undefined ? DEFAULT_POLICY : policyFromMeta(meta), [meta])
+  const policy = useMemo(() => meta === undefined ? PENDING_POLICY : policyFromMeta(meta), [meta])
   const guard = useMemo(() => new BridgeGuard({ policy, armDelayMs: 0, minIntervalMs: 1000 }), [policy])
   const [sending, setSending] = useState(false)
   const [copied, setCopied] = useState(false)

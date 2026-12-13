@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { BridgeGuard, formatFormSubmission, readFrameMessage } from '../client-src/bridge.ts'
-import { DEFAULT_POLICY, policyFromMeta } from '../client-src/policy.ts'
+import { DEFAULT_POLICY, PENDING_POLICY, policyFromMeta } from '../client-src/policy.ts'
 import { buildFrameDocument, codePayload, contentSecurityPolicy, escapeForRawText, jsonForScript, safeOrigins } from '../client-src/widget/frame.ts'
 
 const theme = { '--ui-text': '#111', '--ui-bad': 'x', '--ui-evil': 'red;}</style><script>' }
@@ -85,6 +85,8 @@ describe('bridge guard', () => {
     expect(() => guard.admitLink('http://ok.dev')).toThrow(/https/)
     expect(() => guard.admitLink('https://evil.dev')).toThrow(/not an allowed origin/)
     expect(guard.admitLink('https://ok.dev/a?b=1')).toBe('https://ok.dev/a?b=1')
+    const pendingGuard = new BridgeGuard({ policy: PENDING_POLICY, armDelayMs: 0 })
+    expect(() => pendingGuard.admitLink('https://ok.dev/a')).toThrow(/not allowed/)
   })
 
   it('reads only well-formed messages carrying the frame token', () => {
@@ -103,7 +105,12 @@ describe('bridge guard', () => {
   it('formats form submissions and reads policy meta defensively', () => {
     expect(formatFormSubmission('Trip', undefined, { days: 3 })).toBe('Form "Trip" submitted:\n{\n  "days": 3\n}')
     expect(formatFormSubmission(undefined, 'Plan it:', {})).toBe('Plan it:\n{}')
-    expect(policyFromMeta(undefined)).toBe(DEFAULT_POLICY)
+    expect(policyFromMeta(undefined)).toBe(PENDING_POLICY)
+    expect(policyFromMeta(null)).toBe(PENDING_POLICY)
+    expect(policyFromMeta({ ok: true })).toBe(PENDING_POLICY)
+    expect(policyFromMeta({ policy: null })).toBe(PENDING_POLICY)
+    expect(policyFromMeta({ policy: [] })).toBe(PENDING_POLICY)
+    expect(policyFromMeta({ policy: 'bad' })).toBe(PENDING_POLICY)
     expect(policyFromMeta({ policy: { maxHeight: 900, cdn: 'x' } })).toMatchObject({ maxHeight: 900, cdn: DEFAULT_POLICY.cdn })
   })
 })

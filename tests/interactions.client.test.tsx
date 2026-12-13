@@ -49,7 +49,7 @@ function setInputValue(el: HTMLInputElement, value: string) {
 }
 
 const settled = (callId: string, name: string, args: unknown) => ({
-  kind: 'tool-result' as const, callId, call: { name, argsRaw: JSON.stringify(args) }, content: [], isError: false, meta: { ok: true },
+  kind: 'tool-result' as const, callId, call: { name, argsRaw: JSON.stringify(args) }, content: [], isError: false, meta: { ok: true, policy: {} },
 })
 
 const button = (label: string) => [...host.querySelectorAll('button')].find(b => b.textContent === label)
@@ -241,22 +241,30 @@ describe('catalog interactions and state', () => {
 })
 
 describe('widget lifecycle', () => {
-  it('finalizes the streaming preview frame in place instead of rebuilding it', async () => {
+  it('keeps preview mode during start and transitions cleanly to final on result', async () => {
     const raw = JSON.stringify(WIDGET)
     const props = { ...base(), toolName: 'ui_render_widget', callId: 'w5' }
     render(<WidgetView {...props} phase="preparing" block={{ phase: 'preparing', callId: 'w5' }} useToolCallArgumentsPartial={() => raw.slice(0, raw.indexOf('"jsFunctions"'))} />)
     await act(async () => { await new Promise(r => setTimeout(r, 150)) })
     const frame = host.querySelector('iframe')!
-    const doc = frame.getAttribute('srcdoc')
+    const doc = frame.getAttribute('srcdoc')!
     expect(frame.dataset.mode).toBe('preview')
+    expect(doc).not.toContain('id="ui-code"')
+    expect(doc).not.toContain('https://esm.sh')
     const posted = channelFor(frame).postMessage
     await act(async () => { fromFrame(frame, { type: 'ready', final: false }) })
     expect(posted.mock.calls.at(-1)![0]).toMatchObject({ type: 'html', html: '<div id="c">wave</div>' })
     render(<WidgetView {...props} phase="start" block={{ phase: 'start', callId: 'w5', argsRaw: raw }} useToolCallArgumentsPartial={() => ''} />)
     expect(host.querySelector('iframe')).toBe(frame)
     expect(frame.getAttribute('srcdoc')).toBe(doc)
+    expect(frame.dataset.mode).toBe('preview')
+    expect(posted.mock.calls.some(([m]: [Record<string, unknown>]) => m.type === 'final')).toBe(false)
+    render(<WidgetView {...props} phase="result" block={settled('w5', 'ui_render_widget', WIDGET)} useToolCallArgumentsPartial={() => ''} />)
+    expect(host.querySelector('iframe')).toBe(frame)
     expect(frame.dataset.mode).toBe('final')
-    expect(posted.mock.calls.at(-1)![0]).toMatchObject({ type: 'final', html: WIDGET.html, code: { functions: WIDGET.jsFunctions, expressions: WIDGET.jsExpressions } })
+    const finalDoc = frame.getAttribute('srcdoc')!
+    expect(finalDoc).toContain('id="ui-code"')
+    expect(finalDoc).toContain(WIDGET.jsFunctions)
   })
 
   it('ignores messages without the frame token or from another window', async () => {

@@ -122,20 +122,26 @@ describe('WidgetView', () => {
     expect(frame.getAttribute('srcdoc')).not.toContain('id="ui-code"')
   })
 
-  it('renders the final sandboxed document with code and keeps it across start→result', () => {
+  it('stays in preview during start and transitions to the final sandboxed document on result', () => {
     const argsRaw = JSON.stringify(WIDGET)
     const props = { ...base(), toolName: 'ui_render_widget', callId: 'w3' }
     render(<WidgetView {...props} phase="start" block={{ phase: 'start', callId: 'w3', argsRaw }} />)
     const first = host.querySelector('iframe')!
-    const doc = first.getAttribute('srcdoc')!
-    expect(first.dataset.mode).toBe('final')
-    expect(doc).toContain('<div id="ui-root"><div id="c">wave</div></div>')
-    expect(doc).toContain('function draw(){}')
-    expect(doc).not.toContain('allow-same-origin')
+    const previewDoc = first.getAttribute('srcdoc')!
+    expect(first.dataset.mode).toBe('preview')
+    expect(previewDoc).not.toContain('id="ui-code"')
+    expect(previewDoc).not.toContain('function draw(){}')
+    expect(previewDoc).not.toContain('https://esm.sh')
+    expect(previewDoc).not.toContain('allow-same-origin')
     render(<WidgetView {...props} phase="result" block={{ kind: 'tool-result', callId: 'w3', call: { name: 'ui_render_widget', argsRaw }, content: [], isError: false, meta: { ok: true, policy: { cdn: ['https://esm.sh', 'https://cdn.jsdelivr.net', 'https://unpkg.com'], allowNetwork: false, maxHeight: 2400, sendPromptMaxChars: 4000, openLinkOrigins: [] } } }} />)
     const second = host.querySelector('iframe')!
+    const finalDoc = second.getAttribute('srcdoc')!
     expect(second).toBe(first)
-    expect(second.getAttribute('srcdoc')).toBe(doc)
+    expect(second.dataset.mode).toBe('final')
+    expect(finalDoc).toContain('<div id="ui-root"><div id="c">wave</div></div>')
+    expect(finalDoc).toContain('function draw(){}')
+    expect(finalDoc).toContain('https://esm.sh')
+    expect(finalDoc).not.toContain('allow-same-origin')
   })
 
   it('shows refused widgets as a problem', () => {

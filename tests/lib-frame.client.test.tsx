@@ -242,7 +242,7 @@ describe('catalog Mermaid LibFrame loading state', () => {
       },
       content: [],
       isError: false,
-      meta: { ok: true },
+      meta: { ok: true, policy: {} },
     })
 
     act(() => {

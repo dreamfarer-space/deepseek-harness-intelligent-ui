@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { DEFAULT_POLICY, policyFromMeta } from '../policy.ts'
+import { PENDING_POLICY, policyFromMeta } from '../policy.ts'
 import { HeadButton, Placeholder, Problem, Shell, useFlash, useThrottled } from '../shell.tsx'
 import { parseArgs, scanPartialObject } from '../stream/partial-json.ts'
 import { useStashOnDrop } from '../interrupted.ts'
@@ -38,7 +38,7 @@ export function WidgetView(props: ToolViewProps) {
     // Cut-off arguments (stopped generation): salvage the prefix.
     return { args: settledRaw ? fromPartial(settledRaw) : undefined, full: false }
   }, [props.phase, streamed, settledRaw])
-  const policy = useMemo(() => props.phase === 'result' ? policyFromMeta(props.block.meta) : DEFAULT_POLICY,
+  const policy = useMemo(() => props.phase === 'result' ? policyFromMeta(props.block.meta) : PENDING_POLICY,
     [props.phase, props.phase === 'result' ? props.block.meta : undefined])
   const [flash, setFlash] = useFlash()
   const [sending, setSending] = useState(false)
@@ -57,9 +57,11 @@ export function WidgetView(props: ToolViewProps) {
     )
   }
 
-  // A complete argument object runs as the final widget, even if the turn was stopped afterwards.
-  const complete = full && !!args
-  if (props.phase !== 'preparing' && !stopped && !complete) {
+  // Final execution is gated on a settled, non-stopped Host result so unvalidated
+  // jsFunctions/jsExpressions never run during preparing, start, or interrupted flows.
+  const hasFullArgs = full && !!args
+  const complete = props.phase === 'result' && !stopped && hasFullArgs
+  if (props.phase !== 'preparing' && !stopped && !hasFullArgs) {
     return <Shell kind="widget" title={title} state="error"><Problem t={t} message={t('widget.malformed')} /></Shell>
   }
 

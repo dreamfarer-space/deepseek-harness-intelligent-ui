@@ -7,6 +7,8 @@ export interface WidgetPolicy {
   maxHeight: number
   sendPromptMaxChars: number
   openLinkOrigins: readonly string[]
+  /** When false, `openLink` is denied until a valid Host `meta.policy` arrives. */
+  allowOpenLink?: boolean
   /** Host-approved raster tile provider for Map; null draws the offline outline. */
   mapTiles: MapTiles | null
   /** False in the offline bundle: Image/Gallery/Video show placeholders, never fetch. */
@@ -17,7 +19,20 @@ export interface WidgetPolicy {
 
 export interface MapTiles { url: string; attribution: string; maxZoom: number }
 
-/** Used while a call is still streaming (no result meta yet) and for malformed meta. */
+/** Fail-closed policy used before Host `meta.policy` arrives or when meta is missing/malformed. */
+export const PENDING_POLICY: WidgetPolicy = Object.freeze({
+  cdn: [],
+  allowNetwork: false,
+  maxHeight: 2400,
+  sendPromptMaxChars: 4000,
+  openLinkOrigins: [],
+  allowOpenLink: false,
+  mapTiles: null,
+  allowMedia: false,
+  mediaOrigins: [],
+})
+
+/** Default field values for a valid Host `meta.policy` object when legacy fields are omitted. */
 export const DEFAULT_POLICY: WidgetPolicy = Object.freeze({
   cdn: ['https://esm.sh', 'https://cdn.jsdelivr.net', 'https://unpkg.com'],
   allowNetwork: false,
@@ -33,12 +48,14 @@ const strings = (v: unknown): string[] | undefined =>
   Array.isArray(v) && v.every(x => typeof x === 'string') ? v as string[] : undefined
 
 /**
- * Read `meta.policy` defensively; every field falls back to the default.
+ * Read `meta.policy` defensively; returns `PENDING_POLICY` (fail closed) whenever
+ * `meta` or `meta.policy` is absent or malformed, while preserving explicit
+ * Host-supplied values when `meta.policy` is valid.
  * @param meta - persisted `result.meta` (any shape).
  */
 export function policyFromMeta(meta: unknown): WidgetPolicy {
   const p = (meta && typeof meta === 'object' ? (meta as Record<string, unknown>).policy : undefined) as Record<string, unknown> | undefined
-  if (!p || typeof p !== 'object') return DEFAULT_POLICY
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return PENDING_POLICY
   const num = (v: unknown, d: number) => typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d
   return {
     cdn: strings(p.cdn) ?? DEFAULT_POLICY.cdn,
@@ -46,6 +63,7 @@ export function policyFromMeta(meta: unknown): WidgetPolicy {
     maxHeight: num(p.maxHeight, DEFAULT_POLICY.maxHeight),
     sendPromptMaxChars: num(p.sendPromptMaxChars, DEFAULT_POLICY.sendPromptMaxChars),
     openLinkOrigins: strings(p.openLinkOrigins) ?? DEFAULT_POLICY.openLinkOrigins,
+    ...(p.allowOpenLink === false ? { allowOpenLink: false } : {}),
     // A replayed online policy cannot reopen network access in the offline bundle.
     mapTiles: resourceMode === 'offline' ? null : mapTilesFrom(p.mapTiles),
     allowMedia: resourceMode !== 'offline' && (typeof p.allowMedia === 'boolean' ? p.allowMedia : DEFAULT_POLICY.allowMedia),
