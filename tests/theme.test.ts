@@ -161,9 +161,14 @@ describe('WCAG 2.2 AA theme palette contrast and SSOT parity', () => {
     expect(stylesSrc).not.toContain('--ds-font-family-code')
     expect(stylesSrc).not.toContain('--dsh-font-mono')
 
-    const stylesPrimary = /\.diui-button\[data-variant=primary\][^{]*\{([^}]+)\}/.exec(STYLES)?.[1]?.trim()
+    const stylesPrimary = /\.diui-button\[data-variant=primary\](?!:)[^{]*\{([^}]+)\}/.exec(STYLES)?.[1]?.trim()
     const framePrimary = /button\.primary,button\[data-variant=primary\]\{([^}]+)\}/.exec(BASE_CSS)?.[1]?.trim()
     expect(stylesPrimary).toBe('background:var(--ui-text);border-color:var(--ui-text);color:var(--ui-bg)')
     expect(framePrimary).toBe(stylesPrimary)
+
+    const stylesPrimaryHover = /\.diui-button\[data-variant=primary\]:hover:not\(:disabled\)[^{]*\{([^}]+)\}/.exec(STYLES)?.[1]?.trim()
+    const framePrimaryHover = /button\.primary:hover:not\(:disabled\),button\[data-variant=primary\]:hover:not\(:disabled\)\{([^}]+)\}/.exec(BASE_CSS)?.[1]?.trim()
+    expect(stylesPrimaryHover).toBe('background:var(--ui-text);border-color:var(--ui-text);opacity:.88')
+    expect(framePrimaryHover).toBe(stylesPrimaryHover)
   })
 })

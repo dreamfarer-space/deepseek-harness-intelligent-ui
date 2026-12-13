@@ -509,12 +509,12 @@ h3{font-size:16px}
 p{margin:0 0 .75em}
 a{color:var(--ui-accent)}
 button,input,select,textarea{font:inherit;color:inherit}
-button{cursor:pointer;border:1px solid var(--ui-border);background:var(--ui-surface);border-radius:var(--ui-radius);padding:6px 12px;transition:border-color .15s,background .15s}
+button{cursor:pointer;border:1px solid var(--ui-border);background:var(--ui-surface);border-radius:var(--ui-radius);padding:6px 12px;transition:border-color .15s,background .15s,opacity .15s}
 button:hover:not(:disabled){border-color:var(--ui-accent)}
 button:disabled{opacity:.55;cursor:default}
 button[aria-busy=true]{cursor:progress}
 button.primary,button[data-variant=primary]{background:var(--ui-text);border-color:var(--ui-text);color:var(--ui-bg)}
-button.primary:hover:not(:disabled),button[data-variant=primary]:hover:not(:disabled){opacity:.88}
+button.primary:hover:not(:disabled),button[data-variant=primary]:hover:not(:disabled){background:var(--ui-text);border-color:var(--ui-text);opacity:.88}
 :focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px}
 input,select,textarea{border:1px solid var(--ui-border);background:var(--ui-bg);border-radius:var(--ui-radius);padding:6px 8px;max-width:100%}
 input[type=range]{padding:0;accent-color:var(--ui-accent);border:0;background:transparent}

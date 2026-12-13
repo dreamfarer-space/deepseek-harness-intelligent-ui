@@ -158,10 +158,27 @@ function runStaticSourceAudit() {
   if (!rendererSrc.includes('themePalette') && !rendererSrc.includes('readTheme') && rendererSrc.includes("'--ui-bg':")) {
     tokenDiscrepancies.push({ token: 'renderer-vars', kind: 'duplicated_token_map', detail: 'renderer-src/index.tsx hardcodes light/dark --ui-* fallbacks separately from client-src/theme.ts' })
   }
-  const stylesPrimary = /\.diui-button\[data-variant=primary\][^{]*\{([^}]+)\}/.exec(generatedStyles)?.[1] ?? ''
-  const framePrimary = /button\.primary,button\[data-variant=primary\]\{([^}]+)\}/.exec(frameSrc)?.[1] ?? ''
-  if (stylesPrimary && framePrimary && stylesPrimary.trim() !== framePrimary.trim()) {
-    tokenDiscrepancies.push({ token: 'primary-button', kind: 'primary_button_mismatch', detail: `styles.ts primary button (${stylesPrimary.trim()}) differs from widget/frame.ts (${framePrimary.trim()})` })
+  const stylesPrimary = /\.diui-button\[data-variant=primary\](?!:)[^{]*\{([^}]+)\}/.exec(generatedStyles)?.[1]?.trim() ?? ''
+  const framePrimary = /button\.primary,button\[data-variant=primary\]\{([^}]+)\}/.exec(frameSrc)?.[1]?.trim() ?? ''
+  if (!stylesPrimary || !framePrimary) {
+    tokenDiscrepancies.push({
+      token: 'primary-button',
+      kind: 'primary_button_missing',
+      detail: `primary button rule missing (${!stylesPrimary ? 'styles.ts' : ''}${!stylesPrimary && !framePrimary ? ' and ' : ''}${!framePrimary ? 'widget/frame.ts' : ''})`,
+    })
+  } else if (stylesPrimary !== framePrimary) {
+    tokenDiscrepancies.push({ token: 'primary-button', kind: 'primary_button_mismatch', detail: `styles.ts primary button (${stylesPrimary}) differs from widget/frame.ts (${framePrimary})` })
+  }
+  const stylesPrimaryHover = /\.diui-button\[data-variant=primary\]:hover:not\(:disabled\)[^{]*\{([^}]+)\}/.exec(generatedStyles)?.[1]?.trim() ?? ''
+  const framePrimaryHover = /button\.primary:hover:not\(:disabled\),button\[data-variant=primary\]:hover:not\(:disabled\)\{([^}]+)\}/.exec(frameSrc)?.[1]?.trim() ?? ''
+  if (!stylesPrimaryHover || !framePrimaryHover) {
+    tokenDiscrepancies.push({
+      token: 'primary-button-hover',
+      kind: 'primary_button_hover_missing',
+      detail: `primary button :hover:not(:disabled) rule missing (${!stylesPrimaryHover ? 'styles.ts' : ''}${!stylesPrimaryHover && !framePrimaryHover ? ' and ' : ''}${!framePrimaryHover ? 'widget/frame.ts' : ''})`,
+    })
+  } else if (stylesPrimaryHover !== framePrimaryHover) {
+    tokenDiscrepancies.push({ token: 'primary-button-hover', kind: 'primary_button_hover_mismatch', detail: `styles.ts primary button :hover:not(:disabled) (${stylesPrimaryHover}) differs from widget/frame.ts (${framePrimaryHover})` })
   }
 
   // 2. Dead CSS selector scan (.diui-* in styles.ts vs client-src/ + renderer-src/)
