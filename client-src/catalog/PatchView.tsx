@@ -9,6 +9,7 @@ import { patchedUiOf } from '../turn.ts'
 import { argsRawOf, interrupted, refused, resultText, type ToolViewProps } from '../types/dsh.ts'
 import { useLatestUiVersion } from '../versions.ts'
 import { renderNode, type RenderEnv } from './components.tsx'
+import { ChoiceGroup } from './choice-group.tsx'
 import { collectBindings, useComputedContext } from './computed-context.ts'
 import { useLiveScope } from './live-scope.ts'
 import { indexNodes } from './RenderView.tsx'
@@ -92,7 +93,7 @@ export function PatchView(props: ToolViewProps) {
     computed,
     policy,
     sendNewSession: props.sendNewSessionPrompt && ui
-      ? async (text, nodeId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), ui.uiId, nodeId) }
+      ? async (text, nodeId, uiId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), uiId ?? ui.uiId, nodeId) }
       : undefined,
     send: async (text) => { await props.sendPrompt(guard.admitPrompt(text)) },
   }), [props.controlled, props.sessionId, nodes, t, ui, computed, policy, props.sendNewSessionPrompt, props.sendPrompt, guard])
@@ -123,9 +124,20 @@ export function PatchView(props: ToolViewProps) {
   if (latest && latest.version > ui.version) {
     return <Shell kind="render" title={title} state="ready" status={t('patch.superseded', { version: latest.version })} />
   }
+  const rendered = <div className="diui-render">{renderNode(ui.root, env)}</div>
   return (
     <Shell kind="render" title={title} state="ready" status={t('patch.version', { version: ui.version })}>
-      <div className="diui-render">{renderNode(ui.root, env)}</div>
+      <ChoiceGroup
+        scope="surface"
+        storageCallId={ui.uiId}
+        streaming={false}
+        t={t}
+        policy={policy}
+        send={env.send}
+        sendNewSession={env.sendNewSession}
+      >
+        {rendered}
+      </ChoiceGroup>
     </Shell>
   )
 }

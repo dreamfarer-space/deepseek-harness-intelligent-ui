@@ -6,6 +6,7 @@ import { parseArgs, scanPartialObject } from '../stream/partial-json.ts'
 import { useStashOnDrop } from '../interrupted.ts'
 import { argsRawOf, interrupted, refused, resultText, type ToolViewProps } from '../types/dsh.ts'
 import { renderNode, type RenderEnv, type UiNode } from './components.tsx'
+import { ChoiceGroup } from './choice-group.tsx'
 import { collectBindings, useComputedContext } from './computed-context.ts'
 import { usePartialArguments } from '../stream/args.ts'
 import { useLatestUiVersion } from '../versions.ts'
@@ -104,7 +105,7 @@ export function RenderView(props: ToolViewProps) {
     computed,
     policy,
     sendNewSession: settled && props.sendNewSessionPrompt
-      ? async (text, nodeId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), props.callId, nodeId) }
+      ? async (text, nodeId, uiId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), uiId ?? props.callId, nodeId) }
       : undefined,
     send: settled
       ? async (text) => { await props.sendPrompt(guard.admitPrompt(text)) }
@@ -129,6 +130,7 @@ export function RenderView(props: ToolViewProps) {
     setSending(true)
     try { await props.sendPrompt(t('prompt.regenerateUi', { title })) } catch { /* the composer shows failures */ } finally { setSending(false) }
   }
+  const content = tree?.root !== undefined ? <div className="diui-render">{renderNode(tree.root, env)}</div> : null
   return (
     <Shell
       kind="render"
@@ -137,8 +139,21 @@ export function RenderView(props: ToolViewProps) {
       notice={stopped ? (interrupted(block!) ? t('render.stopped') : t('render.failed')) : undefined}
       actions={stopped ? <HeadButton label={t('action.regenerate')} disabled={sending} onClick={() => { void regenerate() }} /> : undefined}
     >
-      {tree?.root !== undefined
-        ? <div className="diui-render">{renderNode(tree.root, env)}</div>
+      {content
+        ? (
+            <ChoiceGroup
+              scope="surface"
+              storageCallId={props.callId ?? ''}
+              streaming={env.streaming}
+              stopped={stopped}
+              t={t}
+              policy={policy}
+              send={env.send}
+              sendNewSession={env.sendNewSession}
+            >
+              {content}
+            </ChoiceGroup>
+          )
         : stopped
           ? <Problem t={t} message={t('render.nothingToShow')} detail={block ? resultText(block) : undefined} />
           : <Placeholder messages={[]} fallback={t('render.generating')} />}

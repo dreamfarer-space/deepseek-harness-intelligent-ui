@@ -1,4 +1,4 @@
-import { memo, useId, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { memo, useId, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { newRequestId, projectData } from '../../src/controlled/runtime.js'
 import { contextOf, type ControlledEnv, type DataRef } from '../controlled.ts'
 import { componentEntry, validateProps, validateComponentVersion } from '../../src/catalog/catalog.js'
@@ -10,6 +10,24 @@ import { BridgeGuard, formatFormSubmission } from '../bridge.ts'
 import type { WidgetPolicy } from '../policy.ts'
 import { getUiState, setPersistentUiState, setUiState, useUiState } from '../state.ts'
 import type { Translate } from '../types/dsh.ts'
+import {
+  ChoiceGroup,
+  beginSoloInFlight,
+  choiceMemberKey,
+  endSoloInFlight,
+  readMemberFrozenBatch,
+  resolveChoiceSelection,
+  targetLabel,
+  useChoiceGroup,
+  useChoiceRegistrar,
+  useMemberInFlightState,
+  useSend,
+  useSessionSend,
+  type ChoiceOption,
+  type ChoiceProps,
+  type MemberFrozenBatchRef,
+  type SessionTarget,
+} from './choice-group.tsx'
 import { Chart, formatNumber, type ChartProps } from './Chart.tsx'
 import { Inline } from './inline.tsx'
 import { LibFrame } from './LibFrame.tsx'
@@ -37,7 +55,7 @@ export interface RenderEnv extends ControlledEnv {
   t: Translate
   /** Send an interaction; resolves/rejects with the bridge outcome. */
   send: (text: string) => Promise<void>
-  sendNewSession?: (text: string, nodeId: string) => Promise<void>
+  sendNewSession?: (text: string, nodeId: string, uiId?: string) => Promise<void>
   /** Tool call id: interaction state (tabs, sort, form values, sliders) persists under it. */
   callId?: string
   /**
@@ -122,7 +140,7 @@ function Component({ node, env, children }: { node: UiNode; env: RenderEnv; chil
       return <div className="diui-grid" style={{ ['--diui-cols' as string]: Math.round(p.columns), ...(gap !== undefined ? { gap } : {}) }}>{children}</div>
     }
     case 'Tabs':
-      return <Tabs labels={p.labels} env={env} nodeId={node.id}>{children}</Tabs>
+      return <Tabs labels={p.labels} env={env} nodeId={node.id} childIds={node.children}>{children}</Tabs>
     case 'Text': {
       const Tag = p.variant === 'title' ? 'h2' : p.variant === 'heading' ? 'h4' : 'p'
       return <Tag className="diui-text" data-variant={p.variant ?? 'body'} data-tone={p.tone ?? 'default'}><Inline text={p.text} /></Tag>
@@ -270,12 +288,13 @@ function alignOf(a: unknown): string | undefined {
   return a === 'start' ? 'flex-start' : a === 'end' ? 'flex-end' : typeof a === 'string' ? a : undefined
 }
 
-function Tabs(props: { labels: string[]; children: ReactNode[]; env: RenderEnv; nodeId: string }) {
+function Tabs(props: { labels: string[]; children: ReactNode[]; env: RenderEnv; nodeId: string; childIds?: string[] }) {
   const [active, setActive] = useUiState(props.env.callId, `${props.nodeId}:tab`, 0)
   const uid = useId()
   const list = useRef<HTMLDivElement>(null)
   const count = Math.min(props.labels.length, Math.max(1, props.children.length))
   const index = Math.min(active, count - 1)
+  const panelRootId = props.childIds?.[index]
   // WAI-ARIA tabs: arrows/Home/End move and activate; only the active tab is in the tab order.
   const onKey = (e: KeyboardEvent) => {
     const next = e.key === 'ArrowRight' ? index + 1 : e.key === 'ArrowLeft' ? index - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? count - 1 : undefined
@@ -285,6 +304,11 @@ function Tabs(props: { labels: string[]; children: ReactNode[]; env: RenderEnv; 
     setActive(i)
     list.current?.querySelectorAll<HTMLButtonElement>('[role=tab]')[i]?.focus()
   }
+  const activePanel = props.children[index]
+  // Key tab batch recovery by stable panel root ID (falls back to position only when absent).
+  const tabGroupId = panelRootId
+    ? `tabs:${props.nodeId}:panel:${panelRootId}:$choiceGroup`
+    : `tabs:${props.nodeId}:${index}:$choiceGroup`
   return (
     <div className="diui-tabs">
       <div className="diui-tablist" role="tablist" ref={list} onKeyDown={onKey}>
@@ -304,63 +328,24 @@ function Tabs(props: { labels: string[]; children: ReactNode[]; env: RenderEnv; 
           </button>
         ))}
       </div>
-      <div className="diui-tabpanel" role="tabpanel" id={`${uid}-panel`} aria-labelledby={`${uid}-tab-${index}`}>{props.children[index]}</div>
+      <div className="diui-tabpanel" role="tabpanel" id={`${uid}-panel`} aria-labelledby={`${uid}-tab-${index}`}>
+        <ChoiceGroup
+          key={tabGroupId}
+          scope="tab"
+          storageCallId={props.env.callId ?? ''}
+          groupNodeId={tabGroupId}
+          streaming={props.env.streaming}
+          stopped={props.env.stopped}
+          t={props.env.t}
+          policy={props.env.policy}
+          send={props.env.send}
+          sendNewSession={props.env.sendNewSession}
+        >
+          {activePanel}
+        </ChoiceGroup>
+      </div>
     </div>
   )
-}
-
-function useSend(env: RenderEnv, newSession = false): [(text: string) => Promise<boolean>, boolean, string | undefined] {
-  const [busy, setBusy] = useState(false)
-  const [note, setNote] = useState<string | undefined>(undefined)
-  // A ref, not state: a second click in the same frame must already see the send in flight.
-  const inFlight = useRef(false)
-  const send = async (text: string) => {
-    if (inFlight.current) return false
-    inFlight.current = true
-    setBusy(true)
-    setNote(env.t('bridge.sending'))
-    try {
-      await env.send(text)
-      setNote(env.t(newSession ? 'session.started' : 'bridge.sent'))
-      return true
-    } catch (err) {
-      setNote(env.t('bridge.failed', { reason: err instanceof Error ? err.message : String(err) }))
-      return false
-    } finally {
-      inFlight.current = false
-      setBusy(false)
-    }
-  }
-  return [send, busy, note]
-}
-
-type SessionTarget = 'current' | 'new'
-
-/** New-session forms/choices keep the first confirmed payload across retries and patches. */
-function useSessionSend(env: RenderEnv, nodeId: string, target?: SessionTarget, freeze = false, launchNodeId = nodeId) {
-  const key = `${nodeId}:launchPrompt`
-  const [launchText] = useUiState<string | { text: string; nodeId: string } | undefined>(env.callId, key, undefined)
-  const isNew = target === 'new' || (freeze && launchText !== undefined)
-  const [send, busy, note] = useSend({
-    ...env,
-    send: async text => {
-      const frozen = freeze ? getUiState<string | { text: string; nodeId: string }>(env.callId ?? '', key) : undefined
-      if (target !== 'new' && frozen === undefined) return env.send(text)
-      if (!env.sendNewSession) throw new Error(env.t('session.unavailable'))
-      // Validate before freezing; the surface still applies its own admission/rate guard.
-      const payload = new BridgeGuard({ policy: env.policy, armDelayMs: 0, minIntervalMs: 0 }).admitPrompt((typeof frozen === 'string' ? frozen : frozen?.text) ?? text)
-      const actionId = typeof frozen === 'string' ? nodeId : frozen?.nodeId ?? launchNodeId
-      if (freeze && !setPersistentUiState(env.callId ?? '', key, { text: payload, nodeId: actionId })) {
-        throw new Error(env.t('session.recoveryUnavailable'))
-      }
-      await env.sendNewSession(payload, actionId)
-    },
-  }, isNew)
-  return { send, busy, note, isNew, frozen: freeze && launchText !== undefined }
-}
-
-function targetLabel(label: string, env: RenderEnv, isNew: boolean) {
-  return `${label} · ${env.t(isNew ? 'session.targetNew' : 'session.targetCurrent')}`
 }
 
 function ActionButton(props: { label: string; prompt: string; variant?: string; sessionTarget?: SessionTarget; env: RenderEnv; nodeId: string }) {
@@ -411,57 +396,77 @@ function FollowUpCard({ props, env, nodeId }: { props: Record<string, any>; env:
   )
 }
 
-interface ChoiceOption { id?: string; label: string; description?: string; prompt: string }
-interface ChoiceProps {
-  question: string
-  options: ChoiceOption[]
-  recommended?: string
-  submitLabel?: string
-  sessionTarget?: SessionTarget
-  multiple?: boolean
-  minSelect?: number
-  maxSelect?: number
-  variant?: 'cards' | 'chips'
-}
-
 function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; nodeId: string }) {
   // Numeric selections and launch ids preserve existing id-less Choice cards.
   const [picked, setPicked] = useUiState<string | number | null>(env.callId, `${nodeId}:picked`, null)
   const [pickedMulti, setPickedMulti] = useUiState<(string | number)[]>(env.callId, `${nodeId}:pickedMulti`, [])
-  const [done, setDone] = useUiState<SessionTarget | null>(env.callId, `${nodeId}:done`, null)
-  const isMulti = props.multiple === true
-  const index = props.options.findIndex((option, i) => typeof picked === 'string' ? option.id === picked : i === picked)
-  const option = props.options[index]
-  const multiKeys = Array.isArray(pickedMulti) ? pickedMulti : []
-  const selectedIndices = props.options.flatMap((opt, i) => (
-    multiKeys.some(k => typeof k === 'string' ? opt.id === k : i === k) ? [i] : []
-  ))
-  const selectedOptions = selectedIndices.map(i => props.options[i]!)
-  const minReq = props.minSelect ?? 1
-  const maxReq = props.maxSelect ?? props.options.length
-  const hasValidSelection = isMulti
-    ? (selectedOptions.length >= minReq && selectedOptions.length <= maxReq)
-    : Boolean(option)
-  const launchSuffix = isMulti
-    ? selectedOptions.map((o, idx) => o.id ?? selectedIndices[idx]).join('+')
-    : String(option?.id ?? index)
-  const [sendHere, busyHere, noteHere] = useSend(env)
-  const { send: sendNew, busy: busyNew, note: noteNew, frozen } =
-    useSessionSend(env, nodeId, 'new', true, `${nodeId}#${launchSuffix}`)
-  const [last, setLast] = useState<SessionTarget | null>(null)
-  const inFlight = useRef(false)
+  const [done] = useUiState<SessionTarget | null>(env.callId, `${nodeId}:done`, null)
+  const [launchText] = useUiState<string | { text: string; nodeId: string } | undefined>(env.callId, `${nodeId}:launchPrompt`, undefined)
+  const [frozenBatchRef] = useUiState<MemberFrozenBatchRef | null>(env.callId, `${nodeId}:frozenBatch`, null)
+  const registrar = useChoiceRegistrar()
+  const group = useChoiceGroup()
+  const memberKey = choiceMemberKey(env.callId, nodeId)
+  const groupMember = group?.members.get(memberKey)
+  const grouped = groupMember !== undefined
+  const soloState = useMemberInFlightState(memberKey)
+  const memberInFlight = soloState.inFlight
+  const rootRef = useRef<HTMLDivElement & HTMLFormElement>(null)
+  useLayoutEffect(() => {
+    if (!registrar) return
+    registrar.register({ callId: env.callId ?? '', nodeId, props, policy: env.policy }, rootRef.current)
+  }, [registrar, env.callId, nodeId, props, env.policy, grouped])
+  useLayoutEffect(() => {
+    if (!registrar) return
+    return () => { registrar.unregister(memberKey) }
+  }, [registrar, memberKey])
+  const externalFrozen = !grouped && done === null && frozenBatchRef !== null
+    && readMemberFrozenBatch({ callId: env.callId ?? '', nodeId }) !== undefined
+  const {
+    isMulti,
+    index,
+    selectedIndices,
+    selectedOptions,
+    maxReq,
+    hasValidSelection,
+    promptPayload,
+    launchSuffix,
+  } = resolveChoiceSelection(props, picked, pickedMulti)
+  const frozen = launchText !== undefined
+  const busyHere = memberInFlight && soloState.target === 'current'
+  const busyNew = memberInFlight && soloState.target === 'new'
   const uid = useId()
-  const locked = done !== null || busyHere || busyNew || env.streaming || !!env.stopped
+  const locked = done !== null || externalFrozen || memberInFlight || env.streaming || !!env.stopped
   const primaryTarget: SessionTarget = frozen || props.sessionTarget === 'new' ? 'new' : 'current'
   const go = async (target: SessionTarget) => {
-    if (inFlight.current || locked || (!hasValidSelection && !frozen)) return
-    if (target === 'current' && getUiState(env.callId ?? '', `${nodeId}:launchPrompt`) !== undefined) return
-    const promptPayload = isMulti ? selectedOptions.map(o => o.prompt).join('\n\n') : (option?.prompt ?? '')
-    inFlight.current = true
-    setLast(target)
+    if (locked || (!hasValidSelection && !frozen)) return
+    const launchKey = `${nodeId}:launchPrompt`
+    const existingLaunch = getUiState<string | { text: string; nodeId: string }>(env.callId ?? '', launchKey)
+    if (target === 'current' && (
+      existingLaunch !== undefined
+      || readMemberFrozenBatch({ callId: env.callId ?? '', nodeId }) !== undefined
+    )) return
+    const effectiveTarget: SessionTarget = target === 'new' || existingLaunch !== undefined ? 'new' : 'current'
+    if (!beginSoloInFlight(memberKey, effectiveTarget, env.t('bridge.sending'))) return
     try {
-      if (await (target === 'new' ? sendNew : sendHere)(promptPayload)) setDone(target)
-    } finally { inFlight.current = false }
+      if (effectiveTarget === 'new') {
+        if (!env.sendNewSession) throw new Error(env.t('session.unavailable'))
+        const payload = new BridgeGuard({ policy: env.policy, armDelayMs: 0, minIntervalMs: 0 })
+          .admitPrompt((typeof existingLaunch === 'string' ? existingLaunch : existingLaunch?.text) ?? promptPayload)
+        const actionId = typeof existingLaunch === 'string' ? nodeId : existingLaunch?.nodeId ?? `${nodeId}#${launchSuffix}`
+        if (!setPersistentUiState(env.callId ?? '', launchKey, { text: payload, nodeId: actionId })) {
+          throw new Error(env.t('session.recoveryUnavailable'))
+        }
+        await env.sendNewSession(payload, actionId)
+        setUiState(env.callId ?? '', `${nodeId}:done`, 'new')
+        endSoloInFlight(memberKey, env.t('session.started'))
+      } else {
+        await env.send(promptPayload)
+        setUiState(env.callId ?? '', `${nodeId}:done`, 'current')
+        endSoloInFlight(memberKey, env.t('choice.sent'))
+      }
+    } catch (err) {
+      endSoloInFlight(memberKey, env.t('bridge.failed', { reason: err instanceof Error ? err.message : String(err) }))
+    }
   }
   const toggleMulti = (item: ChoiceOption, i: number) => {
     const key = item.id ?? i
@@ -473,43 +478,52 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
       return [...list, key]
     })
   }
+  const fieldsetDisabled = grouped
+    ? (done !== null || memberInFlight || groupMember.locked || groupMember.frozen || env.streaming || !!env.stopped)
+    : (locked || frozen)
+  const fieldset = (
+    <fieldset disabled={fieldsetDisabled} aria-describedby={grouped ? groupMember.hintId : `${uid}-hint`}>
+      <legend className="diui-choice-question">{props.question}</legend>
+      <div className="diui-choice-options" role={isMulti ? 'group' : 'radiogroup'} data-variant={props.variant ?? 'cards'}>
+        {props.options.map((item, i) => {
+          const isChecked = isMulti ? selectedIndices.includes(i) : i === index
+          const atCap = isMulti && !isChecked && selectedOptions.length >= maxReq
+          return (
+            <label key={item.id ?? i} className="diui-choice-option" data-selected={isChecked || undefined}>
+              <input
+                type={isMulti ? 'checkbox' : 'radio'}
+                name={`${uid}-choice`}
+                value={item.id ?? i}
+                checked={isChecked}
+                disabled={atCap}
+                aria-describedby={item.description ? `${uid}-${i}-description` : undefined}
+                onChange={() => (isMulti ? toggleMulti(item, i) : setPicked(item.id ?? i))}
+              />
+              <span className="diui-choice-text">
+                <span className="diui-choice-label">{item.label}
+                  {item.id !== undefined && item.id === props.recommended &&
+                    <span className="diui-choice-recommended">{env.t('choice.recommended')}</span>}
+                </span>
+                {item.description && <span className="diui-choice-desc" id={`${uid}-${i}-description`}>{item.description}</span>}
+              </span>
+            </label>
+          )
+        })}
+      </div>
+    </fieldset>
+  )
+  if (grouped) {
+    return <div ref={rootRef} className="diui-choice" data-grouped="true">{fieldset}</div>
+  }
   const label = done ? env.t(done === 'new' ? 'session.started' : 'choice.sent')
     : frozen ? targetLabel(env.t('session.retry'), env, true)
     : props.sessionTarget ? targetLabel(props.submitLabel ?? env.t('choice.continue'), env, primaryTarget === 'new')
     : props.submitLabel ? targetLabel(props.submitLabel, env, false) : env.t('choice.continue')
   const note = done ? env.t(done === 'new' ? 'session.started' : 'choice.sent')
-    : last === 'new' ? noteNew : noteHere
+    : soloState.note
   return (
-    <form className="diui-choice" onSubmit={event => { event.preventDefault(); void go(primaryTarget) }}>
-      <fieldset disabled={locked || frozen} aria-describedby={`${uid}-hint`}>
-        <legend className="diui-choice-question">{props.question}</legend>
-        <div className="diui-choice-options" role={isMulti ? 'group' : 'radiogroup'} data-variant={props.variant ?? 'cards'}>
-          {props.options.map((item, i) => {
-            const isChecked = isMulti ? selectedIndices.includes(i) : i === index
-            const atCap = isMulti && !isChecked && selectedOptions.length >= maxReq
-            return (
-              <label key={item.id ?? i} className="diui-choice-option" data-selected={isChecked || undefined}>
-                <input
-                  type={isMulti ? 'checkbox' : 'radio'}
-                  name={`${uid}-choice`}
-                  value={item.id ?? i}
-                  checked={isChecked}
-                  disabled={atCap}
-                  aria-describedby={item.description ? `${uid}-${i}-description` : undefined}
-                  onChange={() => (isMulti ? toggleMulti(item, i) : setPicked(item.id ?? i))}
-                />
-                <span className="diui-choice-text">
-                  <span className="diui-choice-label">{item.label}
-                    {item.id !== undefined && item.id === props.recommended &&
-                      <span className="diui-choice-recommended">{env.t('choice.recommended')}</span>}
-                  </span>
-                  {item.description && <span className="diui-choice-desc" id={`${uid}-${i}-description`}>{item.description}</span>}
-                </span>
-              </label>
-            )
-          })}
-        </div>
-      </fieldset>
+    <form ref={rootRef} className="diui-choice" onSubmit={event => { event.preventDefault(); void go(primaryTarget) }}>
+      {fieldset}
       <div className="diui-choice-actions">
         <button type="submit" className="diui-button diui-choice-submit" data-variant="primary"
           disabled={locked || (!hasValidSelection && !frozen)} aria-busy={busyHere || busyNew || undefined}>{label}</button>

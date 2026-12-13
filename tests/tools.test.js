@@ -97,6 +97,8 @@ describe('config and guidance', () => {
     expect(text).toMatch(/never shorten the reasoning to fit a card/)
     expect(text).not.toMatch(/at most one or two sentences; do not restate the UI/)
     expect(text).toMatch(/Dashboard or visualization-led answers: at most one or two sentences/)
+    expect(text).toMatch(/all chosen answers together when multiple Choice cards/)
+    expect(text).toMatch(/ask_user_question/)
   })
 
 })

@@ -464,7 +464,7 @@ export const CATALOG = Object.freeze({
     },
   },
   Choice: {
-    description: 'Single or multi-choice decision card with 2-8 options. Selection is local; the primary action continues in the current session and an optional secondary action starts a new session. Set sessionTarget only for an explicitly chosen fixed destination. Give options stable ids; recommended marks an id without selecting it. Set multiple:true for multi-select (with optional minSelect/maxSelect) and variant:"chips" for compact pills. Every prompt must preserve user constraints and be self-contained for a new session. New-session retries retain the first confirmed task. No registered actions.',
+    description: 'Single or multi-choice decision card with 2-8 options. Selection is local; the primary action continues in the current session and an optional secondary action starts a new session. When multiple Choice cards appear in the same UI or turn with compatible sessionTarget, users may pick in any order and one confirmation submits all chosen answers together. Set sessionTarget only for an explicitly chosen fixed destination. Give options stable ids; recommended marks an id without selecting it. Set multiple:true for multi-select (with optional minSelect/maxSelect) and variant:"chips" for compact pills. Every prompt must preserve user constraints and be self-contained for a new session. New-session retries retain the first confirmed task. No registered actions.',
     children: false,
     props: {
       question: { type: 'string', required: true, max: 300 },

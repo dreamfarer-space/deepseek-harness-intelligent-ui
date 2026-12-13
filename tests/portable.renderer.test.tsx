@@ -106,6 +106,53 @@ describe('portable renderer without a DSH Web session', () => {
     expect(send).toHaveBeenCalledExactlyOnceWith('Discuss managed storage; do not code.')
   })
 
+  it('coordinates multiple Choices in declarative and composition portable artifacts', async () => {
+    const send = vi.fn(async () => {})
+    act(() => renderer.dispose())
+    renderer = mount(host, { sendPrompt: send })
+    const c1 = { id: 'c1', type: 'Choice', props: {
+      question: 'Runtime?',
+      options: [
+        { id: 'node', label: 'Node.js', prompt: 'Use Node.js.' },
+        { id: 'py', label: 'Python', prompt: 'Use Python.' },
+      ],
+    } }
+    const c2 = { id: 'c2', type: 'Choice', props: {
+      question: 'Storage?',
+      options: [
+        { id: 'sqlite', label: 'SQLite', prompt: 'Use SQLite.' },
+        { id: 'pg', label: 'Postgres', prompt: 'Use Postgres.' },
+      ],
+    } }
+    act(() => renderer.render({
+      kind: 'declarative', uiId: 'portable-multi-choice', version: 1,
+      definition: { root: 's', components: [{ id: 's', type: 'Stack', children: ['c1', 'c2'] }, c1, c2] },
+    }))
+    expect(host.querySelectorAll('.diui-choice-submit')).toHaveLength(1)
+    act(() => host.querySelector<HTMLInputElement>('input[value=pg]')!.click())
+    expect(host.querySelector<HTMLButtonElement>('.diui-choice-submit')!.disabled).toBe(true)
+    act(() => host.querySelector<HTMLInputElement>('input[value=node]')!.click())
+    expect(host.querySelector<HTMLButtonElement>('.diui-choice-submit')!.disabled).toBe(false)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 220)) })
+    await act(async () => host.querySelector<HTMLButtonElement>('.diui-choice-submit')!.click())
+    expect(send).toHaveBeenCalledExactlyOnceWith('1. Runtime?\nUse Node.js.\n\n2. Storage?\nUse Postgres.')
+
+    send.mockClear()
+    act(() => renderer.render({
+      kind: 'composition', uiId: 'portable-compose-multi-choice', version: 1,
+      definition: { blocks: [
+        { id: 'b1', type: 'catalog', root: 'c1', components: [c1] },
+        { id: 'b2', type: 'catalog', root: 'c2', components: [c2] },
+      ] },
+    }))
+    expect(host.querySelectorAll('.diui-choice-submit')).toHaveLength(1)
+    act(() => host.querySelector<HTMLInputElement>('input[value=py]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=sqlite]')!.click())
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 220)) })
+    await act(async () => host.querySelector<HTMLButtonElement>('.diui-choice-submit')!.click())
+    expect(send).toHaveBeenCalledExactlyOnceWith('1. Runtime?\nUse Python.\n\n2. Storage?\nUse SQLite.')
+  })
+
   it.each(['Form', 'Choice'])('refuses a new-session %s without falling back to the portable host', async type => {
     const send = vi.fn(async () => {})
     act(() => renderer.dispose())
