@@ -487,10 +487,11 @@ export const CATALOG = Object.freeze({
     },
   },
   Form: {
-    description: 'Input form. Submit sends all field values prefixed by prompt. sessionTarget defaults to current; new creates an independent session in the same workspace and submits automatically. For new, prompt must contain complete task context and user constraints; conversation history is not copied. bindKey (on the form or a field) names the value in the computed scope; a field without bindKey binds to its name. A form-level bindKey only applies to a single-field form; give each field its own bindKey otherwise.',
+    description: 'Use localOnly:true for live calculators and filters without submission (omit prompt, submitLabel and sessionTarget). Otherwise submit sends all field values prefixed by prompt. sessionTarget defaults to current; new creates an independent session in the same workspace and submits automatically. For new, prompt must contain complete task context and user constraints; conversation history is not copied. bindKey (on the form or a field) names the value in the computed scope; a field without bindKey binds to its name. A form-level bindKey only applies to a single-field form; give each field its own bindKey otherwise.',
     children: false,
     props: {
       title: { type: 'string' },
+      localOnly: { type: 'boolean' },
       submitLabel: { type: 'string' },
       prompt: { type: 'string' },
       sessionTarget: { type: 'enum', values: ['current', 'new'] },
@@ -1078,6 +1079,11 @@ function checkSemantics(type, props, path, errors) {
     if (props.kind === 'pie' && props.series.length > 1) errors.push(`${path}.series: a pie chart takes exactly one series`);
   }
   if (type === 'Form' && Array.isArray(props.fields)) {
+    if (props.localOnly === true) {
+      for (const key of ['prompt', 'submitLabel', 'sessionTarget']) {
+        if (props[key] !== undefined) errors.push(`${path}.${key}: omit for localOnly forms`);
+      }
+    }
     const seen = new Set();
     const binds = new Set();
     props.fields.forEach((f, i) => {

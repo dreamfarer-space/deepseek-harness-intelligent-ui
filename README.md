@@ -201,6 +201,8 @@ Why these rules were kept after a real-model A/B against a rewritten decision or
 - **Accessible and responsive.** Charts are focusable and keyboard-inspectable, trees use `role=tree`, touch targets grow on coarse pointers, and charts lay out at the card's real width so axis text stays legible on phones.
 - **`Math` and `Mermaid`** render in the same sandbox as widgets from the CDN allowlist, with a static fallback when the CDN is unreachable, or fully offline with the [offline resource package](docs/offline-resources.md).
 
+For a live calculator or filter, set `localOnly: true` in `Form.props` and omit `prompt`, `submitLabel` and `sessionTarget`. Fields still drive `computed` values and retain their state. There is no submit button, and pressing Enter cannot send a message.
+
 ### Choice and new sessions
 
 `Choice` shows a question with option cards and two buttons. **Continue in this session** sends the picked option's prompt as your next message. **Start new session** creates a session in the same workspace, submits that prompt there and opens it; nothing from the current conversation is copied, so each option's prompt is self-contained. `Button` can do the same with `sessionTarget: "new"`. The launch is idempotent: a double click, a retry after a failure or a reload never starts the task twice.

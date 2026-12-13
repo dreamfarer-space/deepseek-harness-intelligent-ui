@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `Form` supports `localOnly: true` for live calculators and filters that keep their bindings and state without a submit action.
 - DeepSeek Harness `0.2.3` / `0.3.x` compatibility (`src/compat.js`, `package.json`, `bin/cli.mjs`):
   - Widened `@deepseek-ai/dsh` / `@deepseek-ai/dsh-llm` peer ranges to `<0.4.0-0` (explicitly listing `0.3.0`–`0.3.2` prerelease lines) and `@deepseek-ai/cordis` to cover `4.2.0`, `4.2.1` and `4.3.0` prerelease lines (`4.2.0` ships in DSH `0.2.3-alpha.4` / `0.3.0-alpha.1` / `0.3.0-rc.1`).
   - Added `MIN_NODE_VERSION_DSH_0_2_3`, `NODE_RANGE_DSH_0_2_3` (`^24.22.3 || >=26.13.1`) and `nodeRangeForDsh()` in `src/compat.js`, and updated `isSupportedNode` / `doctor` / `diagnose` in `bin/cli.mjs` to enforce strict semver matching against the full Node.js range required by DSH `0.2.3-alpha.2+` / `0.3.0+`.
