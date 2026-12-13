@@ -807,6 +807,7 @@ function Form({ props, env, nodeId }: { props: Record<string, any>; env: RenderE
                 placeholder={f.placeholder}
                 min={f.min}
                 max={f.max}
+                step={f.type === 'number' && f.step !== undefined && f.step > 0 ? f.step : undefined}
                 value={String(v ?? '')}
                 onChange={e => set(f.name, e.target.value)}
               />

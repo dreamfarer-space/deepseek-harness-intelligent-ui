@@ -96,6 +96,21 @@ describe('catalog interactions and state', () => {
     expect((host.querySelector('.diui-param input[type=range]') as HTMLInputElement).value).toBe('-2')
   })
 
+  it('honors a number field’s fractional step during native form submission', async () => {
+    const send = vi.fn(async () => {})
+    const fields = [{ name: 'radius', label: 'Radius', type: 'number', min: 0, step: 0.5 }]
+    const args = { root: 'f', components: [{ id: 'f', type: 'Form', props: { title: 'Sphere', fields } }] }
+    render(<RenderView {...base(send)} phase="result" block={settled('c1', 'ui_render', args)} />)
+    const input = host.querySelector<HTMLInputElement>('input[type=number]')!
+    act(() => setInputValue(input, '2.25'))
+    expect(input.validity.stepMismatch).toBe(true)
+    await act(async () => { input.form!.requestSubmit() })
+    expect(send).not.toHaveBeenCalled()
+    act(() => setInputValue(input, '2.5'))
+    await act(async () => { input.form!.requestSubmit() })
+    expect(send).toHaveBeenCalledWith('Form "Sphere" submitted:\n{\n  "radius": 2.5\n}')
+  })
+
   it('keeps form values and the submitted lock across remounts', async () => {
     const send = vi.fn(async () => {})
     const args = { root: 'f', components: [{ id: 'f', type: 'Form', props: { title: 'Sphere', fields: [{ name: 'R', label: 'Radius', type: 'range', min: 0.5, max: 3, step: 0.5, default: 1 }] } }] }
