@@ -1,28 +1,52 @@
 # Changelog
 
-All notable changes to this project are documented here. Each `## [<version>]` section is published verbatim as the GitHub Release notes: group entries under `### Added` / `### Changed` / `### Fixed` (following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)), write concrete change descriptions rather than PR titles, and tag each change with `(#<pr>)`. This project uses [Semantic Versioning](https://semver.org/) (pre-1.0: a minor bump may break).
+All notable changes to this project are documented here. Each `## [<version>]` section is published verbatim as the GitHub Release notes in both English and Chinese (`### English` with `#### Added` / `#### Changed` / `#### Fixed`, followed by `### 中文` with `#### 新增` / `#### 变更` / `#### 修复`; do not use `##` inside a version section). Write concrete change descriptions rather than PR titles and tag each change with `(#<pr>)`. This project uses [Semantic Versioning](https://semver.org/) (pre-1.0: a minor bump may break).
 
 ## [Unreleased]
 
-### Added
+### English
+
+#### Added
 
 - `Form` supports `localOnly: true` for live calculators and filters that keep their bindings and state without rendering a submit button or `<form>` wrapper, rejecting `prompt`, `submitLabel`, and `sessionTarget` in that mode (#120).
 - DeepSeek Harness `0.2.3` and `0.3.x` compatibility: widened `@deepseek-ai/dsh` / `@deepseek-ai/dsh-llm` peer ranges to `<0.4.0-0` (including `0.3.0`–`0.3.2` prereleases) and `@deepseek-ai/cordis` to cover `4.2.0`–`4.3.0` prereleases, and added strict `^24.22.3 || >=26.13.1` Node.js range enforcement for DSH `0.2.3-alpha.2+` / `0.3.x` in `src/compat.js` and `bin/cli.mjs` (#117).
 - `npx deepseek-harness-intelligent-ui diagnose [--out diagnostics.json]` exports a privacy-redacted diagnostic bundle for bug reports using allowlist serialization for profile manifests and `cordis.patch.yml`, hardened shared redaction (`src/redact.js`), and a fail-closed zero-leak self-check (#110, #116).
 - Added the 9+1 Stitch Loop quality-signal harness (`.stitch/loops.json`, `.stitch/baseline.json`, `.github/workflows/stitch-signals.yml`) and the redacted bug-report issue template (`.github/ISSUE_TEMPLATE/bug-diagnostics.yml`) (#110).
 
-### Changed
+#### Changed
 
 - Unified light and dark design tokens in `client-src/theme.ts` as the single source of truth for host cards, portable renderers, and sandboxed widget frames, adopting a WCAG 2.2 AA dual-theme palette with explicit root surfaces and consistent monochrome primary button hover styling (#115, #119).
 - Isolated shared-state revisions from private component state writes and memoized tree/node validation and `RenderEnv`, avoiding full-tree re-renders during local interactions such as `Table` search, sort, and paging (#114).
-- Streamlined PR/nightly CI caching (#110), aligned the `idiomorph` version (`0.8.0`) in `THIRD_PARTY_NOTICES.md` (#111), and updated `CONTRIBUTING.md` to match current required checks, automation, Node.js ranges, Stitch Loop signals, and bug reporting (#122).
+- Streamlined PR/nightly CI caching (#110), aligned the `idiomorph` version (`0.8.0`) in `THIRD_PARTY_NOTICES.md` (#111), updated `CONTRIBUTING.md` to match current required checks, automation, Node.js ranges, Stitch Loop signals, and bug reporting (#122), and retired the custom AI Issue Labeler workflow and `.github/automation/` scripts (#123).
 
-### Fixed
+#### Fixed
 
 - `Form` number fields now pass positive `step` values to the input and validate fractional steps (such as `2.5` with `step: 0.5`) using exact decimal arithmetic, anchoring an omitted `min` to a finite `default` or `0` (#118).
 - Recognized DSH `0.3.0` structured tool cancellation error codes (`ABORTED`, `ABORTED_BEFORE_DISPATCH`) alongside `interrupted` in `client-src/types/dsh.ts`, and updated E2E Plugin Manager detection to wait dynamically for `[data-plugin-panel]` (#117).
 - Prevented horizontal overflow on narrow viewports (720px / 480px / 360px) via `overflow-wrap: anywhere`, wrapping badges, and flex `min-width` guards (#113).
 - Added `referrerPolicy="no-referrer"` to `GeoMap` tile images so map tile requests do not leak the host `Referer` header (#112).
+
+### 中文
+
+#### 新增
+
+- `Form` 新增 `localOnly: true` 模式，适用于实时计算器与筛选器：保留字段绑定和状态，不渲染提交按钮或 `<form>` 包裹层，并在该模式下拒绝 `prompt`、`submitLabel` 和 `sessionTarget` (#120)。
+- 兼容 DeepSeek Harness `0.2.3` 与 `0.3.x`：将 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-llm` peer 范围放宽至 `<0.4.0-0`（含 `0.3.0`–`0.3.2` 预发布版本）、`@deepseek-ai/cordis` 覆盖 `4.2.0`–`4.3.0` 预发布版本，并在 `src/compat.js` 与 `bin/cli.mjs` 中为 DSH `0.2.3-alpha.2+` / `0.3.x` 严格校验 `^24.22.3 || >=26.13.1` Node.js 版本范围 (#117)。
+- 新增 `npx deepseek-harness-intelligent-ui diagnose [--out diagnostics.json]`，通过白名单序列化 profile 清单与 `cordis.patch.yml`、加固共享脱敏逻辑（`src/redact.js`）以及 fail-closed 零泄露自检，导出用于 Bug 报告的脱敏诊断包 (#110, #116)。
+- 建立 9+1 Stitch Loop 质量信号底座（`.stitch/loops.json`、`.stitch/baseline.json`、`.github/workflows/stitch-signals.yml`）并新增脱敏诊断 Issue 模板（`.github/ISSUE_TEMPLATE/bug-diagnostics.yml`）(#110)。
+
+#### 变更
+
+- 将 `client-src/theme.ts` 统一为宿主卡片、便携渲染器与沙箱 Widget 的浅/深双主题设计 Token 单一事实来源，采用 WCAG 2.2 AA 调色板、显式根背景层及一致的单色主按钮悬停样式 (#115, #119)。
+- 将共享状态版本号通知与组件私有状态写入解耦，并缓存树/节点校验结果与 `RenderEnv`，避免 `Table` 搜索、排序、翻页等本地交互触发整树重渲染 (#114)。
+- 优化 PR/Nightly CI 缓存策略 (#110)，将 `THIRD_PARTY_NOTICES.md` 中的 `idiomorph` 版本对齐为 `0.8.0` (#111)，更新 `CONTRIBUTING.md` 以匹配当前必需检查、自动化工具、Node.js 范围、Stitch Loop 信号与 Bug 提交流程 (#122)，并下架自建 AI Issue Labeler 工作流与 `.github/automation/` 脚本 (#123)。
+
+#### 修复
+
+- `Form` 数字输入框现正确透传正数 `step` 属性，并使用精确十进制算术校验小数步长（如 `step: 0.5` 下的 `2.5`）；未设置 `min` 时以有限 `default` 或 `0` 作为基准 (#118)。
+- `client-src/types/dsh.ts` 新增识别 DSH `0.3.0` 结构化工具取消错误码（`ABORTED`、`ABORTED_BEFORE_DISPATCH`），并更新 E2E Plugin Manager 检测逻辑以动态等待 `[data-plugin-panel]` 加载完成 (#117)。
+- 通过 `overflow-wrap: anywhere`、徽章折行与 Flex `min-width` 约束，修复窄视口（720px / 480px / 360px）下的水平溢出问题 (#113)。
+- 为 `GeoMap` 瓦片图片设置 `referrerPolicy="no-referrer"`，防止地图瓦片请求泄露宿主 `Referer` 请求头 (#112)。
 
 ## [0.2.17]
 

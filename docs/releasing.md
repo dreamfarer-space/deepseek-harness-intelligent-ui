@@ -3,11 +3,13 @@
 Release changes through a reviewed PR first. Keep the current package version
 while preparing fixes; after merge, move the entries under `## [Unreleased]` in
 [`CHANGELOG.md`](../CHANGELOG.md) into a new `## [<version>]` section (published
-verbatim as the GitHub Release notes — group entries under `### Added` /
-`### Changed` / `### Fixed`, write concrete change descriptions rather than PR
-titles, and tag each change with `(#<pr>)`), then use `npm version patch` (or
-the intended release version) to rebuild, commit and tag. Never move an existing
-release tag or overwrite a published npm version.
+verbatim as bilingual English + Chinese GitHub Release notes — use `### English`
+with `#### Added` / `#### Changed` / `#### Fixed` and `### 中文` with
+`#### 新增` / `#### 变更` / `#### 修复`, never `##` inside a version section;
+write concrete change descriptions rather than PR titles, and tag each change
+with `(#<pr>)`), then use `npm version patch` (or the intended release version)
+to rebuild, commit and tag. Never move an existing release tag or overwrite a
+published npm version.
 
 The release workflow checks that the tagged commit is reachable from `main`,
 runs the CI matrix, publishes if the version is absent, then verifies registry
