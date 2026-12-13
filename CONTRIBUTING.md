@@ -114,8 +114,7 @@ To inspect metrics and baseline comparisons:
 
 ## Automation on your PR
 
-- **CodeRabbit** handles automatic PR code review. The earlier custom Chinese AI PR review workflow has been removed.
-- **AI Issue Labeler** ([`.github/workflows/ai-issue.yml`](.github/workflows/ai-issue.yml), documented in [`.github/automation/README.md`](.github/automation/README.md)) runs on the default branch for opened, edited and reopened issues. It adds up to three existing classification labels without removing human labels, leaves status, priority and assignment to maintainers, and never installs or executes PR code.
+- **CodeRabbit** handles automatic PR code review. The earlier custom AI PR review and AI Issue Labeler workflows have been removed; issue triage and labelling are handled by maintainers (the [bug diagnostics issue template](.github/ISSUE_TEMPLATE/bug-diagnostics.yml) applies its default labels automatically).
 - Treat automated review comments as advisory: a maintainer's review and the eight required checks decide the merge.
 
 ## Reporting bugs
