@@ -113,7 +113,7 @@ export async function auditContainment({ page, check, EVIL, HOST, held }) {
   await w.click('#ask')
   await page.waitForSelector('[aria-label="Confirm widget prompt"]')
   const staged = await page.evaluate(() => ({
-    text: document.querySelector('[aria-label="Confirm widget prompt"] pre')?.textContent,
+    text: document.querySelector('[aria-label="Confirm widget prompt"] [data-prompt-text]')?.textContent,
     sent: window.sentPrompts.slice(),
     pending: window.promptPending,
   }))

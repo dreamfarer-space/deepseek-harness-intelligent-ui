@@ -210,7 +210,7 @@ describe('widget frame containment', () => {
     } finally { vi.restoreAllMocks() }
   })
 
-  it('stages sendPrompt RPCs in a native confirmation card and requires a trusted Send click', async () => {
+  it('stages sendPrompt RPCs in a native confirmation bar below the iframe and requires a trusted Send click', async () => {
     const sendPrompt = vi.fn(async () => {})
     const onSent = vi.fn()
     renderWidget({ sendPrompt, onSent })
@@ -218,17 +218,18 @@ describe('widget frame containment', () => {
     const port = channelFor(frame)
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
     try {
-      // Staging normalizes text and does not invoke host sendPrompt yet.
+      // Staging normalizes text, renders below the iframe (no upward layout shift), and does not invoke host sendPrompt yet.
       act(() => fromFrame(frame, { type: 'rpc', id: 1, method: 'sendPrompt', params: { text: '  INERT_AUTO_PROMPT_MARKER  ' } }))
       expect(sendPrompt).not.toHaveBeenCalled()
-      expect(promptCard()?.querySelector('pre')?.textContent).toBe('INERT_AUTO_PROMPT_MARKER')
+      expect(promptCard()?.querySelector('[data-prompt-text]')?.textContent).toBe('INERT_AUTO_PROMPT_MARKER')
+      expect(frame.compareDocumentPosition(promptCard()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
-      // Duplicate sendPrompt while one is pending is rejected without overwriting the card.
+      // Duplicate sendPrompt while one is pending is rejected without overwriting the bar.
       act(() => fromFrame(frame, { type: 'rpc', id: 2, method: 'sendPrompt', params: { text: 'second prompt' } }))
       expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
         type: 'rpc-result', id: 2, ok: false, error: expect.stringMatching(/already awaiting confirmation/i),
       }))
-      expect(promptCard()?.querySelector('pre')?.textContent).toBe('INERT_AUTO_PROMPT_MARKER')
+      expect(promptCard()?.querySelector('[data-prompt-text]')?.textContent).toBe('INERT_AUTO_PROMPT_MARKER')
 
       // Untrusted (synthetic) click on Send must not invoke host sendPrompt.
       await act(async () => { promptButton('Send')!.click() })
@@ -241,7 +242,7 @@ describe('widget frame containment', () => {
       // Advance past rate limit, stage again, and verify Cancel rejects the RPC.
       vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000)
       act(() => fromFrame(frame, { type: 'rpc', id: 3, method: 'sendPrompt', params: { text: 'cancel me' } }))
-      expect(promptCard()?.querySelector('pre')?.textContent).toBe('cancel me')
+      expect(promptCard()?.querySelector('[data-prompt-text]')?.textContent).toBe('cancel me')
       await act(async () => { promptButton('Cancel')!.click() })
       expect(sendPrompt).not.toHaveBeenCalled()
       expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
@@ -249,14 +250,25 @@ describe('widget frame containment', () => {
       }))
       expect(promptCard()).toBeNull()
 
-      // Advance past rate limit, stage again, and approve with a trusted click on Send.
+      // Advance past rate limit, stage again, and verify Escape cancels the pending prompt.
       vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 8000)
-      act(() => fromFrame(frame, { type: 'rpc', id: 4, method: 'sendPrompt', params: { text: '  approved prompt  ' } }))
+      act(() => fromFrame(frame, { type: 'rpc', id: 4, method: 'sendPrompt', params: { text: 'escape me' } }))
+      expect(promptCard()?.querySelector('[data-prompt-text]')?.textContent).toBe('escape me')
+      await act(async () => { promptCard()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      expect(sendPrompt).not.toHaveBeenCalled()
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 4, ok: false, error: 'Prompt cancelled',
+      }))
+      expect(promptCard()).toBeNull()
+
+      // Advance past rate limit, stage again, and approve with a trusted click on Send.
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11000)
+      act(() => fromFrame(frame, { type: 'rpc', id: 5, method: 'sendPrompt', params: { text: '  approved prompt  ' } }))
       await act(async () => { trustedClick(promptButton('Send')!) })
       expect(sendPrompt).toHaveBeenCalledExactlyOnceWith('approved prompt')
       expect(onSent).toHaveBeenCalledWith(true)
       expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-        type: 'rpc-result', id: 4, ok: true, value: { accepted: true },
+        type: 'rpc-result', id: 5, ok: true, value: { accepted: true },
       }))
       expect(promptCard()).toBeNull()
     } finally { vi.restoreAllMocks() }

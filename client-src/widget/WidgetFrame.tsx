@@ -60,6 +60,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
   const actionEpoch = useRef(0)
   const [actionStatus, setActionStatus] = useState('')
   const [promptReq, setPromptReq] = useState<{ id: number; text: string; source: MessagePort } | undefined>(undefined)
+  const [promptSending, setPromptSending] = useState(false)
   const pendingPrompt = useRef(false)
   const promptFlight = useRef(false)
   const promptEpoch = useRef(0)
@@ -124,6 +125,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
     promptFlight.current = false
     promptEpoch.current++
     setPromptReq(undefined)
+    setPromptSending(false)
     setStrayedNotice(false)
     return () => {
       port.current?.close()
@@ -176,6 +178,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
     pendingAction.current = false
     actionFlight.current = false
     setPromptReq(undefined)
+    setPromptSending(false)
     pendingPrompt.current = false
     promptFlight.current = false
     live.current.onErrors?.([])
@@ -333,6 +336,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
     try {
       if (!accepted) throw new Error('Prompt cancelled')
       if (event.isTrusted !== true) throw new Error('Explicit trusted user click required')
+      setPromptSending(true)
       p.onSending?.(true)
       try { await p.sendPrompt(text) } finally { p.onSending?.(false) }
       if (promptEpoch.current !== epoch) return
@@ -345,18 +349,10 @@ export function WidgetFrame(props: WidgetFrameProps) {
       post({ type: 'rpc-result', id, ok: false, error: reason }, source)
     } finally {
       // A rebuilt document may already have staged its own request; leave it.
-      if (promptEpoch.current === epoch) { pendingPrompt.current = false; promptFlight.current = false; setPromptReq(undefined) }
+      if (promptEpoch.current === epoch) { pendingPrompt.current = false; promptFlight.current = false; setPromptSending(false); setPromptReq(undefined) }
     }
   }
   return (<>
-    {promptReq && pendingPrompt.current && <div className="diui-card" role="group" aria-label="Confirm widget prompt">
-      <strong>Send message from widget?</strong>
-      <pre className="diui-code" style={{ whiteSpace: 'pre-wrap' }}>{promptReq.text}</pre>
-      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-        <button type="button" className="diui-button" data-variant="primary" onClick={e => { void finishPrompt(e.nativeEvent, true) }}>Send</button>
-        <button type="button" className="diui-button" onClick={e => { void finishPrompt(e.nativeEvent, false) }}>Cancel</button>
-      </div>
-    </div>}
     {action && pendingAction.current && <div className="diui-card" role="group" aria-label="Requested action">
       <strong>{action.request.actionId}</strong><pre className="diui-code">{JSON.stringify(action.request.args, null, 2)}</pre>
       <button type="button" className="diui-button" onClick={e => { void finishAction(e.nativeEvent, true) }}>Run action</button>
@@ -377,6 +373,44 @@ export function WidgetFrame(props: WidgetFrameProps) {
         style={{ height }}
         data-mode={props.mode}
       />}
+    {promptReq && pendingPrompt.current && (
+      <div
+        className="diui-prompt-bar"
+        role="group"
+        aria-label="Confirm widget prompt"
+        onKeyDown={e => {
+          if (e.key === 'Escape' && !promptSending) {
+            e.preventDefault()
+            void finishPrompt(e.nativeEvent, false)
+          }
+        }}
+      >
+        <div className="diui-prompt-body">
+          <span className="diui-prompt-label" aria-hidden="true">↳ Send</span>
+          <span className="diui-prompt-text" data-prompt-text="">{promptReq.text}</span>
+        </div>
+        <div className="diui-prompt-actions">
+          <button
+            type="button"
+            className="diui-button"
+            data-variant="primary"
+            disabled={promptSending}
+            aria-busy={promptSending || undefined}
+            onClick={e => { void finishPrompt(e.nativeEvent, true) }}
+          >
+            {promptSending ? 'Sending…' : 'Send'}
+          </button>
+          <button
+            type="button"
+            className="diui-button diui-prompt-cancel"
+            disabled={promptSending}
+            onClick={e => { void finishPrompt(e.nativeEvent, false) }}
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    )}
   </>)
 }
 
