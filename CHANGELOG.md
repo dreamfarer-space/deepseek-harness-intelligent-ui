@@ -1,23 +1,19 @@
 # Changelog
 
-All notable changes to this project are documented here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
-[Semantic Versioning](https://semver.org/) (pre-1.0: a minor bump may break).
+All notable changes to this project are documented here. Each `## [<version>]` section is published verbatim as the GitHub Release notes: write concrete changes directly (rather than PR titles or category subheadings) and tag each change with `(#<pr>)`. This project uses [Semantic Versioning](https://semver.org/) (pre-1.0: a minor bump may break).
 
 ## [Unreleased]
 
-### Added
-
-- `Form` supports `localOnly: true` for live calculators and filters that keep their bindings and state without a submit action.
-- DeepSeek Harness `0.2.3` / `0.3.x` compatibility (`src/compat.js`, `package.json`, `bin/cli.mjs`):
-  - Widened `@deepseek-ai/dsh` / `@deepseek-ai/dsh-llm` peer ranges to `<0.4.0-0` (explicitly listing `0.3.0`–`0.3.2` prerelease lines) and `@deepseek-ai/cordis` to cover `4.2.0`, `4.2.1` and `4.3.0` prerelease lines (`4.2.0` ships in DSH `0.2.3-alpha.4` / `0.3.0-alpha.1` / `0.3.0-rc.1`).
-  - Added `MIN_NODE_VERSION_DSH_0_2_3`, `NODE_RANGE_DSH_0_2_3` (`^24.22.3 || >=26.13.1`) and `nodeRangeForDsh()` in `src/compat.js`, and updated `isSupportedNode` / `doctor` / `diagnose` in `bin/cli.mjs` to enforce strict semver matching against the full Node.js range required by DSH `0.2.3-alpha.2+` / `0.3.0+`.
-
-### Fixed
-
-- `Form` number fields now honor positive `step` values, so browsers accept valid fractional inputs such as `2.5` with `step: 0.5`. Without `min`, submission checks the step against a finite `default`, or `0`, instead of the value attribute.
-- `client-src/types/dsh.ts`: `interrupted()` now recognizes DSH `0.3.0` structured tool cancellation error codes (`ABORTED`, `ABORTED_BEFORE_DISPATCH`) in addition to `interrupted`, preserving graceful interrupted-generation previews and regeneration buttons.
-- `scripts/e2e/browser.mjs`: Check 18 now dynamically detects DSH's dedicated Plugin Manager panel (`[data-plugin-panel]`), waits for `aria-busy` loading to settle (up to 25 s) without slowing pre-0.2.2 skips, and fails instead of silently skipping if the dedicated panel never lists the plugin.
+- `Form` supports `localOnly: true` for live calculators and filters that keep their bindings and state without rendering a submit button or `<form>` wrapper, rejecting `prompt`, `submitLabel`, and `sessionTarget` in that mode (#120).
+- `Form` number fields now pass positive `step` values to the input and validate fractional steps (such as `2.5` with `step: 0.5`) using exact decimal arithmetic, anchoring an omitted `min` to a finite `default` or `0` (#118).
+- DeepSeek Harness `0.2.3` and `0.3.x` compatibility: widened `@deepseek-ai/dsh` / `@deepseek-ai/dsh-llm` peer ranges to `<0.4.0-0` (including `0.3.0`–`0.3.2` prereleases) and `@deepseek-ai/cordis` to cover `4.2.0`–`4.3.0` prereleases; enforced the `^24.22.3 || >=26.13.1` Node.js range for DSH `0.2.3-alpha.2+` / `0.3.x` in `src/compat.js` and `bin/cli.mjs`; recognized `ABORTED` and `ABORTED_BEFORE_DISPATCH` tool cancellation codes alongside `interrupted`; and updated E2E Plugin Manager detection to wait dynamically for `[data-plugin-panel]` (#117).
+- Unified light and dark design tokens in `client-src/theme.ts` as the single source of truth for host cards, portable renderers, and sandboxed widget frames, adopting a WCAG 2.2 AA dual-theme palette with explicit root surfaces and consistent monochrome primary button hover styling (#115, #119).
+- Prevented horizontal overflow on narrow viewports (720px / 480px / 360px) via `overflow-wrap: anywhere`, wrapping badges, and flex `min-width` guards (#113).
+- Isolated shared-state revisions from private component state writes and memoized tree/node validation and `RenderEnv`, avoiding full-tree re-renders during local interactions such as `Table` search, sort, and paging (#114).
+- Added `referrerPolicy="no-referrer"` to `GeoMap` tile images so map tile requests do not leak the host `Referer` header (#112).
+- Added `npx deepseek-harness-intelligent-ui diagnose [--out diagnostics.json]` to export a privacy-redacted diagnostic bundle for bug reports using allowlist serialization for profile manifests and `cordis.patch.yml`, hardened shared redaction (`src/redact.js`), and a fail-closed zero-leak self-check (#110, #116).
+- Added the 9+1 Stitch Loop quality-signal harness (`.stitch/loops.json`, `.stitch/baseline.json`, `.github/workflows/stitch-signals.yml`) and the redacted bug-report issue template (`.github/ISSUE_TEMPLATE/bug-diagnostics.yml`), and streamlined PR/nightly CI caching (#110).
+- Aligned the `idiomorph` version (`0.8.0`) in `THIRD_PARTY_NOTICES.md` (#111) and updated `CONTRIBUTING.md` to match current required checks, automation, Node.js ranges, Stitch Loop signals, and bug reporting (#122).
 
 ## [0.2.17]
 
