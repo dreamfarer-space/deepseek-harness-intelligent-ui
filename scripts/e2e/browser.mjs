@@ -911,6 +911,10 @@ await caption('4 · "Explain this surface" sends the current R back to the agent
 const ask = await sphere.frame.$eval('#ask', e => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })
 await moveMouse(fBox.x + ask.x, fBox.y + ask.y, 10)
 await page.mouse.click(fBox.x + ask.x, fBox.y + ask.y)
+const confirmSendSel = '.diui-prompt-bar button[data-variant="primary"]'
+await page.waitForSelector(confirmSendSel)
+await scrollIntoView(confirmSendSel)
+await page.click(confirmSendSel)
 await waitIdle()
 const ex = mock().filter(e => e.decision === 'explain-sphere').at(-1)
 const answered = await page.evaluate(() => document.body.innerText.includes('sphere of radius 2'))

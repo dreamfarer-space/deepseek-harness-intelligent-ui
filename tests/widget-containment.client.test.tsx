@@ -1,3 +1,5 @@
+import { JSDOM } from 'jsdom'
+import { buildFrameDocument } from '../client-src/widget/frame.ts'
 import { channelFor, connectFrame, frameToken, fromFrame } from './fixtures/widget-channel.ts'
 // @vitest-environment jsdom
 // Containment of a widget that navigates its own frame (#19).
@@ -9,12 +11,14 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WidgetFrame } from '../client-src/widget/WidgetFrame.tsx'
 import { DEFAULT_POLICY } from '../client-src/policy.ts'
+import { zh } from '../client-src/locales.ts'
+import type { Translate } from '../client-src/types/dsh.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 let el: HTMLDivElement, root: Root
 beforeEach(() => { localStorage.clear(); el = document.createElement('div'); document.body.append(el); root = createRoot(el) })
-afterEach(() => { act(() => root.unmount()); el.remove() })
+afterEach(() => { act(() => root.unmount()); el.remove(); document.body.removeAttribute('style') })
 
 const frameOf = () => el.querySelector('iframe')
 const strayedNotice = () => el.querySelector('[data-widget-strayed]')
@@ -174,6 +178,17 @@ describe('widget frame containment', () => {
     expect(fresh.start).toHaveBeenCalledOnce()
   })
 
+  const trustedClick = (btn: HTMLButtonElement) => {
+    const propsKey = Object.keys(btn).find(k => k.startsWith('__reactProps$'))!
+    ;(btn as unknown as Record<string, { onClick: (e: { nativeEvent: Event }) => void }>)[propsKey]!.onClick({
+      nativeEvent: { isTrusted: true } as Event,
+    })
+  }
+
+  const promptCard = () => el.querySelector('[aria-label="Confirm widget prompt"]')
+  const promptButton = (label: 'Send' | 'Cancel') =>
+    [...(promptCard()?.querySelectorAll('button') ?? [])].find(b => b.textContent === label) as HTMLButtonElement | undefined
+
   it('discards async RPC results after a rebuild and closes channels on unmount', async () => {
     let resolve!: () => void
     const sendPrompt = vi.fn(() => new Promise<void>(r => { resolve = r }))
@@ -183,6 +198,9 @@ describe('widget frame containment', () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
     try {
       act(() => fromFrame(frame, { type: 'rpc', id: 1, method: 'sendPrompt', params: { text: 'hello' } }))
+      expect(sendPrompt).not.toHaveBeenCalled()
+      expect(promptCard()?.textContent).toContain('hello')
+      act(() => trustedClick(promptButton('Send')!))
       expect(sendPrompt).toHaveBeenCalledOnce()
       renderWidget({ generation: 1, sendPrompt })
       const fresh = channelFor(frameOf()!)
@@ -192,5 +210,258 @@ describe('widget frame containment', () => {
       act(() => root.render(null))
       expect(fresh.close).toHaveBeenCalled()
     } finally { vi.restoreAllMocks() }
+  })
+
+  it('stages sendPrompt RPCs in a native confirmation bar below the iframe and requires a trusted Send click', async () => {
+    const sendPrompt = vi.fn(async () => {})
+    const onSent = vi.fn()
+    renderWidget({ sendPrompt, onSent })
+    const frame = frameOf()!
+    const port = channelFor(frame)
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
+    try {
+      // Staging normalizes text, renders below the iframe (no upward layout shift), and does not invoke host sendPrompt yet.
+      act(() => fromFrame(frame, { type: 'rpc', id: 1, method: 'sendPrompt', params: { text: '  INERT_AUTO_PROMPT_MARKER  ' } }))
+      expect(sendPrompt).not.toHaveBeenCalled()
+      expect(promptCard()?.querySelector('[data-prompt-text]')?.textContent).toBe('INERT_AUTO_PROMPT_MARKER')
+      expect(frame.compareDocumentPosition(promptCard()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+      // Duplicate sendPrompt while one is pending is rejected without overwriting the bar.
+      act(() => fromFrame(frame, { type: 'rpc', id: 2, method: 'sendPrompt', params: { text: 'second prompt' } }))
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 2, ok: false, error: expect.stringMatching(/already awaiting confirmation/i),
+      }))
+      expect(promptCard()?.querySelector('[data-prompt-text]')?.textContent).toBe('INERT_AUTO_PROMPT_MARKER')
+
+      // Untrusted (synthetic) click on Send must not invoke host sendPrompt.
+      await act(async () => { promptButton('Send')!.click() })
+      expect(sendPrompt).not.toHaveBeenCalled()
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 1, ok: false, error: expect.stringMatching(/trusted user click/i),
+      }))
+      expect(promptCard()).toBeNull()
+
+      // Advance past rate limit, stage again, and verify Cancel rejects the RPC without calling onSent(false).
+      onSent.mockClear()
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000)
+      act(() => fromFrame(frame, { type: 'rpc', id: 3, method: 'sendPrompt', params: { text: 'cancel me' } }))
+      expect(promptCard()?.querySelector('[data-prompt-text]')?.textContent).toBe('cancel me')
+      await act(async () => { promptButton('Cancel')!.click() })
+      expect(sendPrompt).not.toHaveBeenCalled()
+      expect(onSent).not.toHaveBeenCalled()
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 3, ok: false, error: 'Prompt cancelled',
+      }))
+      expect(promptCard()).toBeNull()
+
+      // Advance past rate limit, stage again, and verify Escape cancels the pending prompt without calling onSent(false).
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 8000)
+      act(() => fromFrame(frame, { type: 'rpc', id: 4, method: 'sendPrompt', params: { text: 'escape me' } }))
+      expect(promptCard()?.querySelector('[data-prompt-text]')?.textContent).toBe('escape me')
+      await act(async () => { promptCard()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      expect(sendPrompt).not.toHaveBeenCalled()
+      expect(onSent).not.toHaveBeenCalled()
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 4, ok: false, error: 'Prompt cancelled',
+      }))
+      expect(promptCard()).toBeNull()
+
+      // Advance past rate limit, stage again, and approve with a trusted click on Send.
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11000)
+      act(() => fromFrame(frame, { type: 'rpc', id: 5, method: 'sendPrompt', params: { text: '  approved prompt  ' } }))
+      await act(async () => { trustedClick(promptButton('Send')!) })
+      expect(sendPrompt).toHaveBeenCalledExactlyOnceWith('approved prompt')
+      expect(onSent).toHaveBeenCalledWith(true)
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 5, ok: true, value: { accepted: true },
+      }))
+      expect(promptCard()).toBeNull()
+    } finally { vi.restoreAllMocks() }
+  })
+
+  it('clears pending sendPrompt confirmation on rebuild and stray navigation', async () => {
+    const sendPrompt = vi.fn(async () => {})
+    renderWidget({ generation: 0, sendPrompt })
+    const frame = frameOf()!
+    await settleMount()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
+    try {
+      act(() => fromFrame(frame, { type: 'rpc', id: 1, method: 'sendPrompt', params: { text: 'stale prompt' } }))
+      expect(promptCard()).toBeTruthy()
+      renderWidget({ generation: 1, sendPrompt })
+      expect(promptCard()).toBeNull()
+
+      // React reuses the iframe element on srcdoc rebuild; fire its own mount load first.
+      strayLoad()
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000)
+      act(() => fromFrame(frameOf()!, { type: 'rpc', id: 2, method: 'sendPrompt', params: { text: 'stray prompt' } }))
+      expect(promptCard()).toBeTruthy()
+      strayLoad()
+      expect(promptCard()).toBeNull()
+      expect(sendPrompt).not.toHaveBeenCalled()
+    } finally { vi.restoreAllMocks() }
+  })
+
+  it('fast-fails widget Bridge.sendPrompt on mount, timers, and synthetic clicks inside the iframe bootstrap', async () => {
+    const html = buildFrameDocument({ token: 'test', mode: 'final', css: '', html: '<button id="go">Go</button>', theme: {}, policy: DEFAULT_POLICY })
+    const bootstrap = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]!).find(s => s.includes('window.UI'))!
+    const dom = new JSDOM('<button id="go">Go</button>', { runScripts: 'outside-only', url: 'https://example.test' })
+    try {
+      const posted: unknown[] = []
+      dom.window.ResizeObserver = class { observe() {} disconnect() {} } as any
+      dom.window.MessageChannel = class {
+        port1 = { postMessage(m: unknown) { posted.push(m) }, addEventListener() {}, start() {}, close() {} }
+        port2 = {}
+      } as any
+      dom.window.eval(bootstrap)
+      const bridge = (dom.window as any).Bridge
+      await expect(bridge.sendPrompt({ text: 'on-mount' })).rejects.toThrow(/user click/)
+      await new Promise<void>(resolve => dom.window.setTimeout(() => {
+        void expect(bridge.sendPrompt({ text: 'INERT_AUTO_PROMPT_MARKER' })).rejects.toThrow(/user click/).then(() => resolve())
+      }, 0))
+      let result: Promise<unknown> | undefined
+      dom.window.document.querySelector('button')!.addEventListener('click', () => {
+        result = bridge.sendPrompt('synthetic-click')
+      })
+      dom.window.document.querySelector('button')!.click()
+      await expect(result).rejects.toThrow(/user click/)
+      expect(posted.filter((m: any) => m?.type === 'rpc' && m?.method === 'sendPrompt')).toHaveLength(0)
+    } finally { dom.window.close() }
+  })
+
+  it('localizes confirmation bar labels, announces via live region, manages focus safely, and scrolls into view when off-screen', async () => {
+    const tZh: Translate = (key, vars) => {
+      let text: string = zh[key]
+      if (vars) for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{${k}}`, String(v))
+      return text
+    }
+    let resolveSend!: () => void
+    const sendPrompt = vi.fn(() => new Promise<void>(r => { resolveSend = r }))
+    renderWidget({ t: tZh, sendPrompt })
+    const frame = frameOf()!
+    const liveRegion = el.querySelector('.diui-sr-only[role="status"][aria-live="polite"]')!
+    expect(liveRegion).toBeTruthy()
+    expect(liveRegion.textContent).toBe('')
+
+    // Simulate focus inside widget iframe before staging prompt
+    frame.tabIndex = 0
+    frame.focus()
+    expect(document.activeElement).toBe(frame)
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
+    const origScroll = Element.prototype.scrollIntoView
+    const scrollSpy = vi.fn()
+    Element.prototype.scrollIntoView = scrollSpy
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.classList.contains('diui-prompt-bar')) {
+        return { top: 900, bottom: 960, left: 0, right: 400, width: 400, height: 60, x: 0, y: 900, toJSON() {} }
+      }
+      return origRect.call(this)
+    }
+    try {
+      act(() => fromFrame(frame, { type: 'rpc', id: 1, method: 'sendPrompt', params: { text: '你好世界' } }))
+      const bar = el.querySelector('.diui-prompt-bar') as HTMLDivElement
+      expect(bar).toBeTruthy()
+      expect(bar.getAttribute('aria-label')).toBe(zh['bridge.confirmPrompt'])
+      const textEl = bar.querySelector('[data-prompt-text]')!
+      expect(bar.getAttribute('aria-describedby')).toBe(textEl.id)
+      const [sendBtn, cancelBtn] = [...bar.querySelectorAll('button')]
+      expect(sendBtn!.textContent).toBe(zh['bridge.send'])
+      expect(cancelBtn!.textContent).toBe(zh['bridge.cancel'])
+      expect(liveRegion.textContent).toContain('你好世界')
+      // Focus moves to the bar container, NOT the Send button (so Enter/Space cannot accidentally confirm)
+      expect(document.activeElement).toBe(bar)
+      expect(scrollSpy).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest' }))
+
+      // Pressing Escape cancels and restores focus to the iframe
+      await act(async () => { bar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      expect(el.querySelector('.diui-prompt-bar')).toBeNull()
+      expect(document.activeElement).toBe(frame)
+      expect(liveRegion.textContent).toBe('')
+
+      // When focus is in an external input, staging must NOT steal focus or scroll the page
+      const extInput = document.createElement('input')
+      document.body.append(extInput)
+      extInput.focus()
+      scrollSpy.mockClear()
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000)
+      try {
+        act(() => fromFrame(frame, { type: 'rpc', id: 2, method: 'sendPrompt', params: { text: 'second' } }))
+        expect(document.activeElement).toBe(extInput)
+        expect(scrollSpy).not.toHaveBeenCalled()
+        const bar2 = el.querySelector('.diui-prompt-bar') as HTMLDivElement
+        const sendBtn2 = bar2.querySelector('button[data-variant="primary"]') as HTMLButtonElement
+        act(() => { trustedClick(sendBtn2) })
+        expect(sendBtn2.textContent).toBe(zh['bridge.sending'])
+        expect(liveRegion.textContent).toBe(zh['bridge.sending'])
+        await act(async () => { resolveSend() })
+      } finally {
+        extInput.remove()
+      }
+
+      // When focus is on document.body (e.g. background RPC while user reads elsewhere), staging must NOT steal focus or scroll
+      ;(document.activeElement as HTMLElement | null)?.blur?.()
+      expect(document.activeElement).toBe(document.body)
+      scrollSpy.mockClear()
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 8000)
+      act(() => fromFrame(frame, { type: 'rpc', id: 3, method: 'sendPrompt', params: { text: 'background' } }))
+      expect(document.activeElement).toBe(document.body)
+      expect(scrollSpy).not.toHaveBeenCalled()
+      await act(async () => { (el.querySelector('.diui-prompt-cancel') as HTMLButtonElement).click() })
+
+      // Restores focus to the iframe after Send even if disabling the Send button blurs focus to document.body in flight
+      frame.focus()
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11000)
+      act(() => fromFrame(frame, { type: 'rpc', id: 4, method: 'sendPrompt', params: { text: 'restore-after-send' } }))
+      const bar4 = el.querySelector('.diui-prompt-bar') as HTMLDivElement
+      const sendBtn4 = bar4.querySelector('button[data-variant="primary"]') as HTMLButtonElement
+      sendBtn4.focus()
+      expect(document.activeElement).toBe(sendBtn4)
+      act(() => { trustedClick(sendBtn4) })
+      // Real browsers drop focus to document.body when the active button becomes disabled
+      const blurHelper = document.createElement('button')
+      document.body.append(blurHelper)
+      blurHelper.focus()
+      blurHelper.remove()
+      expect(document.activeElement).toBe(document.body)
+      await act(async () => { resolveSend() })
+      expect(document.activeElement).toBe(frame)
+    } finally {
+      Element.prototype.scrollIntoView = origScroll
+      HTMLElement.prototype.getBoundingClientRect = origRect
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('preserves literal $ replacement patterns in default live-region announcements', () => {
+    renderWidget()
+    const frame = frameOf()!
+    const liveRegion = el.querySelector('.diui-sr-only[role="status"][aria-live="polite"]')!
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
+    try {
+      act(() => fromFrame(frame, { type: 'rpc', id: 1, method: 'sendPrompt', params: { text: 'Total $$50 ($&)' } }))
+      expect(liveRegion.textContent).toContain('Total $$50 ($&)')
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('syncs scoped dark theme to iframe on connect and ready handshake', async () => {
+    el.setAttribute('data-theme', 'dark')
+    try {
+      renderWidget()
+      const frame = frameOf()!
+      const port = channelFor(frame)
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'theme',
+        scheme: 'dark',
+        css: expect.stringContaining('--ui-text:#f9fafb;'),
+      }))
+      act(() => fromFrame(frame, { type: 'ready', final: true }))
+      expect(port.postMessage.mock.calls.filter(([m]) => m.type === 'theme')).toHaveLength(1)
+    } finally {
+      el.removeAttribute('data-theme')
+    }
   })
 })

@@ -92,26 +92,64 @@ function luminanceDark(color: string): boolean | undefined {
   return undefined
 }
 
-/** Dark when the page declares a dark color-scheme, else by background luminance, else by system preference. */
-export function isDarkScheme(doc: Document = document): boolean {
-  const scheme = getComputedStyle(doc.documentElement).colorScheme || ''
-  if (/\bdark\b/.test(scheme) && !/\blight\b/.test(scheme)) return true
-  if (/\blight\b/.test(scheme) && !/\bdark\b/.test(scheme)) return false
-  const tokens = getComputedStyle(doc.body ?? doc.documentElement)
-  const byBg = luminanceDark(tokens.getPropertyValue('--dsw-alias-bg-base').trim())
+const THEME_ATTRS = ['data-theme', 'data-color-scheme', 'data-ds-theme'] as const
+
+function explicitSchemeOn(node: Element | null | undefined): ThemeScheme | undefined {
+  let cur: Element | null | undefined = node
+  while (cur) {
+    for (const attr of THEME_ATTRS) {
+      const val = cur.getAttribute(attr)?.trim().toLowerCase()
+      if (val === 'dark' || val === 'light') return val
+    }
+    if (cur.classList?.contains('dark')) return 'dark'
+    cur = cur.parentElement
+  }
+  return undefined
+}
+
+function parseColorScheme(raw: string): boolean | undefined {
+  if (/\bdark\b/.test(raw) && !/\blight\b/.test(raw)) return true
+  if (/\blight\b/.test(raw) && !/\bdark\b/.test(raw)) return false
+  return undefined
+}
+
+function readCustomProp(elStyle: CSSStyleDeclaration | undefined, baseStyle: CSSStyleDeclaration, prop: string): string {
+  return elStyle?.getPropertyValue(prop).trim() || baseStyle.getPropertyValue(prop).trim()
+}
+
+/** Dark when an ancestor/page declares a dark theme or color-scheme, else by background luminance, else by system preference. */
+export function isDarkScheme(doc: Document = document, el?: Element | null): boolean {
+  const explicit = explicitSchemeOn(el) ?? (!el || !el.isConnected ? explicitSchemeOn(doc.body ?? doc.documentElement) : undefined)
+  if (explicit) return explicit === 'dark'
+  const elStyle = el ? getComputedStyle(el) : undefined
+  if (el && elStyle) {
+    const elScheme = parseColorScheme(elStyle.colorScheme || '')
+    if (elScheme !== undefined) return elScheme
+    // `.diui-frame` sets `color-scheme: normal` to keep iframes transparent,
+    // masking an inherited scoped `color-scheme` on its parent container.
+    if (el.parentElement) {
+      const parentScheme = parseColorScheme(getComputedStyle(el.parentElement).colorScheme || '')
+      if (parentScheme !== undefined) return parentScheme
+    }
+  }
+  const rootScheme = parseColorScheme(getComputedStyle(doc.documentElement).colorScheme || '')
+  if (rootScheme !== undefined) return rootScheme
+  const baseStyle = getComputedStyle(doc.body ?? doc.documentElement)
+  const byBg = luminanceDark(readCustomProp(elStyle, baseStyle, '--dsw-alias-bg-base'))
   if (byBg !== undefined) return byBg
   return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches
 }
 
-/** Resolve the current `--ui-*` values from the host document. */
-export function readTheme(doc: Document = document): Record<string, string> {
-  const style = getComputedStyle(doc.body ?? doc.documentElement)
-  const dark = isDarkScheme(doc)
+/** Resolve the current `--ui-*` values from the host document (or a scoped element). */
+export function readTheme(doc: Document = document, el?: Element | null): Record<string, string> {
+  const elStyle = el ? getComputedStyle(el) : undefined
+  const baseStyle = getComputedStyle(doc.body ?? doc.documentElement)
+  const dark = isDarkScheme(doc, el)
   const out: Record<string, string> = {}
   for (const [name, candidates, light, darkFallback, darkCandidates] of THEME_TOKEN_MAP) {
     let value = ''
     for (const c of dark && darkCandidates ? darkCandidates : candidates) {
-      value = style.getPropertyValue(c).trim()
+      value = readCustomProp(elStyle, baseStyle, c)
       if (value) break
     }
     out[name] = value || (dark ? darkFallback : light)
@@ -128,14 +166,25 @@ export function themeStyle(theme: Record<string, string>): Record<string, string
 }
 
 /**
- * Observe host theme changes.
+ * Observe host theme changes (including scoped theme wrappers around `el`).
  * @returns unsubscribe
  */
-export function onThemeChange(listener: () => void, doc: Document = document): () => void {
+export function onThemeChange(listener: () => void, doc: Document = document, el?: Element | null): () => void {
   const obs = new MutationObserver(listener)
   const attributeFilter = ['class', 'style', 'data-theme', 'data-color-scheme', 'data-ds-theme', 'data-ds-theme-source']
-  obs.observe(doc.documentElement, { attributes: true, attributeFilter })
-  if (doc.body) obs.observe(doc.body, { attributes: true, attributeFilter })
+  const observed = new Set<Element>()
+  const watch = (target: Element | null | undefined) => {
+    if (!target || observed.has(target)) return
+    observed.add(target)
+    obs.observe(target, { attributes: true, attributeFilter })
+  }
+  watch(doc.documentElement)
+  watch(doc.body)
+  let cur: Element | null | undefined = el
+  while (cur && cur !== doc.body && cur !== doc.documentElement) {
+    watch(cur)
+    cur = cur.parentElement
+  }
   const mq = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : undefined
   mq?.addEventListener?.('change', listener)
   return () => { obs.disconnect(); mq?.removeEventListener?.('change', listener) }

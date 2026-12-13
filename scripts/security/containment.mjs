@@ -72,8 +72,32 @@ export async function auditContainment({ page, check, EVIL, HOST, held }) {
   // The foreign document runs scripts but holds an image request indefinitely:
   // no second load event. The host resolves an in-flight RPC, updates theme and
   // HTML, and must not address the replacement window with any payload.
-  w = await mount()
-  await page.evaluate(() => new Promise(r => setTimeout(r, 1100))) // bridge arm delay
+  w = await mount({
+    html: '<button id="ask">Ask</button><output id="out"></output>',
+    jsExpressions: [
+      `setTimeout(function(){ window.__timerFired = true; Bridge.sendPrompt({ text: 'INERT_AUTO_PROMPT_MARKER' }).then(
+        function(){ window.__timerResult = 'resolved' },
+        function(e){ window.__timerResult = 'rejected:' + e.message }
+      ); }, 1100);`,
+      `document.getElementById('ask').addEventListener('click', function(){
+        Bridge.sendPrompt('  pending prompt  ').then(
+          function(){ document.getElementById('out').textContent = 'sent' },
+          function(e){ document.getElementById('out').textContent = 'err:' + e.message }
+        );
+      });`,
+    ],
+  })
+  await page.evaluate(() => new Promise(r => setTimeout(r, 1600))) // past 1000ms arm delay + 1100ms timer
+  const timerState = await w.evaluate(() => ({ fired: !!window.__timerFired, result: window.__timerResult }))
+  const afterTimer = await page.evaluate(() => ({
+    sent: window.sentPrompts.slice(),
+    pending: window.promptPending,
+    panel: !!document.querySelector('[aria-label="Confirm widget prompt"]'),
+  }))
+  check('6i. timer-triggered Bridge.sendPrompt does not invoke host sendPrompt without user confirmation',
+    timerState.fired && /^rejected:/.test(String(timerState.result)) && !afterTimer.sent.includes('INERT_AUTO_PROMPT_MARKER') && !afterTimer.pending && !afterTimer.panel,
+    JSON.stringify({ timerState, afterTimer }))
+
   const token = await page.$eval('iframe', f => JSON.parse(/var TOKEN = ("[^"]+")/.exec(f.srcdoc)[1]))
   await w.evaluate(token => {
     for (const credential of [undefined, 'wrong', token]) parent.postMessage({
@@ -82,8 +106,34 @@ export async function auditContainment({ page, check, EVIL, HOST, held }) {
   }, token)
   await page.evaluate(() => new Promise(r => setTimeout(r, 80)))
   check('6h. raw window RPCs are rejected even with the correct document token',
-    await page.evaluate(() => !window.promptPending))
-  await w.evaluate(() => { void Bridge.sendPrompt('pending prompt').catch(() => {}) })
+    await page.evaluate(() => !window.promptPending && !document.querySelector('[aria-label="Confirm widget prompt"]')))
+
+  // Trusted click inside the widget stages the native parent confirmation card
+  // without invoking host sendPrompt yet; Cancel rejects the widget Promise.
+  await w.click('#ask')
+  await page.waitForSelector('[aria-label="Confirm widget prompt"]')
+  const staged = await page.evaluate(() => ({
+    text: document.querySelector('[aria-label="Confirm widget prompt"] [data-prompt-text]')?.textContent,
+    sent: window.sentPrompts.slice(),
+    pending: window.promptPending,
+  }))
+  check('6j. widget click stages normalized prompt in native parent card without sending yet',
+    staged.text === 'pending prompt' && staged.sent.length === 0 && !staged.pending, JSON.stringify(staged))
+  await page.click('[aria-label="Confirm widget prompt"] button:last-of-type')
+  await w.waitForFunction(() => document.getElementById('out')?.textContent === 'err:Prompt cancelled')
+  check('6k. cancelling native prompt card rejects widget Promise without invoking host sendPrompt',
+    await page.evaluate(() => window.sentPrompts.length === 0 && !window.promptPending && !document.querySelector('[aria-label="Confirm widget prompt"]')))
+
+  // Remount for a fresh BridgeGuard window, stage via trusted widget click,
+  // approve via trusted native Send click, then navigate to the delayed-load page.
+  w = await mount({
+    html: '<button id="ask">Ask</button>',
+    jsExpressions: [`document.getElementById('ask').addEventListener('click', function(){ void Bridge.sendPrompt('pending prompt').catch(function(){}); });`],
+  })
+  await page.evaluate(() => new Promise(r => setTimeout(r, 1100))) // bridge arm delay
+  await w.click('#ask')
+  await page.waitForSelector('[aria-label="Confirm widget prompt"]')
+  await page.click('[aria-label="Confirm widget prompt"] button[data-variant="primary"]')
   await page.waitForFunction(() => window.promptPending === true)
   await w.evaluate(evil => { location.href = evil + '/held-page' }, EVIL)
   await page.waitForFunction(() => document.querySelector('iframe') !== null)

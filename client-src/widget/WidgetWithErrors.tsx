@@ -7,7 +7,7 @@ export function WidgetWithErrors({ t, ...props }: Omit<WidgetFrameProps, 'onErro
   const [errors, setErrors] = useState<readonly string[]>([])
   return (
     <>
-      <WidgetFrame {...props} onErrors={setErrors} />
+      <WidgetFrame {...props} t={t} onErrors={setErrors} />
       {errors.length > 0 && <Problem t={t} message={t('widget.scriptErrors', { count: String(errors.length) })} detail={errors.join('\n')} />}
     </>
   )
