@@ -526,6 +526,36 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
 
 interface FieldSpec { name: string; label: string; type: string; options?: string[]; required?: boolean; placeholder?: string; default?: unknown; min?: number; max?: number; step?: number; maxTags?: number; searchable?: boolean; bindKey?: string }
 
+function decimalPlaces(value: number): number {
+  if (!Number.isFinite(value)) return 0
+  const [coeff = '', expText] = String(value).toLowerCase().split('e')
+  const exp = expText === undefined ? 0 : Number(expText)
+  const fraction = (coeff.split('.')[1] ?? '').replace(/\D/g, '').length
+  return Math.max(0, fraction - exp)
+}
+
+/** `min`, otherwise a finite `default`, otherwise 0. Never the live value attribute. */
+function numberStepBase(field: FieldSpec): number {
+  if (typeof field.min === 'number' && Number.isFinite(field.min)) return field.min
+  const fallback = typeof field.default === 'number' ? field.default : Number(field.default)
+  return Number.isFinite(fallback) ? fallback : 0
+}
+
+/** True when `value` is base + n·step. Integers avoid 0.1/0.3 binary noise. */
+function numberMatchesStep(field: FieldSpec, value: number): boolean {
+  const step = field.step
+  if (typeof step !== 'number' || !(step > 0) || !Number.isFinite(value)) return true
+  const base = numberStepBase(field)
+  const places = Math.min(12, Math.max(decimalPlaces(base), decimalPlaces(step)) + 2)
+  const scale = 10 ** places
+  const scaledStep = Math.round(step * scale)
+  if (scaledStep === 0) return true
+  const scaledDelta = Math.round((value - base) * scale)
+  const remainder = ((scaledDelta % scaledStep) + scaledStep) % scaledStep
+  const slack = Math.max(1, Math.round(scale * step * 1e-8))
+  return remainder <= slack || scaledStep - remainder <= slack
+}
+
 function initialValue(f: FieldSpec): unknown {
   return fieldInitialValue(f as BoundField)
 }
@@ -713,7 +743,16 @@ function Form({ props, env, nodeId }: { props: Record<string, any>; env: RenderE
         if (f.type === 'switch' && f.required && v !== true) return
         setOut(f.name, v === true)
       } else if (f.type === 'number' || f.type === 'range') {
-        setOut(f.name, v === '' || v === undefined ? null : Number(v))
+        const n = v === '' || v === undefined ? null : Number(v)
+        if (f.type === 'number' && n !== null && !numberMatchesStep(f, n)) {
+          const el = document.getElementById(`${uid}-${f.name}`)
+          if (el instanceof HTMLInputElement) {
+            el.setCustomValidity(env.t('form.step'))
+            el.reportValidity()
+          }
+          return
+        }
+        setOut(f.name, n)
       } else {
         setOut(f.name, v)
       }
@@ -809,7 +848,7 @@ function Form({ props, env, nodeId }: { props: Record<string, any>; env: RenderE
                 max={f.max}
                 step={f.type === 'number' && f.step !== undefined && f.step > 0 ? f.step : undefined}
                 value={String(v ?? '')}
-                onChange={e => set(f.name, e.target.value)}
+                onChange={e => { e.currentTarget.setCustomValidity(''); set(f.name, e.target.value) }}
               />
             )
         }

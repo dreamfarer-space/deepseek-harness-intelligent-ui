@@ -14,7 +14,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- `Form` number fields now honor positive `step` values, so browsers accept valid fractional inputs such as `2.5` with `step: 0.5`.
+- `Form` number fields now honor positive `step` values, so browsers accept valid fractional inputs such as `2.5` with `step: 0.5`. Without `min`, submission checks the step against a finite `default`, or `0`, instead of the value attribute.
 - `client-src/types/dsh.ts`: `interrupted()` now recognizes DSH `0.3.0` structured tool cancellation error codes (`ABORTED`, `ABORTED_BEFORE_DISPATCH`) in addition to `interrupted`, preserving graceful interrupted-generation previews and regeneration buttons.
 - `scripts/e2e/browser.mjs`: Check 18 now dynamically detects DSH's dedicated Plugin Manager panel (`[data-plugin-panel]`), waits for `aria-busy` loading to settle (up to 25 s) without slowing pre-0.2.2 skips, and fails instead of silently skipping if the dedicated panel never lists the plugin.
 

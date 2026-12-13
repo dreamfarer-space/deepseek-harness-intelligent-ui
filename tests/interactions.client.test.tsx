@@ -111,6 +111,34 @@ describe('catalog interactions and state', () => {
     expect(send).toHaveBeenCalledWith('Form "Sphere" submitted:\n{\n  "radius": 2.5\n}')
   })
 
+  it('rejects an off-step number when min is omitted, using default or zero as the base', async () => {
+    const send = vi.fn(async () => {})
+    const fields = [{ name: 'radius', label: 'Radius', type: 'number', step: 0.5, default: 0.25 }]
+    const args = { root: 'f', components: [{ id: 'f', type: 'Form', props: { title: 'Sphere', fields } }] }
+    render(<RenderView {...base(send)} phase="result" block={settled('c1', 'ui_render', args)} />)
+    const input = host.querySelector<HTMLInputElement>('input[type=number]')!
+    act(() => setInputValue(input, '0.5'))
+    await act(async () => { input.form!.requestSubmit() })
+    expect(send).not.toHaveBeenCalled()
+    act(() => setInputValue(input, '0.75'))
+    await act(async () => { input.form!.requestSubmit() })
+    expect(send).toHaveBeenCalledWith('Form "Sphere" submitted:\n{\n  "radius": 0.75\n}')
+  })
+
+  it('does not put step on a zero step, an omitted step, or a date field', () => {
+    const fields = [
+      { name: 'plain', label: 'Plain', type: 'number' },
+      { name: 'zero', label: 'Zero', type: 'number', step: 0 },
+      { name: 'when', label: 'When', type: 'date', step: 0.5 },
+    ]
+    const args = { root: 'f', components: [{ id: 'f', type: 'Form', props: { fields } }] }
+    render(<RenderView {...base()} phase="result" block={settled('c1', 'ui_render', args)} />)
+    const stepOf = (name: string) => host.querySelector<HTMLInputElement>(`input[name=${name}]`)!.getAttribute('step')
+    expect(stepOf('plain')).toBeNull()
+    expect(stepOf('zero')).toBeNull()
+    expect(stepOf('when')).toBeNull()
+  })
+
   it('keeps form values and the submitted lock across remounts', async () => {
     const send = vi.fn(async () => {})
     const args = { root: 'f', components: [{ id: 'f', type: 'Form', props: { title: 'Sphere', fields: [{ name: 'R', label: 'Radius', type: 'range', min: 0.5, max: 3, step: 0.5, default: 1 }] } }] }
