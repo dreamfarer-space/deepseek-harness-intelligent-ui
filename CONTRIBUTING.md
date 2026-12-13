@@ -108,7 +108,7 @@ To inspect metrics and baseline comparisons:
 
 - Plugin metadata translations live in [`locale/en.json`](locale/en.json) and [`locale/zh.json`](locale/zh.json).
 - Browser UI translations live in the `zh` and `en` dictionaries in [`client-src/locales.ts`](client-src/locales.ts). The Chinese dictionary defines the key type; TypeScript checks the English one against it, so add keys to both.
-- Keep [`README.md`](README.md) and [`README.zh-CN.md`](README.zh-CN.md) in sync, and record user-visible changes directly as concrete bullet points under `## [Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md) (describe the actual change rather than copying PR titles or adding category subheadings, and tag the PR with `(#<pr>)`).
+- Keep [`README.md`](README.md) and [`README.zh-CN.md`](README.zh-CN.md) in sync, and record user-visible changes under `## [Unreleased]` (`### Added` / `### Changed` / `### Fixed`) in [`CHANGELOG.md`](CHANGELOG.md) — describe the actual change rather than copying PR titles, and tag each change with `(#<pr>)`.
 - Run `npm run loop:docs` to check bilingual docs/i18n parity, internal Markdown links, screenshot assets and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 - Deeper documentation lives in [`docs/`](docs/), including [`docs/compatibility.md`](docs/compatibility.md), [`docs/offline-resources.md`](docs/offline-resources.md), [`docs/component-extensions.md`](docs/component-extensions.md), [`docs/portable-renderer.md`](docs/portable-renderer.md), [`docs/stitch-loop.md`](docs/stitch-loop.md) and [`docs/releasing.md`](docs/releasing.md).
 
