@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, type ReactElement } from 'react'
 import { evaluateComputed } from '../src/catalog/computed.js'
 import { BridgeGuard } from './bridge.ts'
-import { ChoiceGroup, collectChoices, hasOwnedStoredBatch, isChoiceFreshCandidate, type ChoiceItem } from './catalog/choice-group.tsx'
+import { ChoiceGroup, collectChoices, hasOwnedStoredBatch, isChoiceFreshCandidate, readMemberFrozenBatchRef, type ChoiceItem } from './catalog/choice-group.tsx'
 import { collectBindings, mergeComputed, type ComputedContext } from './catalog/computed-context.ts'
 import { PatchView } from './catalog/PatchView.tsx'
 import { indexNodes, RenderView } from './catalog/RenderView.tsx'
@@ -127,6 +127,47 @@ function strictestPolicy(blocks: readonly ToolResultNode[]): WidgetPolicy {
   return policy
 }
 
+/** Collect originating frozen-batch storageCallIds referenced by any Choice node in a settled tool result. */
+function collectFrozenRefStorageIds(block: ToolResultNode, out: string[]): void {
+  if (interrupted(block) || block.isError || refused(block)) return
+  const scanNodes = (callId: string, components: unknown) => {
+    for (const node of indexNodes(components).values()) {
+      if (node.type !== 'Choice') continue
+      const ref = readMemberFrozenBatchRef({ callId, nodeId: node.id })
+      if (ref) out.push(ref.storageCallId)
+    }
+  }
+  const toolName = block.call?.name ?? ''
+  if (toolName === RENDER_TOOL) {
+    if (isSuperseded(block.callId)) return
+    const meta = block.meta && typeof block.meta === 'object'
+      ? (block.meta as { normalized?: { root?: unknown; components?: unknown } }).normalized
+      : undefined
+    const parsed = meta && typeof meta.root === 'string' && Array.isArray(meta.components)
+      ? meta
+      : parseArgs(block.call?.argsRaw ?? '')
+    if (parsed) scanNodes(block.callId, parsed.components)
+  } else if (toolName === PATCH_TOOL) {
+    const ui = patchedUiOf(block.meta)
+    if (!ui) return
+    const latest = latestUiVersion(ui.uiId)
+    if (latest && latest.version > ui.version) return
+    scanNodes(ui.uiId, ui.components)
+  } else if (toolName === COMPOSE_TOOL) {
+    const meta = block.meta && typeof block.meta === 'object'
+      ? (block.meta as { normalized?: { blocks?: ComposeBlock[] } }).normalized
+      : undefined
+    const blocks = meta && Array.isArray(meta.blocks)
+      ? meta.blocks.filter(b => b && typeof b.id === 'string' && typeof b.type === 'string')
+      : readComposeBlocks(block.call?.argsRaw ?? '', false, false)
+    for (const b of blocks) {
+      if (b.type !== 'catalog') continue
+      const uiId = blockUiId(block.callId, b.id)
+      if (!isSuperseded(uiId)) scanNodes(uiId, b.components)
+    }
+  }
+}
+
 const TURN_GROUP_ID = '$turnChoiceGroup'
 
 /** `conversation.chat.turnTail` entry: the Turn's generated UIs beneath its reply. */
@@ -138,7 +179,7 @@ export function TurnTail(props: TailProps) {
   const versions = useUiVersionsRevision()
   // Stable storage owner for this turn's group batches (does not shift if a later patch supersedes one result).
   const turnStorageCallId = results[0]?.callId ?? ''
-  const observedCallIds = useMemo(() => {
+  const baseObservedCallIds = useMemo(() => {
     void versions
     if (results.length < 2) return [] as string[]
     const ids: string[] = [turnStorageCallId]
@@ -160,6 +201,13 @@ export function TurnTail(props: TailProps) {
     }
     return ids
   }, [results, versions, turnStorageCallId])
+  // Include any originating storageCallId referenced by cross-turn frozen Choice members
+  // so TurnTail reacts immediately if that batch settles in another turn.
+  const observedCallIds = results.length < 2 ? baseObservedCallIds : (() => {
+    const ids = [...baseObservedCallIds]
+    for (const block of results) collectFrozenRefStorageIds(block, ids)
+    return ids
+  })()
   // Only watch state revisions when a turn actually has 2+ settled tool results.
   const stateRev = useUiStatesRevision(observedCallIds, results.length >= 2)
   const turnGroup = useMemo(() => {
@@ -217,7 +265,7 @@ export function TurnTail(props: TailProps) {
           policy={turnPolicy}
           send={async text => { await props.sendPrompt(guard.admitPrompt(text)) }}
           sendNewSession={props.sendNewSessionPrompt
-            ? async (text, nodeId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), turnGroup.storageCallId, nodeId) }
+            ? async (text, nodeId, uiId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), uiId ?? turnGroup.storageCallId, nodeId) }
             : undefined}
         >
           {renderedResults}

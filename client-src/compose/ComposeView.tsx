@@ -68,7 +68,7 @@ function CatalogBlock(props: { block: ComposeBlock; env: RenderEnv; nodes: Reado
   const blockEnv = useMemo<RenderEnv>(() => ({
     ...env, nodes, callId,
     sendNewSession: sendNewSessionPrompt
-      ? (text, nodeId) => sendNewSessionPrompt(text, callId, nodeId)
+      ? (text, nodeId, uiId) => sendNewSessionPrompt(text, uiId ?? callId, nodeId)
       : undefined,
   }), [env, nodes, callId, sendNewSessionPrompt])
   if (typeof block.root !== 'string' || block.root === '') {
@@ -193,7 +193,7 @@ export function ComposeView(props: ToolViewProps) {
   }, [ownedByTurn, blocks, props.callId, versions, nodesByBlock, computed])
   const sendGroupNewSession = useMemo(
     () => sendNewSessionPrompt
-      ? (text: string, nodeId: string) => sendNewSessionPrompt(text, props.callId ?? '', nodeId)
+      ? (text: string, nodeId: string, uiId?: string) => sendNewSessionPrompt(text, uiId ?? (props.callId ?? ''), nodeId)
       : undefined,
     [sendNewSessionPrompt, props.callId],
   )

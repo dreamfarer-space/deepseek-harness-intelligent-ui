@@ -15,6 +15,7 @@ import {
   ChoiceGroupContext,
   choiceMemberKey,
   collectChoices,
+  readMemberFrozenBatch,
   resolveChoiceSelection,
   shouldMountChoiceGroup,
   targetLabel,
@@ -23,6 +24,7 @@ import {
   useSessionSend,
   type ChoiceOption,
   type ChoiceProps,
+  type MemberFrozenBatchRef,
   type SessionTarget,
 } from './choice-group.tsx'
 import { Chart, formatNumber, type ChartProps } from './Chart.tsx'
@@ -52,7 +54,7 @@ export interface RenderEnv extends ControlledEnv {
   t: Translate
   /** Send an interaction; resolves/rejects with the bridge outcome. */
   send: (text: string) => Promise<void>
-  sendNewSession?: (text: string, nodeId: string) => Promise<void>
+  sendNewSession?: (text: string, nodeId: string, uiId?: string) => Promise<void>
   /** Tool call id: interaction state (tabs, sort, form values, sliders) persists under it. */
   callId?: string
   /**
@@ -408,9 +410,12 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
   const [picked, setPicked] = useUiState<string | number | null>(env.callId, `${nodeId}:picked`, null)
   const [pickedMulti, setPickedMulti] = useUiState<(string | number)[]>(env.callId, `${nodeId}:pickedMulti`, [])
   const [done, setDone] = useUiState<SessionTarget | null>(env.callId, `${nodeId}:done`, null)
+  const [frozenBatchRef] = useUiState<MemberFrozenBatchRef | null>(env.callId, `${nodeId}:frozenBatch`, null)
   const group = useChoiceGroup()
   const groupMember = group?.members.get(choiceMemberKey(env.callId, nodeId))
   const grouped = groupMember !== undefined
+  const externalFrozen = !grouped && done === null && frozenBatchRef !== null
+    && readMemberFrozenBatch({ callId: env.callId ?? '', nodeId }) !== undefined
   const {
     isMulti,
     index,
@@ -427,11 +432,14 @@ function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; no
   const [last, setLast] = useState<SessionTarget | null>(null)
   const inFlight = useRef(false)
   const uid = useId()
-  const locked = done !== null || busyHere || busyNew || env.streaming || !!env.stopped
+  const locked = done !== null || externalFrozen || busyHere || busyNew || env.streaming || !!env.stopped
   const primaryTarget: SessionTarget = frozen || props.sessionTarget === 'new' ? 'new' : 'current'
   const go = async (target: SessionTarget) => {
     if (inFlight.current || locked || (!hasValidSelection && !frozen)) return
-    if (target === 'current' && getUiState(env.callId ?? '', `${nodeId}:launchPrompt`) !== undefined) return
+    if (target === 'current' && (
+      getUiState(env.callId ?? '', `${nodeId}:launchPrompt`) !== undefined
+      || readMemberFrozenBatch({ callId: env.callId ?? '', nodeId }) !== undefined
+    )) return
     inFlight.current = true
     setLast(target)
     try {

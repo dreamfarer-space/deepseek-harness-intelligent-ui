@@ -93,7 +93,7 @@ export function PatchView(props: ToolViewProps) {
     computed,
     policy,
     sendNewSession: props.sendNewSessionPrompt && ui
-      ? async (text, nodeId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), ui.uiId, nodeId) }
+      ? async (text, nodeId, uiId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), uiId ?? ui.uiId, nodeId) }
       : undefined,
     send: async (text) => { await props.sendPrompt(guard.admitPrompt(text)) },
   }), [props.controlled, props.sessionId, nodes, t, ui, computed, policy, props.sendNewSessionPrompt, props.sendPrompt, guard])

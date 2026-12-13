@@ -6,16 +6,19 @@
  * order and confirm once: every chosen answer is combined into a single message
  * (so none are dropped) and every participating Choice locks together.
  *
- * Ownership is tracked per submitted/frozen batch (by member keys), so:
+ * Ownership is tracked per submitted/frozen batch (by member keys) AND mirrored
+ * via durable per-member `:frozenBatch` references, so:
  * - Already-submitted groups stay locked without locking newly patched Choices.
  * - Standalone Choices with a pending frozen new-session launch keep their own
  *   Retry launch surface and are never absorbed into a later group.
- * - Frozen multi-Choice groups retain their exact original payload, launch ID,
- *   and member lock while newly patched Choices remain independently answerable.
+ * - Frozen multi-Choice groups remain frozen across turns, patches, and scope
+ *   changes (e.g. TurnTail -> PatchView or Surface -> TurnTail), retaining their
+ *   exact original payload, uiId/callId, and launch actionId, with exactly one
+ *   live Retry launch entry on the page.
  * - Nested Tabs form independent ChoiceGroup scopes without blocking or leaking
  *   into enclosing groups.
  */
-import { createContext, useContext, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { componentEntry, validateComponentVersion, validateProps } from '../../src/catalog/catalog.js'
 import { resolveComputedProps } from '../../src/catalog/computed.js'
 import { BridgeGuard, formatChoiceGroupSubmission } from '../bridge.ts'
@@ -56,7 +59,7 @@ export interface ChoiceNodeShape {
 }
 
 export interface ChoiceItem {
-  /** Storage callId where `${nodeId}:picked`, `${nodeId}:pickedMulti`, `${nodeId}:done`, and `${nodeId}:launchPrompt` live. */
+  /** Storage callId where `${nodeId}:picked`, `${nodeId}:pickedMulti`, `${nodeId}:done`, `${nodeId}:launchPrompt`, and `${nodeId}:frozenBatch` live. */
   callId: string
   nodeId: string
   props: ChoiceProps
@@ -81,7 +84,7 @@ export interface SendEnv {
   t: Translate
   policy: WidgetPolicy
   send: (text: string) => Promise<void>
-  sendNewSession?: (text: string, nodeId: string) => Promise<void>
+  sendNewSession?: (text: string, nodeId: string, uiId?: string) => Promise<void>
 }
 
 interface StoredBatch {
@@ -95,6 +98,124 @@ interface StoredBatch {
   launch?: { text: string; nodeId: string }
   /** True only when synthesized from pre-batch flat `:done`/`:launchPrompt` storage keys. */
   legacy?: boolean
+}
+
+/** Durable per-member pointer from `(memberCallId, memberNodeId)` to its owning frozen batch. */
+export interface MemberFrozenBatchRef {
+  storageCallId: string
+  groupNodeId: string
+  batchId: string
+}
+
+/** A resolved frozen batch with its originating storage coordinates and global key. */
+export interface ResolvedFrozenBatch {
+  key: string
+  storageCallId: string
+  groupNodeId: string
+  batch: StoredBatch
+  /** 0 for the originating ChoiceGroup scope; 1 for a cross-scope/cross-turn host (e.g. a later PatchView). */
+  priority: 0 | 1
+}
+
+export function batchGlobalKey(storageCallId: string, groupNodeId: string, batchId: string): string {
+  return `${storageCallId}\0${groupNodeId}\0${batchId}`
+}
+
+// ---------------------------------------------------------------------------
+// Single live Retry-button ownership registry per frozen batch key.
+// Priority 0 (native batch owner) always beats priority 1 (patched mirror).
+// If all priority-0 hosts unmount (e.g. superseded), a mounted priority-1 host
+// automatically takes over so recovery is never lost and never duplicated.
+// ---------------------------------------------------------------------------
+
+interface RetryClaim { id: string; priority: 0 | 1 }
+const retryClaims = new Map<string, RetryClaim[]>()
+const retryListeners = new Map<string, Set<() => void>>()
+
+function notifyRetryKey(key: string): void {
+  for (const listener of [...(retryListeners.get(key) ?? [])]) listener()
+}
+
+function addRetryClaim(key: string, claim: RetryClaim): void {
+  let list = retryClaims.get(key)
+  if (!list) retryClaims.set(key, list = [])
+  if (!list.some(c => c.id === claim.id)) list.push(claim)
+  notifyRetryKey(key)
+}
+
+function removeRetryClaim(key: string, claimId: string): void {
+  const list = retryClaims.get(key)
+  if (!list) return
+  const next = list.filter(c => c.id !== claimId)
+  if (next.length === 0) retryClaims.delete(key)
+  else retryClaims.set(key, next)
+  notifyRetryKey(key)
+}
+
+function retryWinnerId(key: string): string | undefined {
+  const list = retryClaims.get(key)
+  if (!list || list.length === 0) return undefined
+  let best = list[0]!
+  for (let i = 1; i < list.length; i++) {
+    if (list[i]!.priority < best.priority) best = list[i]!
+  }
+  return best.id
+}
+
+function subscribeRetryKey(key: string, listener: () => void): () => void {
+  let set = retryListeners.get(key)
+  if (!set) retryListeners.set(key, set = new Set())
+  set.add(listener)
+  return () => {
+    set!.delete(listener)
+    if (set!.size === 0) retryListeners.delete(key)
+  }
+}
+
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
+
+function useOwnedFrozenBatchKeys(
+  entries: readonly { key: string; priority: 0 | 1 }[],
+): ReadonlySet<string> {
+  const claimId = useId()
+  const sig = entries.map(e => `${e.priority}:${e.key}`).join('\x01')
+
+  useLayoutEffect(() => {
+    if (entries.length === 0) return
+    for (const e of entries) addRetryClaim(e.key, { id: claimId, priority: e.priority })
+    return () => {
+      for (const e of entries) removeRetryClaim(e.key, claimId)
+    }
+    // `sig` uniquely captures every `(key, priority)` pair in `entries`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, claimId])
+
+  const subscribe = useMemo(() => (listener: () => void) => {
+    if (entries.length === 0) return () => {}
+    const unsubs = entries.map(e => subscribeRetryKey(e.key, listener))
+    return () => { for (const u of unsubs) u() }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig])
+
+  const getSnapshot = useMemo(() => () => {
+    if (entries.length === 0) return ''
+    const owned: string[] = []
+    for (const e of entries) {
+      const winner = retryWinnerId(e.key)
+      // Before our first layout effect commits, let a native priority-0 owner render
+      // its footer immediately if nobody else claimed it yet; priority-1 mirrors wait
+      // for layout effect so they never flash a duplicate button when Turn 1 is alive.
+      if (winner === claimId || (winner === undefined && e.priority === 0)) owned.push(e.key)
+    }
+    return owned.join('\x01')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, claimId])
+
+  const ownedSig = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  return useMemo(
+    () => ownedSig === '' ? EMPTY_STRING_SET : new Set(ownedSig.split('\x01')),
+    [ownedSig],
+  )
 }
 
 export function useSend(env: Pick<SendEnv, 't' | 'send'>, newSession = false): [(text: string) => Promise<boolean>, boolean, string | undefined] {
@@ -170,9 +291,40 @@ export function isChoiceSoloFrozen(item: Pick<ChoiceItem, 'callId' | 'nodeId'>):
   return !isChoiceDone(item) && getUiState(item.callId, `${item.nodeId}:launchPrompt`) !== undefined
 }
 
-/** True when a Choice is fresh (neither completed nor holding a solo frozen launch). */
+/** Read a member's durable `:frozenBatch` pointer, if any. */
+export function readMemberFrozenBatchRef(item: Pick<ChoiceItem, 'callId' | 'nodeId'>): MemberFrozenBatchRef | undefined {
+  const raw = getUiState<unknown>(item.callId, `${item.nodeId}:frozenBatch`)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const { storageCallId, groupNodeId, batchId } = raw as Partial<MemberFrozenBatchRef>
+  if (typeof storageCallId !== 'string' || typeof groupNodeId !== 'string' || typeof batchId !== 'string') return undefined
+  return { storageCallId, groupNodeId, batchId }
+}
+
+/**
+ * Look up an active frozen group batch (`done === null` and `launch !== undefined`)
+ * that owns `item`, even when `item` is currently rendered inside a different turn
+ * or scope (e.g. a later `PatchView` or a new `TurnTail`).
+ */
+export function readMemberFrozenBatch(item: Pick<ChoiceItem, 'callId' | 'nodeId'>): ResolvedFrozenBatch | undefined {
+  if (isChoiceDone(item)) return undefined
+  const ref = readMemberFrozenBatchRef(item)
+  if (!ref) return undefined
+  const batch = readStoredBatches(ref.storageCallId, ref.groupNodeId).find(b => b.id === ref.batchId)
+  if (!batch || batch.done !== null || !batch.launch) return undefined
+  const memberKey = choiceMemberKey(item.callId, item.nodeId)
+  if (!batch.legacy && !batch.members.includes(memberKey)) return undefined
+  return {
+    key: batchGlobalKey(ref.storageCallId, ref.groupNodeId, batch.id),
+    storageCallId: ref.storageCallId,
+    groupNodeId: ref.groupNodeId,
+    batch,
+    priority: 1,
+  }
+}
+
+/** True when a Choice is fresh (neither completed, solo-frozen, nor owned by any frozen group batch). */
 export function isChoiceFreshCandidate(item: Pick<ChoiceItem, 'callId' | 'nodeId'>): boolean {
-  return !isChoiceDone(item) && !isChoiceSoloFrozen(item)
+  return !isChoiceDone(item) && !isChoiceSoloFrozen(item) && readMemberFrozenBatch(item) === undefined
 }
 
 /** Compute selection validity, prompts, and recovery suffix for one Choice node. */
@@ -319,9 +471,12 @@ export function hasOwnedStoredBatch(
 }
 
 /**
- * True when a surface needs `<ChoiceGroup>` mounted: either 2+ Choices exist
- * (and may coordinate), or a previously submitted/frozen group batch still owns
- * at least one remaining Choice after a patch. Leaves single-Choice UIs untouched.
+ * True when a surface needs `<ChoiceGroup>` mounted:
+ * - 2+ Choices exist (and may coordinate), OR
+ * - a previously submitted/frozen local batch still owns at least one item, OR
+ * - any item belongs to a cross-scope/cross-turn frozen batch (e.g. a TurnTail
+ *   frozen member patched in a later turn).
+ * Leaves ordinary single-Choice UIs untouched.
  */
 export function shouldMountChoiceGroup(
   items: readonly ChoiceItem[],
@@ -330,7 +485,8 @@ export function shouldMountChoiceGroup(
 ): boolean {
   if (items.length === 0) return false
   if (items.length >= 2) return true
-  return hasOwnedStoredBatch(items, storageCallId, groupNodeId)
+  if (hasOwnedStoredBatch(items, storageCallId, groupNodeId)) return true
+  return items.some(item => readMemberFrozenBatch(item) !== undefined)
 }
 
 export interface ChoiceGroupMemberState {
@@ -363,7 +519,7 @@ export interface ChoiceGroupProps {
   t: Translate
   policy: WidgetPolicy
   send: (text: string) => Promise<void>
-  sendNewSession?: (text: string, nodeId: string) => Promise<void>
+  sendNewSession?: (text: string, nodeId: string, uiId?: string) => Promise<void>
   children: ReactNode
 }
 
@@ -379,10 +535,36 @@ function persistBatches(storageCallId: string, groupNodeId: string, batches: rea
     : setUiState(storageCallId, `${groupNodeId}:batches`, serialized)
 }
 
+function persistMemberFrozenRefs(memberKeys: readonly string[], ref: MemberFrozenBatchRef): boolean {
+  const written: { callId: string; nodeId: string; prev: unknown }[] = []
+  for (const memberKey of memberKeys) {
+    const parts = splitMemberKey(memberKey)
+    if (!parts) continue
+    const [callId, nodeId] = parts
+    const prev = getUiState(callId, `${nodeId}:frozenBatch`)
+    if (!setPersistentUiState(callId, `${nodeId}:frozenBatch`, ref)) {
+      for (const entry of written) setUiState(entry.callId, `${entry.nodeId}:frozenBatch`, entry.prev ?? null)
+      return false
+    }
+    written.push({ callId, nodeId, prev })
+  }
+  return true
+}
+
+function clearMemberFrozenRefs(memberKeys: readonly string[]): void {
+  for (const memberKey of memberKeys) {
+    const parts = splitMemberKey(memberKey)
+    if (parts) setUiState(parts[0], `${parts[1]}:frozenBatch`, null)
+  }
+}
+
 function markMembersDone(memberKeys: readonly string[], target: SessionTarget): void {
   for (const memberKey of memberKeys) {
     const parts = splitMemberKey(memberKey)
-    if (parts) setUiState(parts[0], `${parts[1]}:done`, target)
+    if (parts) {
+      setUiState(parts[0], `${parts[1]}:done`, target)
+      setUiState(parts[0], `${parts[1]}:frozenBatch`, null)
+    }
   }
 }
 
@@ -396,9 +578,7 @@ function nextBatchIdOf(groupNodeId: string, batches: readonly StoredBatch[]): st
 
 /** Retry footer for one frozen new-session multi-Choice batch. */
 function FrozenBatchFooter({
-  batch,
-  storageCallId,
-  groupNodeId,
+  entry,
   streaming,
   stopped,
   t,
@@ -409,19 +589,18 @@ function FrozenBatchFooter({
   note,
   onNote,
 }: {
-  batch: StoredBatch
-  storageCallId: string
-  groupNodeId: string
+  entry: ResolvedFrozenBatch
   streaming: boolean
   stopped?: boolean
   t: Translate
   policy: WidgetPolicy
-  sendNewSession?: (text: string, nodeId: string) => Promise<void>
+  sendNewSession?: (text: string, nodeId: string, uiId?: string) => Promise<void>
   hintId: string
   externalBusy: boolean
   note?: string
-  onNote: (batchId: string, message: string) => void
+  onNote: (batchKey: string, message: string) => void
 }) {
+  const { batch, storageCallId, groupNodeId, key } = entry
   const [localBusy, setLocalBusy] = useState(false)
   const inFlight = useRef(false)
   const busy = localBusy || externalBusy
@@ -430,19 +609,21 @@ function FrozenBatchFooter({
     if (inFlight.current || locked || !batch.launch) return
     inFlight.current = true
     setLocalBusy(true)
-    onNote(batch.id, t('bridge.sending'))
+    onNote(key, t('bridge.sending'))
     try {
       if (!sendNewSession) throw new Error(t('session.unavailable'))
       const payload = new BridgeGuard({ policy, armDelayMs: 0, minIntervalMs: 0 }).admitPrompt(batch.launch.text)
-      await sendNewSession(payload, batch.launch.nodeId)
+      // Always pass the originating storageCallId so createNewSessionSender reuses
+      // the exact original durable recovery record and session identity.
+      await sendNewSession(payload, batch.launch.nodeId, storageCallId)
       const current = readStoredBatches(storageCallId, groupNodeId)
       const next = current.map(b => b.id === batch.id ? { ...b, done: 'new' as const } : b)
       persistBatches(storageCallId, groupNodeId, next, false)
       markMembersDone(batch.members, 'new')
       if (batch.legacy) setUiState(storageCallId, `${groupNodeId}:done`, 'new')
-      onNote(batch.id, t('session.started'))
+      onNote(key, t('session.started'))
     } catch (err) {
-      onNote(batch.id, t('bridge.failed', { reason: err instanceof Error ? err.message : String(err) }))
+      onNote(key, t('bridge.failed', { reason: err instanceof Error ? err.message : String(err) }))
     } finally {
       inFlight.current = false
       setLocalBusy(false)
@@ -496,11 +677,11 @@ function FreshGroupFooter({
   t: Translate
   policy: WidgetPolicy
   send: (text: string) => Promise<void>
-  sendNewSession?: (text: string, nodeId: string) => Promise<void>
+  sendNewSession?: (text: string, nodeId: string, uiId?: string) => Promise<void>
   hintId: string
   onBusyChange: (busy: boolean) => void
-  onBatchBusy: (batchId: string, busy: boolean) => void
-  onBatchNote: (batchId: string, message: string) => void
+  onBatchBusy: (batchKey: string, busy: boolean) => void
+  onBatchNote: (batchKey: string, message: string) => void
 }) {
   const [busy, setBusy] = useState(false)
   const [busyNew, setBusyNew] = useState(false)
@@ -527,7 +708,7 @@ function FreshGroupFooter({
     if (target === 'new') setBusyNew(true)
     setNote(t('bridge.sending'))
 
-    let frozenBatchId: string | undefined
+    let frozenBatchKey: string | undefined
     try {
       if (target === 'new') {
         if (!sendNewSession) throw new Error(t('session.unavailable'))
@@ -535,6 +716,7 @@ function FreshGroupFooter({
         const existing = readStoredBatches(storageCallId, groupNodeId)
         const batchId = nextBatchIdOf(groupNodeId, existing)
         const actionId = `${batchId}#${launchSuffix}`
+        const key = batchGlobalKey(storageCallId, groupNodeId, batchId)
         const frozenBatch: StoredBatch = {
           id: batchId,
           members: memberKeys,
@@ -543,14 +725,21 @@ function FreshGroupFooter({
         }
         // Mark in-flight BEFORE persisting so the immediately mounted FrozenBatchFooter
         // stays disabled and shows "Sending…" until sendNewSession settles.
-        onBatchBusy(batchId, true)
-        onBatchNote(batchId, t('bridge.sending'))
-        if (!persistBatches(storageCallId, groupNodeId, [...existing, frozenBatch], true)) {
-          onBatchBusy(batchId, false)
+        onBatchBusy(key, true)
+        onBatchNote(key, t('bridge.sending'))
+        // Persist per-member refs first, then the batch record; roll back refs on failure
+        // so partial writes never leave a member stranded or frozen without a batch.
+        if (!persistMemberFrozenRefs(memberKeys, { storageCallId, groupNodeId, batchId })) {
+          onBatchBusy(key, false)
           throw new Error(t('session.recoveryUnavailable'))
         }
-        frozenBatchId = batchId
-        await sendNewSession(admitted, actionId)
+        if (!persistBatches(storageCallId, groupNodeId, [...existing, frozenBatch], true)) {
+          clearMemberFrozenRefs(memberKeys)
+          onBatchBusy(key, false)
+          throw new Error(t('session.recoveryUnavailable'))
+        }
+        frozenBatchKey = key
+        await sendNewSession(admitted, actionId, storageCallId)
         const after = readStoredBatches(storageCallId, groupNodeId)
         persistBatches(
           storageCallId,
@@ -559,7 +748,7 @@ function FreshGroupFooter({
           false,
         )
         markMembersDone(memberKeys, 'new')
-        onBatchNote(batchId, t('session.started'))
+        onBatchNote(key, t('session.started'))
       } else {
         await send(payload)
         const existing = readStoredBatches(storageCallId, groupNodeId)
@@ -571,12 +760,12 @@ function FreshGroupFooter({
       }
     } catch (err) {
       const msg = t('bridge.failed', { reason: err instanceof Error ? err.message : String(err) })
-      if (frozenBatchId) onBatchNote(frozenBatchId, msg)
+      if (frozenBatchKey) onBatchNote(frozenBatchKey, msg)
       else setNote(msg)
     } finally {
       inFlight.current = false
-      if (frozenBatchId) {
-        onBatchBusy(frozenBatchId, false)
+      if (frozenBatchKey) {
+        onBatchBusy(frozenBatchKey, false)
       } else {
         setBusy(false)
         setBusyNew(false)
@@ -627,8 +816,8 @@ function FreshGroupFooter({
 
 /**
  * Coordinates 2+ fresh Choice components into a single combined submission while
- * keeping completed batches, frozen group batches, solo-frozen Choices, and
- * newly patched Choices accurately isolated.
+ * keeping completed batches, local & cross-scope frozen group batches,
+ * solo-frozen Choices, and newly patched Choices accurately isolated.
  */
 export function ChoiceGroup({
   items,
@@ -647,24 +836,29 @@ export function ChoiceGroup({
   const [freshBusy, setFreshBusy] = useState(false)
   const [busyBatches, setBusyBatches] = useState<ReadonlySet<string>>(() => new Set())
   const [batchNotes, setBatchNotes] = useState<Record<string, string>>({})
-  const onBatchBusy = (batchId: string, isBusy: boolean) => {
+  const onBatchBusy = (batchKey: string, isBusy: boolean) => {
     setBusyBatches(prev => {
-      if (isBusy === prev.has(batchId)) return prev
+      if (isBusy === prev.has(batchKey)) return prev
       const next = new Set(prev)
-      if (isBusy) next.add(batchId)
-      else next.delete(batchId)
+      if (isBusy) next.add(batchKey)
+      else next.delete(batchKey)
       return next
     })
   }
-  const onBatchNote = (batchId: string, message: string) => {
-    setBatchNotes(prev => (prev[batchId] === message ? prev : { ...prev, [batchId]: message }))
+  const onBatchNote = (batchKey: string, message: string) => {
+    setBatchNotes(prev => (prev[batchKey] === message ? prev : { ...prev, [batchKey]: message }))
   }
 
-  const callIds = useMemo(
-    () => [storageCallId, ...items.map(item => item.callId)],
-    [storageCallId, items],
-  )
-  // Re-evaluate whenever any batch or member selection/done/launchPrompt changes.
+  // Subscribe to this group's storage, every member's callId, AND the originating
+  // storageCallId of any cross-scope frozen batch referenced by a member.
+  // Computed per render (useUiStatesRevision deduplicates internally by joined key)
+  // so a newly written `:frozenBatch` pointer immediately subscribes to its host.
+  const callIds: string[] = [storageCallId]
+  for (const item of items) {
+    callIds.push(item.callId)
+    const ref = readMemberFrozenBatchRef(item)
+    if (ref) callIds.push(ref.storageCallId)
+  }
   const stateRev = useUiStatesRevision(callIds, items.length > 0)
 
   const plan = useMemo(() => {
@@ -672,10 +866,10 @@ export function ChoiceGroup({
     const itemKeys = new Set(items.map(item => choiceMemberKey(item.callId, item.nodeId)))
     const stored = readStoredBatches(storageCallId, groupNodeId)
 
-    // Partition persisted batches into frozen (awaiting retry) and completed (done),
-    // retaining only batches that still overlap at least one rendered Choice item.
+    // Partition persisted batches belonging to THIS container into frozen & completed.
     const ownedKeys = new Set<string>()
-    const frozenBatches: StoredBatch[] = []
+    const frozenEntries: ResolvedFrozenBatch[] = []
+    const frozenByKey = new Set<string>()
     const doneBatches: StoredBatch[] = []
     for (const batch of stored) {
       if (batch.legacy) {
@@ -686,19 +880,42 @@ export function ChoiceGroup({
         const resolved: StoredBatch = { ...batch, members: legacyMembers }
         for (const k of legacyMembers) ownedKeys.add(k)
         if (resolved.done !== null) doneBatches.push(resolved)
-        else if (resolved.launch) frozenBatches.push(resolved)
+        else if (resolved.launch) {
+          const key = batchGlobalKey(storageCallId, groupNodeId, resolved.id)
+          frozenByKey.add(key)
+          frozenEntries.push({ key, storageCallId, groupNodeId, batch: resolved, priority: 0 })
+        }
         continue
       }
       const presentMembers = batch.members.filter(k => itemKeys.has(k))
       if (presentMembers.length === 0) continue
       for (const k of presentMembers) ownedKeys.add(k)
       if (batch.done !== null) doneBatches.push(batch)
-      else if (batch.launch) frozenBatches.push(batch)
+      else if (batch.launch) {
+        const key = batchGlobalKey(storageCallId, groupNodeId, batch.id)
+        frozenByKey.add(key)
+        frozenEntries.push({ key, storageCallId, groupNodeId, batch, priority: 0 })
+      }
+    }
+
+    // Discover cross-scope / cross-turn frozen batches referenced by any member
+    // (e.g. a TurnTail-frozen Choice patched in a later turn, or a surface-frozen
+    // batch appearing inside a later TurnTail).
+    for (const item of items) {
+      const k = choiceMemberKey(item.callId, item.nodeId)
+      if (ownedKeys.has(k)) continue
+      const external = readMemberFrozenBatch(item)
+      if (!external) continue
+      ownedKeys.add(k)
+      if (!frozenByKey.has(external.key)) {
+        frozenByKey.add(external.key)
+        frozenEntries.push(external)
+      }
     }
 
     // Fresh items exclude:
-    // 1. members of any stored (completed or frozen) group batch,
-    // 2. items already marked `:done` (e.g. previously submitted standalone),
+    // 1. members of any local or external stored (completed or frozen) batch,
+    // 2. items already marked `:done`,
     // 3. items holding their own standalone `:launchPrompt` (solo-frozen).
     const freshItems = items.filter(item => {
       const k = choiceMemberKey(item.callId, item.nodeId)
@@ -711,9 +928,6 @@ export function ChoiceGroup({
     const freshSelections = freshGroupActive ? freshItems.map(readChoiceSelection) : []
     const freshExplicitTarget = freshTarget === 'conflict' ? undefined : freshTarget
 
-    // Standalone items are rendered Choices NOT owned by any batch or fresh group
-    // (e.g. a solo-frozen Choice, an independently submitted Choice, or a single
-    // newly patched Choice).
     const freshKeySet = freshGroupActive
       ? new Set(freshItems.map(item => choiceMemberKey(item.callId, item.nodeId)))
       : new Set<string>()
@@ -722,19 +936,16 @@ export function ChoiceGroup({
       return !ownedKeys.has(k) && !freshKeySet.has(k)
     })
 
-    // Show a completed summary footer only when all rendered Choices in this
-    // container belong to completed batches (no active fresh group, no frozen
-    // retry bar, and no standalone Choice sitting below).
     const showCompletedFooter = doneBatches.length > 0
-      && frozenBatches.length === 0
+      && frozenEntries.length === 0
       && !freshGroupActive
       && !hasStandaloneItems
     const lastDoneBatch = showCompletedFooter ? doneBatches[doneBatches.length - 1]! : undefined
 
-    const active = frozenBatches.length > 0 || doneBatches.length > 0 || freshGroupActive
+    const active = frozenEntries.length > 0 || doneBatches.length > 0 || freshGroupActive
     return {
       active,
-      frozenBatches,
+      frozenEntries,
       doneBatches,
       freshItems,
       freshGroupActive,
@@ -744,6 +955,7 @@ export function ChoiceGroup({
     }
   }, [items, storageCallId, groupNodeId, stateRev])
 
+  const ownedRetryKeys = useOwnedFrozenBatchKeys(plan.frozenEntries)
   const freshHintId = `${uid}-choice-group-hint`
   const doneHintId = `${uid}-choice-group-done-hint`
 
@@ -756,12 +968,12 @@ export function ChoiceGroup({
         map.set(k, { locked: true, frozen: false, ...(hintId ? { hintId } : {}) })
       }
     }
-    for (const batch of plan.frozenBatches) {
-      const hintId = `${uid}-frozen-${batch.id}`
-      for (const k of batch.members) {
-        map.set(k, { locked: true, frozen: true, hintId })
+    plan.frozenEntries.forEach((entry, idx) => {
+      const hintId = ownedRetryKeys.has(entry.key) ? `${uid}-frozen-${idx}` : undefined
+      for (const k of entry.batch.members) {
+        map.set(k, { locked: true, frozen: true, ...(hintId ? { hintId } : {}) })
       }
-    }
+    })
     if (plan.freshGroupActive) {
       const locked = freshBusy || streaming || !!stopped
       for (const item of plan.freshItems) {
@@ -773,7 +985,7 @@ export function ChoiceGroup({
       }
     }
     return { members: map, scope }
-  }, [plan, freshBusy, streaming, stopped, uid, freshHintId, doneHintId, scope])
+  }, [plan, ownedRetryKeys, freshBusy, streaming, stopped, uid, freshHintId, doneHintId, scope])
 
   if (!ctxValue) return <>{children}</>
 
@@ -785,23 +997,21 @@ export function ChoiceGroup({
   return (
     <ChoiceGroupContext.Provider value={ctxValue}>
       {children}
-      {plan.frozenBatches.map(batch => (
+      {plan.frozenEntries.map((entry, idx) => ownedRetryKeys.has(entry.key) ? (
         <FrozenBatchFooter
-          key={batch.id}
-          batch={batch}
-          storageCallId={storageCallId}
-          groupNodeId={groupNodeId}
+          key={entry.key}
+          entry={entry}
           streaming={streaming}
           stopped={stopped}
           t={t}
           policy={policy}
           sendNewSession={sendNewSession}
-          hintId={`${uid}-frozen-${batch.id}`}
-          externalBusy={busyBatches.has(batch.id)}
-          note={batchNotes[batch.id]}
+          hintId={`${uid}-frozen-${idx}`}
+          externalBusy={busyBatches.has(entry.key)}
+          note={batchNotes[entry.key]}
           onNote={onBatchNote}
         />
-      ))}
+      ) : null)}
       {plan.freshGroupActive && (
         <FreshGroupFooter
           items={plan.freshItems}

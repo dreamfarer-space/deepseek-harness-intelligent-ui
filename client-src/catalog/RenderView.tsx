@@ -105,7 +105,7 @@ export function RenderView(props: ToolViewProps) {
     computed,
     policy,
     sendNewSession: settled && props.sendNewSessionPrompt
-      ? async (text, nodeId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), props.callId, nodeId) }
+      ? async (text, nodeId, uiId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), uiId ?? props.callId, nodeId) }
       : undefined,
     send: settled
       ? async (text) => { await props.sendPrompt(guard.admitPrompt(text)) }

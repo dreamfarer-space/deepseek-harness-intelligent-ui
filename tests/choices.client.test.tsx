@@ -1017,4 +1017,422 @@ describe('Multi-Choice groups (Issue #109)', () => {
       '1. Which frontend?\nUse Vue 3 with TypeScript.\n\n2. Which database?\nUse SQLite locally.',
     )
   })
+
+  // -------------------------------------------------------------------------
+  // PR #125 round-2 review regressions: cross-turn & cross-scope frozen batches
+  // -------------------------------------------------------------------------
+
+  function makeTurnOwner(seq: number, results: ToolResultNode[]) {
+    return {
+      seq,
+      turn: {
+        start: { time: Date.now() },
+        end: { seq },
+        data: { get: () => ({ results }) },
+      },
+    }
+  }
+
+  function renderBlock(callId: string, seq: number, title: string, def: { root: string; components: unknown[] }): ToolResultNode {
+    return {
+      kind: 'tool-result',
+      callId,
+      seq,
+      call: { name: 'ui_render', argsRaw: JSON.stringify({ title, ...def }) },
+      content: [],
+      isError: false,
+      meta: { ok: true },
+    }
+  }
+
+  function patchBlock(callId: string, seq: number, args: unknown, ui: unknown): ToolResultNode {
+    return {
+      kind: 'tool-result',
+      callId,
+      seq,
+      call: { name: 'ui_patch', argsRaw: JSON.stringify(args) },
+      content: [],
+      isError: false,
+      meta: { ok: true, ui },
+    }
+  }
+
+  it('keeps a TurnTail frozen member locked when a later turn patches it via PatchView (and promotes single retry if all Turn 1 cards are superseded)', async () => {
+    let now = 60_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    sendNew.mockRejectedValueOnce(new Error('offline'))
+
+    const defA = { root: 'c1', components: [c1] }
+    const defB = { root: 'c2', components: [c2] }
+    const rA = renderBlock('ct-tt1-a', 1, 'Q1', defA)
+    const rB = renderBlock('ct-tt1-b', 2, 'Q2', defB)
+    const turn1Owner = makeTurnOwner(3, [rA, rB])
+
+    render(<TurnTail key="ct-t1" {...turn1Owner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />)
+    act(() => host.querySelector<HTMLInputElement>('input[value=react]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=pg]')!.click())
+    const newBtn = [...host.querySelectorAll<HTMLButtonElement>('.diui-choice-actions button')].find(b => b.textContent === en['choice.newSession'])!
+    await act(async () => { newBtn.click() })
+
+    expect(sendNew).toHaveBeenCalledTimes(1)
+    const expectedPayload = '1. Which frontend?\nUse React with TypeScript.\n\n2. Which database?\nUse PostgreSQL.'
+    const expectedCallId = sendNew.mock.calls[0]![1]
+    const expectedActionId = sendNew.mock.calls[0]![2]
+    expect(expectedCallId).toBe('ct-tt1-a')
+    expect(sendNew).toHaveBeenLastCalledWith(expectedPayload, 'ct-tt1-a', expectedActionId)
+    expect([...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')].map(fs => fs.disabled)).toEqual([true, true])
+
+    // Turn 2 patches only A's question, keeping nodeId 'c1' and its options.
+    const patchArgsA = {
+      uiId: 'ct-tt1-a',
+      baseVersion: 1,
+      ops: [{ op: 'setProps', id: 'c1', props: { question: 'Which frontend framework (revised)?' } }],
+    }
+    const patchedA = applyPatch(snapshotOf('ct-tt1-a', defA), patchArgsA)
+    if (!patchedA.ok) throw new Error(patchedA.errors.join('\n'))
+    const pA = patchBlock('ct-tt2-patch-a', 4, patchArgsA, patchedA.ui)
+    const turn2Owner = makeTurnOwner(5, [pA])
+
+    act(() => { noteUiVersion('ct-tt1-a', 2, 'Q1') })
+    render(
+      <>
+        <TurnTail key="ct-t1" {...turn1Owner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />
+        <TurnTail key="ct-t2" {...turn2Owner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />
+      </>,
+    )
+
+    const tails = [...host.querySelectorAll<HTMLElement>('.diui-tail')]
+    expect(tails).toHaveLength(2)
+    expect(tails[1]!.textContent).toContain('Which frontend framework (revised)?')
+
+    // Both B (in Turn 1) and patched A (in Turn 2) stay locked; Turn 2 cannot submit A to current session.
+    const fieldsets = [...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')]
+    expect(fieldsets.map(fs => fs.disabled)).toEqual([true, true])
+    expect(tails[1]!.querySelectorAll('.diui-choice-submit')).toHaveLength(0)
+    expect(tails[1]!.querySelector('form.diui-choice')).toBeNull()
+
+    // Exactly ONE Retry launch button exists across both turns, enabled and targeting new session.
+    const submits = [...host.querySelectorAll<HTMLButtonElement>('.diui-choice-submit')]
+    expect(submits).toHaveLength(1)
+    expect(submits[0]!.disabled).toBe(false)
+    expect(submits[0]!.textContent).toContain(en['session.retry'])
+    expect(submits[0]!.textContent).toContain(en['session.targetNew'])
+    expect(send).not.toHaveBeenCalled()
+
+    // Also verify when Turn 2 patches B too (all Turn 1 cards superseded): Turn 2 takes over with ONE retry entry.
+    const patchArgsB = {
+      uiId: 'ct-tt1-b',
+      baseVersion: 1,
+      ops: [{ op: 'setProps', id: 'c2', props: { question: 'Which database (revised)?' } }],
+    }
+    const patchedB = applyPatch(snapshotOf('ct-tt1-b', defB), patchArgsB)
+    if (!patchedB.ok) throw new Error(patchedB.errors.join('\n'))
+    const pB = patchBlock('ct-tt2-patch-b', 6, patchArgsB, patchedB.ui)
+    const turn2BothOwner = makeTurnOwner(7, [pA, pB])
+    act(() => { noteUiVersion('ct-tt1-b', 2, 'Q2') })
+    render(
+      <>
+        <TurnTail key="ct-t1" {...turn1Owner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />
+        <TurnTail key="ct-t2-both" {...turn2BothOwner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />
+      </>,
+    )
+    expect([...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')].map(fs => fs.disabled)).toEqual([true, true])
+    const promotedSubmits = [...host.querySelectorAll<HTMLButtonElement>('.diui-choice-submit')]
+    expect(promotedSubmits).toHaveLength(1)
+    expect(promotedSubmits[0]!.disabled).toBe(false)
+    expect(promotedSubmits[0]!.textContent).toContain(en['session.retry'])
+
+    // Clicking the single retry entry reuses the exact original payload, callId, and actionId.
+    now += 1500
+    await act(async () => { promotedSubmits[0]!.click() })
+    expect(sendNew).toHaveBeenCalledTimes(2)
+    expect(sendNew).toHaveBeenLastCalledWith(expectedPayload, expectedCallId, expectedActionId)
+    expect(send).not.toHaveBeenCalled()
+    expect([...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')].map(fs => fs.disabled)).toEqual([true, true])
+    expect(host.querySelector('[data-batch-state=frozen]')).toBeNull()
+  })
+
+  it('restores TurnTail frozen member + Turn 2 PatchView lock and single retry entry after full reload', async () => {
+    let now = 70_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    sendNew.mockRejectedValueOnce(new Error('offline'))
+
+    const defA = { root: 'c1', components: [c1] }
+    const defB = { root: 'c2', components: [c2] }
+    const rA = renderBlock('ct-ttr-a', 1, 'Q1', defA)
+    const rB = renderBlock('ct-ttr-b', 2, 'Q2', defB)
+    const turn1Owner = makeTurnOwner(3, [rA, rB])
+
+    render(<TurnTail key="ctr-t1" {...turn1Owner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />)
+    act(() => host.querySelector<HTMLInputElement>('input[value=vue]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=sqlite]')!.click())
+    const newBtn = [...host.querySelectorAll<HTMLButtonElement>('.diui-choice-actions button')].find(b => b.textContent === en['choice.newSession'])!
+    await act(async () => { newBtn.click() })
+
+    expect(sendNew).toHaveBeenCalledTimes(1)
+    const expectedPayload = '1. Which frontend?\nUse Vue 3 with TypeScript.\n\n2. Which database?\nUse SQLite locally.'
+    const expectedCallId = sendNew.mock.calls[0]![1]
+    const expectedActionId = sendNew.mock.calls[0]![2]
+    expect(expectedCallId).toBe('ct-ttr-a')
+
+    const patchArgsA = {
+      uiId: 'ct-ttr-a',
+      baseVersion: 1,
+      ops: [{ op: 'setProps', id: 'c1', props: { question: 'Which frontend (reloaded)?' } }],
+    }
+    const patchedA = applyPatch(snapshotOf('ct-ttr-a', defA), patchArgsA)
+    if (!patchedA.ok) throw new Error(patchedA.errors.join('\n'))
+    const pA = patchBlock('ct-ttr-patch-a', 4, patchArgsA, patchedA.ui)
+    const turn2Owner = makeTurnOwner(5, [pA])
+
+    const bothTurns = (
+      <>
+        <TurnTail key="ctr-t1" {...turn1Owner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />
+        <TurnTail key="ctr-t2" {...turn2Owner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />
+      </>
+    )
+
+    // Simulate full page reload: unmount, wipe in-memory UI state and version registry, replay version note, remount both turns.
+    act(() => root.unmount())
+    resetUiStateMemory()
+    resetUiVersions()
+    noteUiVersion('ct-ttr-a', 2, 'Q1')
+    root = createRoot(host)
+    render(bothTurns)
+
+    const tails = [...host.querySelectorAll<HTMLElement>('.diui-tail')]
+    expect(tails).toHaveLength(2)
+    expect(tails[1]!.textContent).toContain('Which frontend (reloaded)?')
+    expect([...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')].map(fs => fs.disabled)).toEqual([true, true])
+    expect(tails[1]!.querySelectorAll('.diui-choice-submit')).toHaveLength(0)
+
+    const retryButtons = [...host.querySelectorAll<HTMLButtonElement>('.diui-choice-submit')]
+    expect(retryButtons).toHaveLength(1)
+    expect(retryButtons[0]!.disabled).toBe(false)
+    expect(retryButtons[0]!.textContent).toContain(en['session.retry'])
+    expect(send).not.toHaveBeenCalled()
+
+    // Retrying after reload uses exact original payload, callId, and actionId.
+    now += 1500
+    await act(async () => { retryButtons[0]!.click() })
+    expect(sendNew).toHaveBeenCalledTimes(2)
+    expect(sendNew).toHaveBeenLastCalledWith(expectedPayload, expectedCallId, expectedActionId)
+    expect(send).not.toHaveBeenCalled()
+    expect([...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')].map(fs => fs.disabled)).toEqual([true, true])
+    expect(host.querySelector('[data-batch-state=frozen]')).toBeNull()
+  })
+
+  it('prevents a later TurnTail from hijacking a surface-frozen A+B batch when patched alongside a new Choice C (and handles hybrid D+C grouping)', async () => {
+    let now = 80_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    sendNew.mockRejectedValueOnce(new Error('offline'))
+
+    const defAB = multiTree()
+    const r1 = renderBlock('ct-surf-1', 1, 'Setup', defAB)
+    const turn1Owner = makeTurnOwner(2, [r1])
+
+    render(<TurnTail key="cs-t1" {...turn1Owner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />)
+    act(() => host.querySelector<HTMLInputElement>('input[value=react]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=sqlite]')!.click())
+    const newBtn = [...host.querySelectorAll<HTMLButtonElement>('.diui-choice-actions button')].find(b => b.textContent === en['choice.newSession'])!
+    await act(async () => { newBtn.click() })
+
+    expect(sendNew).toHaveBeenCalledTimes(1)
+    const expectedPayload = '1. Which frontend?\nUse React with TypeScript.\n\n2. Which database?\nUse SQLite locally.'
+    const expectedCallId = sendNew.mock.calls[0]![1]
+    const expectedActionId = sendNew.mock.calls[0]![2]
+    expect(expectedCallId).toBe('ct-surf-1')
+    expect(sendNew).toHaveBeenLastCalledWith(expectedPayload, 'ct-surf-1', expectedActionId)
+
+    // Turn 2 patches A's question on ct-surf-1 AND renders an independent Choice C.
+    const patchArgs = {
+      uiId: 'ct-surf-1',
+      baseVersion: 1,
+      ops: [{ op: 'setProps', id: 'c1', props: { question: 'Which frontend (updated)?' } }],
+    }
+    const patched = applyPatch(snapshotOf('ct-surf-1', defAB), patchArgs)
+    if (!patched.ok) throw new Error(patched.errors.join('\n'))
+    const pAB = patchBlock('ct-surf-patch', 3, patchArgs, patched.ui)
+    const rC = renderBlock('ct-surf-c', 4, 'Deploy', { root: 'c3', components: [c3] })
+    const turn2Owner = makeTurnOwner(5, [pAB, rC])
+
+    act(() => { noteUiVersion('ct-surf-1', 2, 'Setup') })
+    render(
+      <>
+        <TurnTail key="cs-t1" {...turn1Owner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />
+        <TurnTail key="cs-t2" {...turn2Owner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />
+      </>,
+    )
+
+    // A & B stay frozen, C is independently editable; no hijacked "2 / 3 answered" bar.
+    const fieldsets = () => [...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')]
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([true, true, false])
+    expect(host.querySelector('.diui-choice-group-progress')).toBeNull()
+    expect(host.textContent).toContain('Which frontend (updated)?')
+
+    const frozenSubmits = [...host.querySelectorAll<HTMLButtonElement>('[data-batch-state=frozen] .diui-choice-submit')]
+    expect(frozenSubmits).toHaveLength(1)
+    expect(frozenSubmits[0]!.disabled).toBe(false)
+    expect(frozenSubmits[0]!.textContent).toContain(en['session.retry'])
+
+    const cSubmit = host.querySelector<HTMLButtonElement>('form.diui-choice .diui-choice-submit')!
+    expect(cSubmit.disabled).toBe(true)
+
+    // Answering & submitting C sends ONLY C's prompt (never A or B).
+    act(() => host.querySelector<HTMLInputElement>('input[value=docker]')!.click())
+    expect(cSubmit.disabled).toBe(false)
+    now += 1500
+    await act(async () => { cSubmit.click() })
+    expect(send).toHaveBeenCalledExactlyOnceWith('Deploy with Docker.')
+    expect(sendNew).toHaveBeenCalledTimes(1)
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([true, true, true])
+
+    // A+B still retain their unique Retry launch entry and retry with exact original identity.
+    const retryBtn = host.querySelector<HTMLButtonElement>('[data-batch-state=frozen] .diui-choice-submit')!
+    expect(retryBtn.disabled).toBe(false)
+    now += 1500
+    await act(async () => { retryBtn.click() })
+    expect(sendNew).toHaveBeenCalledTimes(2)
+    expect(sendNew).toHaveBeenLastCalledWith(expectedPayload, expectedCallId, expectedActionId)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('[data-batch-state=frozen]')).toBeNull()
+
+    // Hybrid variant: Turn 2 patches frozen surface A+B to ALSO insert fresh D alongside new render C ->
+    // TurnTail wraps fresh D+C while keeping A+B frozen with one Retry launch preserving originating uiId.
+    send.mockClear()
+    sendNew.mockClear()
+    sendNew.mockRejectedValueOnce(new Error('offline'))
+    const rHybrid1 = renderBlock('ct-hyb-1', 10, 'Setup', defAB)
+    const hybTurn1 = makeTurnOwner(11, [rHybrid1])
+    render(<TurnTail key="ch-t1" {...hybTurn1} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />)
+    act(() => host.querySelector<HTMLInputElement>('input[value=vue]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=pg]')!.click())
+    const hybNewBtn = [...host.querySelectorAll<HTMLButtonElement>('.diui-choice-actions button')].find(b => b.textContent === en['choice.newSession'])!
+    now += 1500
+    await act(async () => { hybNewBtn.click() })
+    const hybPayload = '1. Which frontend?\nUse Vue 3 with TypeScript.\n\n2. Which database?\nUse PostgreSQL.'
+    const hybActionId = sendNew.mock.calls[0]![2]
+    expect(sendNew).toHaveBeenLastCalledWith(hybPayload, 'ct-hyb-1', hybActionId)
+
+    const hybPatchArgs = {
+      uiId: 'ct-hyb-1',
+      baseVersion: 1,
+      ops: [
+        { op: 'setProps', id: 'c1', props: { question: 'Which frontend (hybrid)?' } },
+        { op: 'insertChild', parent: 'stack', id: 'c4', nodes: [c4] },
+      ],
+    }
+    const hybPatched = applyPatch(snapshotOf('ct-hyb-1', defAB), hybPatchArgs)
+    if (!hybPatched.ok) throw new Error(hybPatched.errors.join('\n'))
+    const hybTurn2 = makeTurnOwner(14, [
+      patchBlock('ct-hyb-patch', 12, hybPatchArgs, hybPatched.ui),
+      renderBlock('ct-hyb-c', 13, 'Deploy', { root: 'c3', components: [c3] }),
+    ])
+    act(() => { noteUiVersion('ct-hyb-1', 2, 'Setup') })
+    render(
+      <>
+        <TurnTail key="ch-t1" {...hybTurn1} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />
+        <TurnTail key="ch-t2" {...hybTurn2} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />
+      </>,
+    )
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([true, true, false, false])
+    expect(host.querySelector('[data-batch-state=active] .diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
+    expect(host.querySelectorAll('[data-batch-state=frozen] .diui-choice-submit')).toHaveLength(1)
+
+    act(() => host.querySelector<HTMLInputElement>('input[value=gha]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=fly]')!.click())
+    now += 1500
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-batch-state=active] .diui-choice-submit')!.click() })
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      '1. Which CI provider?\nUse GitHub Actions.\n\n2. Which deployment target?\nDeploy on Fly.io.',
+    )
+
+    now += 1500
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-batch-state=frozen] .diui-choice-submit')!.click() })
+    expect(sendNew).toHaveBeenCalledTimes(2)
+    expect(sendNew).toHaveBeenLastCalledWith(hybPayload, 'ct-hyb-1', hybActionId)
+  })
+
+  it('restores surface-frozen A+B and Turn 2 PatchView + new Choice C isolation across full reloads', async () => {
+    let now = 90_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    sendNew.mockRejectedValueOnce(new Error('offline'))
+
+    const defAB = multiTree()
+    const r1 = renderBlock('ct-sr-1', 1, 'Setup', defAB)
+    const turn1Owner = makeTurnOwner(2, [r1])
+
+    render(<TurnTail key="csr-t1" {...turn1Owner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />)
+    act(() => host.querySelector<HTMLInputElement>('input[value=vue]')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[value=pg]')!.click())
+    const newBtn = [...host.querySelectorAll<HTMLButtonElement>('.diui-choice-actions button')].find(b => b.textContent === en['choice.newSession'])!
+    await act(async () => { newBtn.click() })
+
+    expect(sendNew).toHaveBeenCalledTimes(1)
+    const expectedPayload = '1. Which frontend?\nUse Vue 3 with TypeScript.\n\n2. Which database?\nUse PostgreSQL.'
+    const expectedCallId = sendNew.mock.calls[0]![1]
+    const expectedActionId = sendNew.mock.calls[0]![2]
+    expect(expectedCallId).toBe('ct-sr-1')
+
+    const patchArgs = {
+      uiId: 'ct-sr-1',
+      baseVersion: 1,
+      ops: [{ op: 'setProps', id: 'c1', props: { question: 'Which frontend (reload)?' } }],
+    }
+    const patched = applyPatch(snapshotOf('ct-sr-1', defAB), patchArgs)
+    if (!patched.ok) throw new Error(patched.errors.join('\n'))
+    const pAB = patchBlock('ct-sr-patch', 3, patchArgs, patched.ui)
+    const rC = renderBlock('ct-sr-c', 4, 'Deploy', { root: 'c3', components: [c3] })
+    const turn2Owner = makeTurnOwner(5, [pAB, rC])
+
+    const bothTurns = (
+      <>
+        <TurnTail key="csr-t1" {...turn1Owner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />
+        <TurnTail key="csr-t2" {...turn2Owner} t={t} sessionId="s1" sendPrompt={send} sendNewSessionPrompt={sendNew} />
+      </>
+    )
+
+    const fullReload = () => {
+      act(() => root.unmount())
+      resetUiStateMemory()
+      resetUiVersions()
+      noteUiVersion('ct-sr-1', 2, 'Setup')
+      root = createRoot(host)
+      render(bothTurns)
+    }
+
+    // Reload BEFORE answering C.
+    fullReload()
+    const fieldsets = () => [...host.querySelectorAll<HTMLFieldSetElement>('.diui-choice fieldset')]
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([true, true, false])
+    expect(host.querySelector('.diui-choice-group-progress')).toBeNull()
+    expect(host.querySelectorAll('[data-batch-state=frozen] .diui-choice-submit')).toHaveLength(1)
+    expect(host.querySelector<HTMLButtonElement>('[data-batch-state=frozen] .diui-choice-submit')!.disabled).toBe(false)
+    expect(send).not.toHaveBeenCalled()
+
+    // Submit C -> sends ONLY C.
+    act(() => host.querySelector<HTMLInputElement>('input[value=fly]')!.click())
+    now += 1500
+    await act(async () => { host.querySelector<HTMLButtonElement>('form.diui-choice .diui-choice-submit')!.click() })
+    expect(send).toHaveBeenCalledExactlyOnceWith('Deploy on Fly.io.')
+    expect(sendNew).toHaveBeenCalledTimes(1)
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([true, true, true])
+
+    // Reload AFTER submitting C, BEFORE retrying A+B.
+    fullReload()
+    expect(fieldsets().map(fs => fs.disabled)).toEqual([true, true, true])
+    expect(host.querySelector<HTMLInputElement>('input[value=fly]')!.checked).toBe(true)
+    expect(host.querySelector<HTMLButtonElement>('form.diui-choice .diui-choice-submit')!.disabled).toBe(true)
+    const retryButtons = [...host.querySelectorAll<HTMLButtonElement>('[data-batch-state=frozen] .diui-choice-submit')]
+    expect(retryButtons).toHaveLength(1)
+    expect(retryButtons[0]!.disabled).toBe(false)
+
+    // Retry A+B -> exact original payload, callId, and actionId.
+    now += 1500
+    await act(async () => { retryButtons[0]!.click() })
+    expect(sendNew).toHaveBeenCalledTimes(2)
+    expect(sendNew).toHaveBeenLastCalledWith(expectedPayload, expectedCallId, expectedActionId)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('[data-batch-state=frozen]')).toBeNull()
+  })
 })
