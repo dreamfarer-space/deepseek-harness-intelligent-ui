@@ -95,8 +95,27 @@ describe('theme bridge', () => {
       wrapper.removeAttribute('data-theme')
       wrapper.classList.add('dark')
       expect(readTheme(document, inner)['--ui-scheme']).toBe('dark')
+
+      // Inherited scoped `color-scheme: dark` still applies even when the iframe resets `color-scheme: normal`
+      wrapper.classList.remove('dark')
+      wrapper.style.colorScheme = 'dark'
+      inner.style.colorScheme = 'normal'
+      expect(readTheme(document, inner)['--ui-scheme']).toBe('dark')
     } finally {
       wrapper.remove()
+    }
+  })
+
+  it('falls back to document-level data-theme and body tokens when reading a scoped or detached element', () => {
+    document.documentElement.setAttribute('data-theme', 'dark')
+    document.body.style.setProperty('--dsw-alias-label-primary', '#e5e7eb')
+    const detached = document.createElement('div')
+    try {
+      const theme = readTheme(document, detached)
+      expect(theme['--ui-scheme']).toBe('dark')
+      expect(theme['--ui-text']).toBe('#e5e7eb')
+    } finally {
+      document.documentElement.removeAttribute('data-theme')
     }
   })
 })

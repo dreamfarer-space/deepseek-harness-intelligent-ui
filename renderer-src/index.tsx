@@ -78,7 +78,7 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
   const dict = activeLocale.toLowerCase().startsWith('zh') ? zh : en
   const t = useMemo<Translate>(() => ((key: keyof typeof zh, vars?: Record<string, string | number>) => {
     let v: string = dict[key] ?? en[key] ?? key
-    for (const [name, value] of Object.entries(vars ?? {})) v = v.replace('{' + name + '}', String(value))
+    for (const [name, value] of Object.entries(vars ?? {})) v = v.replaceAll('{' + name + '}', () => String(value))
     return v
   }) as Translate, [dict])
   const vars = useMemo(() => themePalette(theme), [theme])

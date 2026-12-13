@@ -493,7 +493,7 @@ th[aria-sort] .diui-sort{opacity:1;color:var(--ui-accent)}
 .diui-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 .diui-prompt-bar{position:sticky;bottom:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 12px;border-top:1px solid var(--ui-border);background:color-mix(in srgb,var(--ui-accent) 5%,var(--ui-surface));box-shadow:0 -2px 8px color-mix(in srgb,var(--ui-text) 6%,transparent);font-size:12.5px;line-height:1.45;animation:diui-prompt-in .12s ease-out}
 .diui-prompt-bar:focus-visible{outline:2px solid var(--ui-accent);outline-offset:-2px}
-.diui-shell[data-plain] .diui-prompt-bar{border:1px solid var(--ui-border);border-radius:var(--ui-radius);margin-top:8px}
+.diui-shell[data-plain] .diui-prompt-bar,.diui-remote-widget .diui-prompt-bar{border:1px solid var(--ui-border);border-radius:var(--ui-radius);margin-top:8px}
 .diui-prompt-body{flex:1 1 200px;min-width:0;display:flex;align-items:baseline;gap:6px}
 .diui-prompt-label{flex:none;font-size:11.5px;font-weight:500;color:var(--ui-muted);user-select:none}
 .diui-prompt-text{flex:1 1 auto;min-width:0;color:var(--ui-text);white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow-y:auto}

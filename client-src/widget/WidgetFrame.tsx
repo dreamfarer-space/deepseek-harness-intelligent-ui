@@ -11,7 +11,7 @@ import { processPartialHtml } from './partial-html.ts'
 
 const fallbackT: Translate = (key, vars) => {
   let text: string = en[key]
-  if (vars) for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{${k}}`, String(v))
+  if (vars) for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{${k}}`, () => String(v))
   return text
 }
 
@@ -137,6 +137,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
     pendingPrompt.current = false
     promptFlight.current = false
     promptEpoch.current++
+    promptReturnFocus.current = null
     setPromptReq(undefined)
     setPromptSending(false)
     setStrayedNotice(false)
@@ -174,7 +175,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
     syncTheme()
     return onThemeChange(syncTheme, document, ref.current)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tok])
+  }, [tok, strayedNotice])
 
   // A later load removes the foreign UI. This is only a visual containment
   // signal: an attacker can delay load with an unfinished subresource. Host
@@ -200,6 +201,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
     setPromptSending(false)
     pendingPrompt.current = false
     promptFlight.current = false
+    promptReturnFocus.current = null
     live.current.onErrors?.([])
   }
 
@@ -314,6 +316,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
       port.current = incoming
       incoming.onmessage = ev => onPortMessage(ev, incoming)
       incoming.start()
+      syncTheme()
     }
     window.addEventListener('message', onConnect)
     return () => {
@@ -351,18 +354,18 @@ export function WidgetFrame(props: WidgetFrameProps) {
     const bar = promptBarRef.current
     if (!promptReq || !bar) return
     const active = document.activeElement
-    const fromWidget = !active || active === document.body || active === ref.current || bar.contains(active)
+    const fromWidget = active === ref.current || bar.contains(active)
     if (fromWidget) {
-      promptReturnFocus.current = active instanceof HTMLElement && active !== document.body ? active : ref.current
+      promptReturnFocus.current = active instanceof HTMLElement ? active : ref.current
       bar.focus({ preventScroll: true })
+      const rect = bar.getBoundingClientRect()
+      const vh = window.innerHeight || document.documentElement.clientHeight
+      if (vh > 0 && (rect.top < 0 || rect.bottom > vh) && typeof bar.scrollIntoView === 'function') {
+        const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+        bar.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' })
+      }
     } else {
       promptReturnFocus.current = null
-    }
-    const rect = bar.getBoundingClientRect()
-    const vh = window.innerHeight || document.documentElement.clientHeight
-    if (vh > 0 && (rect.top < 0 || rect.bottom > vh) && typeof bar.scrollIntoView === 'function') {
-      const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
-      bar.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' })
     }
   }, [promptReq])
 
@@ -372,6 +375,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
     const epoch = promptEpoch.current
     const { id, text, source } = promptReq
     const p = live.current
+    const hadBarFocus = !!promptBarRef.current?.contains(document.activeElement)
     try {
       if (!accepted) throw new Error('Prompt cancelled')
       if (event.isTrusted !== true) throw new Error('Explicit trusted user click required')
@@ -384,14 +388,17 @@ export function WidgetFrame(props: WidgetFrameProps) {
     } catch (err) {
       if (promptEpoch.current !== epoch) return
       const reason = err instanceof Error ? err.message : String(err)
-      p.onSent?.(false, reason)
+      if (accepted) p.onSent?.(false, reason)
       post({ type: 'rpc-result', id, ok: false, error: reason }, source)
     } finally {
       // A rebuilt document may already have staged its own request; leave it.
       if (promptEpoch.current === epoch) {
         const restore = promptReturnFocus.current
         promptReturnFocus.current = null
-        if (restore && restore.isConnected && promptBarRef.current?.contains(document.activeElement)) {
+        const activeNow = document.activeElement
+        const stillInBar = !!promptBarRef.current?.contains(activeNow)
+        const droppedFromDisabled = hadBarFocus && (!activeNow || activeNow === document.body)
+        if (restore && restore.isConnected && (stillInBar || droppedFromDisabled)) {
           restore.focus({ preventScroll: true })
         }
         pendingPrompt.current = false; promptFlight.current = false; setPromptSending(false); setPromptReq(undefined)

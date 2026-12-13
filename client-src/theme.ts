@@ -107,33 +107,49 @@ function explicitSchemeOn(node: Element | null | undefined): ThemeScheme | undef
   return undefined
 }
 
+function parseColorScheme(raw: string): boolean | undefined {
+  if (/\bdark\b/.test(raw) && !/\blight\b/.test(raw)) return true
+  if (/\blight\b/.test(raw) && !/\bdark\b/.test(raw)) return false
+  return undefined
+}
+
+function readCustomProp(elStyle: CSSStyleDeclaration | undefined, baseStyle: CSSStyleDeclaration, prop: string): string {
+  return elStyle?.getPropertyValue(prop).trim() || baseStyle.getPropertyValue(prop).trim()
+}
+
 /** Dark when an ancestor/page declares a dark theme or color-scheme, else by background luminance, else by system preference. */
 export function isDarkScheme(doc: Document = document, el?: Element | null): boolean {
-  const explicit = explicitSchemeOn(el ?? doc.body ?? doc.documentElement)
+  const explicit = explicitSchemeOn(el) ?? (!el || !el.isConnected ? explicitSchemeOn(doc.body ?? doc.documentElement) : undefined)
   if (explicit) return explicit === 'dark'
-  if (el) {
-    const elScheme = getComputedStyle(el).colorScheme || ''
-    if (/\bdark\b/.test(elScheme) && !/\blight\b/.test(elScheme)) return true
-    if (/\blight\b/.test(elScheme) && !/\bdark\b/.test(elScheme)) return false
+  const elStyle = el ? getComputedStyle(el) : undefined
+  if (el && elStyle) {
+    const elScheme = parseColorScheme(elStyle.colorScheme || '')
+    if (elScheme !== undefined) return elScheme
+    // `.diui-frame` sets `color-scheme: normal` to keep iframes transparent,
+    // masking an inherited scoped `color-scheme` on its parent container.
+    if (el.parentElement) {
+      const parentScheme = parseColorScheme(getComputedStyle(el.parentElement).colorScheme || '')
+      if (parentScheme !== undefined) return parentScheme
+    }
   }
-  const scheme = getComputedStyle(doc.documentElement).colorScheme || ''
-  if (/\bdark\b/.test(scheme) && !/\blight\b/.test(scheme)) return true
-  if (/\blight\b/.test(scheme) && !/\bdark\b/.test(scheme)) return false
-  const tokens = getComputedStyle(el ?? doc.body ?? doc.documentElement)
-  const byBg = luminanceDark(tokens.getPropertyValue('--dsw-alias-bg-base').trim())
+  const rootScheme = parseColorScheme(getComputedStyle(doc.documentElement).colorScheme || '')
+  if (rootScheme !== undefined) return rootScheme
+  const baseStyle = getComputedStyle(doc.body ?? doc.documentElement)
+  const byBg = luminanceDark(readCustomProp(elStyle, baseStyle, '--dsw-alias-bg-base'))
   if (byBg !== undefined) return byBg
   return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches
 }
 
 /** Resolve the current `--ui-*` values from the host document (or a scoped element). */
 export function readTheme(doc: Document = document, el?: Element | null): Record<string, string> {
-  const style = getComputedStyle(el ?? doc.body ?? doc.documentElement)
+  const elStyle = el ? getComputedStyle(el) : undefined
+  const baseStyle = getComputedStyle(doc.body ?? doc.documentElement)
   const dark = isDarkScheme(doc, el)
   const out: Record<string, string> = {}
   for (const [name, candidates, light, darkFallback, darkCandidates] of THEME_TOKEN_MAP) {
     let value = ''
     for (const c of dark && darkCandidates ? darkCandidates : candidates) {
-      value = style.getPropertyValue(c).trim()
+      value = readCustomProp(elStyle, baseStyle, c)
       if (value) break
     }
     out[name] = value || (dark ? darkFallback : light)
