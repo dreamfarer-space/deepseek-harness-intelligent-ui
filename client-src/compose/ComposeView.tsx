@@ -9,6 +9,7 @@ import { readComposeBlocks, readComposeTitle, type ComposeBlock } from './blocks
 import { isSuperseded, useLatestUiVersion, useUiVersionsRevision } from '../versions.ts'
 import { Markdown } from './Markdown.tsx'
 import { indexNodes } from '../catalog/RenderView.tsx'
+import { ChoiceGroup, collectChoices, shouldMountChoiceGroup, useChoiceGroup, type ChoiceItem } from '../catalog/choice-group.tsx'
 import { renderNode, type RenderEnv, type UiNode } from '../catalog/components.tsx'
 import { collectBindings, useComputedContext } from '../catalog/computed-context.ts'
 import { useLiveScope } from '../catalog/live-scope.ts'
@@ -176,6 +177,26 @@ export function ComposeView(props: ToolViewProps) {
       : undefined,
     [settled, props.sendNewSessionPrompt, guard],
   )
+  const parentGroup = useChoiceGroup()
+  const choices = useMemo<ChoiceItem[]>(() => {
+    if (parentGroup) return []
+    const out: ChoiceItem[] = []
+    for (const b of blocks) {
+      if (b.type !== 'catalog') continue
+      const uiId = blockUiId(props.callId ?? '', b.id)
+      if (isSuperseded(uiId)) continue
+      const nodes = nodesByBlock.get(b.id)
+      if (!nodes || typeof b.root !== 'string') continue
+      out.push(...collectChoices(nodes, b.root, uiId, computed))
+    }
+    return out
+  }, [parentGroup, blocks, props.callId, versions, nodesByBlock, computed])
+  const sendGroupNewSession = useMemo(
+    () => sendNewSessionPrompt
+      ? (text: string, nodeId: string) => sendNewSessionPrompt(text, props.callId ?? '', nodeId)
+      : undefined,
+    [sendNewSessionPrompt, props.callId],
+  )
 
   if (block && refused(block)) {
     const salvagedMarkdown = readComposeBlocks(settledRaw, true).filter(
@@ -226,15 +247,31 @@ export function ComposeView(props: ToolViewProps) {
     >
       {blocks.length === 0
         ? <Placeholder messages={[]} fallback={t('compose.generating')} />
-        : (
-            <div className="diui-compose">
-              {blocks.map((entry, index) => (
-                <BlockItem key={`${entry.id}:${index}`} block={entry} env={env} settled={settled} policy={policy}
-                  nodes={nodesByBlock.get(entry.id) ?? EMPTY_NODES}
-                  sendNewSessionPrompt={sendNewSessionPrompt} />
-              ))}
-            </div>
-          )}
+        : (() => {
+            const list = (
+              <div className="diui-compose">
+                {blocks.map((entry, index) => (
+                  <BlockItem key={`${entry.id}:${index}`} block={entry} env={env} settled={settled} policy={policy}
+                    nodes={nodesByBlock.get(entry.id) ?? EMPTY_NODES}
+                    sendNewSessionPrompt={sendNewSessionPrompt} />
+                ))}
+              </div>
+            )
+            return !parentGroup && shouldMountChoiceGroup(choices, props.callId ?? '') ? (
+              <ChoiceGroup
+                items={choices}
+                storageCallId={props.callId ?? ''}
+                streaming={env.streaming}
+                stopped={stopped}
+                t={t}
+                policy={policy}
+                send={env.send}
+                sendNewSession={sendGroupNewSession}
+              >
+                {list}
+              </ChoiceGroup>
+            ) : list
+          })()}
     </Shell>
   )
 }

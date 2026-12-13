@@ -1,17 +1,133 @@
 import { useLayoutEffect, useMemo, type ReactElement } from 'react'
+import { evaluateComputed } from '../src/catalog/computed.js'
+import { BridgeGuard } from './bridge.ts'
+import { ChoiceGroup, collectChoices, type ChoiceItem } from './catalog/choice-group.tsx'
+import { collectBindings, mergeComputed, type ComputedContext } from './catalog/computed-context.ts'
 import { PatchView } from './catalog/PatchView.tsx'
-import { RenderView } from './catalog/RenderView.tsx'
+import { indexNodes, RenderView } from './catalog/RenderView.tsx'
+import { blockUiId, ComposeView } from './compose/ComposeView.tsx'
+import { readComposeBlocks, type ComposeBlock } from './compose/blocks.ts'
 import { inTurn, useInterrupted } from './interrupted.ts'
+import { DEFAULT_POLICY, policyFromMeta, type WidgetPolicy } from './policy.ts'
 import { Shell } from './shell.tsx'
-import { presented, selectTurnResults, usePresentedBelow, type TurnTailOwner } from './turn.ts'
-import type { IntelligentUiInjected, ToolResultNode, ToolViewProps, Translate } from './types/dsh.ts'
+import { getUiState, useUiStatesRevision } from './state.ts'
+import { parseArgs } from './stream/partial-json.ts'
+import { patchedUiOf, presented, selectTurnResults, usePresentedBelow, type TurnTailOwner } from './turn.ts'
+import { interrupted, refused, type IntelligentUiInjected, type ToolResultNode, type ToolViewProps, type Translate } from './types/dsh.ts'
+import { isSuperseded, latestUiVersion, useUiVersionsRevision } from './versions.ts'
 import { WidgetView } from './widget/WidgetView.tsx'
 import { WIDGET_TOOL } from '../src/tools/widget.js'
 import { PATCH_TOOL } from '../src/tools/patch.js'
 import { COMPOSE_TOOL } from '../src/compose/constants.js'
-import { ComposeView } from './compose/ComposeView.tsx'
+import { RENDER_TOOL } from '../src/tools/render.js'
 
 type TailProps = TurnTailOwner & IntelligentUiInjected & { t: Translate }
+
+function formatLiveValue(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean') return String(raw)
+  if (Array.isArray(raw)) return raw.map(x => String(x)).join(', ')
+  if (typeof raw === 'object') {
+    const r = raw as { start?: unknown; end?: unknown }
+    if (typeof r.start === 'string' || typeof r.end === 'string') {
+      const s = typeof r.start === 'string' ? r.start : ''
+      const e = typeof r.end === 'string' ? r.end : ''
+      return s && e ? `${s} ~ ${e}` : s || e
+    }
+  }
+  return undefined
+}
+
+function liveComputedFor(callId: string, bindings: ReadonlyMap<string, unknown>, specs: readonly (readonly unknown[])[]): ComputedContext | undefined {
+  const spec = mergeComputed(specs)
+  if (spec.length === 0 && bindings.size === 0) return undefined
+  const fields = Object.create(null) as Record<string, unknown>
+  for (const [key, initial] of bindings) {
+    const stored = getUiState(callId, key)
+    Object.defineProperty(fields, key, { value: stored === undefined ? initial : stored, enumerable: true, writable: true, configurable: true })
+  }
+  const result = evaluateComputed(spec, fields)
+  for (const [key, raw] of Object.entries(fields)) {
+    if (Object.hasOwn(result.values, key) || Object.hasOwn(result.errors, key)) continue
+    const text = formatLiveValue(raw)
+    if (text !== undefined) Object.defineProperty(result.formatted, key, { value: text, enumerable: true, writable: true, configurable: true })
+  }
+  return { values: result.values, formatted: result.formatted, errors: result.errors, liveKeys: new Set() }
+}
+
+/** Extract live Choice nodes owned by one settled tool result in a turn. */
+function choicesOfResult(block: ToolResultNode): ChoiceItem[] {
+  if (interrupted(block) || block.isError || refused(block)) return []
+  const toolName = block.call?.name ?? ''
+  if (toolName === RENDER_TOOL) {
+    if (isSuperseded(block.callId)) return []
+    const meta = block.meta && typeof block.meta === 'object'
+      ? (block.meta as { normalized?: { root?: unknown; components?: unknown; computed?: unknown } }).normalized
+      : undefined
+    const parsed = meta && typeof meta.root === 'string' && Array.isArray(meta.components)
+      ? meta
+      : parseArgs(block.call?.argsRaw ?? '')
+    if (!parsed || typeof parsed.root !== 'string') return []
+    const nodes = indexNodes(parsed.components)
+    const computed = liveComputedFor(block.callId, collectBindings(nodes.values(), parsed.root), [Array.isArray(parsed.computed) ? parsed.computed : []])
+    return collectChoices(nodes, parsed.root, block.callId, computed)
+  }
+  if (toolName === PATCH_TOOL) {
+    const ui = patchedUiOf(block.meta)
+    if (!ui) return []
+    const latest = latestUiVersion(ui.uiId)
+    if (latest && latest.version > ui.version) return []
+    const nodes = indexNodes(ui.components)
+    const computed = liveComputedFor(ui.uiId, collectBindings(nodes.values(), ui.root), [Array.isArray(ui.computed) ? ui.computed : []])
+    return collectChoices(nodes, ui.root, ui.uiId, computed)
+  }
+  if (toolName === COMPOSE_TOOL) {
+    const meta = block.meta && typeof block.meta === 'object'
+      ? (block.meta as { normalized?: { blocks?: ComposeBlock[] } }).normalized
+      : undefined
+    const blocks = meta && Array.isArray(meta.blocks)
+      ? meta.blocks.filter(b => b && typeof b.id === 'string' && typeof b.type === 'string')
+      : readComposeBlocks(block.call?.argsRaw ?? '', false, false)
+    const allBindings = new Map<string, unknown>()
+    const specs: unknown[][] = []
+    const nodesByBlock = new Map<string, ReturnType<typeof indexNodes>>()
+    for (const b of blocks) {
+      if (b.type !== 'catalog') continue
+      const uiId = blockUiId(block.callId, b.id)
+      if (isSuperseded(uiId)) continue
+      const nodes = indexNodes(b.components)
+      nodesByBlock.set(b.id, nodes)
+      for (const [k, v] of collectBindings(nodes.values(), b.root)) if (!allBindings.has(k)) allBindings.set(k, v)
+      if (Array.isArray(b.computed)) specs.push(b.computed)
+    }
+    const computed = liveComputedFor(block.callId, allBindings, specs)
+    const out: ChoiceItem[] = []
+    for (const b of blocks) {
+      if (b.type !== 'catalog' || typeof b.root !== 'string') continue
+      const uiId = blockUiId(block.callId, b.id)
+      if (isSuperseded(uiId)) continue
+      const nodes = nodesByBlock.get(b.id)
+      if (nodes) out.push(...collectChoices(nodes, b.root, uiId, computed))
+    }
+    return out
+  }
+  return []
+}
+
+function strictestPolicy(blocks: readonly ToolResultNode[]): WidgetPolicy {
+  let policy: WidgetPolicy = DEFAULT_POLICY
+  for (const block of blocks) {
+    if (block.meta === undefined) continue
+    const next = policyFromMeta(block.meta)
+    policy = {
+      ...policy,
+      sendPromptMaxChars: Math.min(policy.sendPromptMaxChars, next.sendPromptMaxChars),
+    }
+  }
+  return policy
+}
+
+const TURN_GROUP_ID = '$turnChoiceGroup'
 
 /** `conversation.chat.turnTail` entry: the Turn's generated UIs beneath its reply. */
 export function TurnTail(props: TailProps) {
@@ -19,6 +135,40 @@ export function TurnTail(props: TailProps) {
   const stashed = useInterrupted(props.sessionId)
   const start = props.turn.start?.time
   const end = props.turn.end?.time
+  const versions = useUiVersionsRevision()
+  const resultIds = useMemo(() => results.map(r => r.callId), [results])
+  // Only watch state revisions when a turn actually has 2+ settled tool results.
+  const stateRev = useUiStatesRevision(resultIds, results.length >= 2)
+  const turnGroup = useMemo(() => {
+    void versions
+    void stateRev
+    if (results.length < 2) return null
+    const items: ChoiceItem[] = []
+    const owners: ToolResultNode[] = []
+    let sourcesWithChoices = 0
+    for (const block of results) {
+      const found = choicesOfResult(block)
+      if (found.length === 0) continue
+      sourcesWithChoices++
+      owners.push(block)
+      items.push(...found)
+    }
+    if (items.length === 0) return null
+    const storageCallId = items[0]!.callId
+    const hasFrozenOrDone = getUiState(storageCallId, `${TURN_GROUP_ID}:launchPrompt`) !== undefined
+      || getUiState(storageCallId, `${TURN_GROUP_ID}:done`) !== undefined
+    if (sourcesWithChoices < 2 && !hasFrozenOrDone) return null
+    return { items, storageCallId, policy: strictestPolicy(owners) }
+  }, [results, versions, stateRev])
+  const maxPromptChars = turnGroup?.policy.sendPromptMaxChars
+  const turnPolicy = useMemo<WidgetPolicy>(
+    () => maxPromptChars === undefined ? DEFAULT_POLICY : { ...DEFAULT_POLICY, sendPromptMaxChars: maxPromptChars },
+    [maxPromptChars],
+  )
+  const guard = useMemo(
+    () => maxPromptChars === undefined ? null : new BridgeGuard({ policy: turnPolicy, armDelayMs: 0, minIntervalMs: 1000 }),
+    [maxPromptChars, turnPolicy],
+  )
   // UI calls the user stopped mid-stream: DSH dropped them, so they only exist in the stash.
   const dropped = useMemo<ToolResultNode[]>(() => stashed
     .filter(s => inTurn(s, start, end) && !results.some(r => r.callId === s.callId))
@@ -31,9 +181,26 @@ export function TurnTail(props: TailProps) {
       error: { name: 'Interrupted', code: 'interrupted' },
     })), [stashed, start, end, results])
   if (results.length === 0 && dropped.length === 0) return null
+  const renderedResults = results.map(block => <TailItem key={block.callId} block={block} t={props.t} sendPrompt={props.sendPrompt} sendNewSessionPrompt={props.sendNewSessionPrompt} sessionId={props.sessionId} controlled={props.controlled} />)
   return (
     <div className="diui-tail">
-      {results.map(block => <TailItem key={block.callId} block={block} t={props.t} sendPrompt={props.sendPrompt} sendNewSessionPrompt={props.sendNewSessionPrompt} sessionId={props.sessionId} controlled={props.controlled} />)}
+      {turnGroup && guard ? (
+        <ChoiceGroup
+          items={turnGroup.items}
+          storageCallId={turnGroup.storageCallId}
+          groupNodeId={TURN_GROUP_ID}
+          streaming={false}
+          stopped={false}
+          t={props.t}
+          policy={turnPolicy}
+          send={async text => { await props.sendPrompt(guard.admitPrompt(text)) }}
+          sendNewSession={props.sendNewSessionPrompt
+            ? async (text, nodeId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), turnGroup.storageCallId, nodeId) }
+            : undefined}
+        >
+          {renderedResults}
+        </ChoiceGroup>
+      ) : renderedResults}
       {dropped.map(block => <TailItem key={block.callId} block={block} t={props.t} sendPrompt={props.sendPrompt} sendNewSessionPrompt={props.sendNewSessionPrompt} sessionId={props.sessionId} controlled={props.controlled} />)}
     </div>
   )

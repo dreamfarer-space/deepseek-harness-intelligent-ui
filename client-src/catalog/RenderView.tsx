@@ -6,6 +6,7 @@ import { parseArgs, scanPartialObject } from '../stream/partial-json.ts'
 import { useStashOnDrop } from '../interrupted.ts'
 import { argsRawOf, interrupted, refused, resultText, type ToolViewProps } from '../types/dsh.ts'
 import { renderNode, type RenderEnv, type UiNode } from './components.tsx'
+import { ChoiceGroup, collectChoices, shouldMountChoiceGroup, useChoiceGroup } from './choice-group.tsx'
 import { collectBindings, useComputedContext } from './computed-context.ts'
 import { usePartialArguments } from '../stream/args.ts'
 import { useLatestUiVersion } from '../versions.ts'
@@ -111,6 +112,12 @@ export function RenderView(props: ToolViewProps) {
       : () => Promise.reject(new Error(t('render.notReady'))),
   }), [props.controlled, props.sessionId, tree?.nodes, settled, stopped, t, props.callId, computed, policy, props.sendNewSessionPrompt, props.sendPrompt, guard])
 
+  const parentGroup = useChoiceGroup()
+  const choices = useMemo(
+    () => parentGroup || !tree?.root ? [] : collectChoices(tree.nodes, tree.root, props.callId ?? '', computed),
+    [parentGroup, tree, props.callId, computed],
+  )
+
   if (block && refused(block)) {
     return (
       <Shell kind="render" title={title} state="error">
@@ -129,6 +136,7 @@ export function RenderView(props: ToolViewProps) {
     setSending(true)
     try { await props.sendPrompt(t('prompt.regenerateUi', { title })) } catch { /* the composer shows failures */ } finally { setSending(false) }
   }
+  const content = tree?.root !== undefined ? <div className="diui-render">{renderNode(tree.root, env)}</div> : null
   return (
     <Shell
       kind="render"
@@ -137,8 +145,21 @@ export function RenderView(props: ToolViewProps) {
       notice={stopped ? (interrupted(block!) ? t('render.stopped') : t('render.failed')) : undefined}
       actions={stopped ? <HeadButton label={t('action.regenerate')} disabled={sending} onClick={() => { void regenerate() }} /> : undefined}
     >
-      {tree?.root !== undefined
-        ? <div className="diui-render">{renderNode(tree.root, env)}</div>
+      {content
+        ? (!parentGroup && shouldMountChoiceGroup(choices, props.callId ?? '') ? (
+            <ChoiceGroup
+              items={choices}
+              storageCallId={props.callId ?? ''}
+              streaming={env.streaming}
+              stopped={stopped}
+              t={t}
+              policy={policy}
+              send={env.send}
+              sendNewSession={env.sendNewSession}
+            >
+              {content}
+            </ChoiceGroup>
+          ) : content)
         : stopped
           ? <Problem t={t} message={t('render.nothingToShow')} detail={block ? resultText(block) : undefined} />
           : <Placeholder messages={[]} fallback={t('render.generating')} />}

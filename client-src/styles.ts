@@ -305,6 +305,10 @@ export const STYLES = `
 .diui-choice-label{min-width:0}
 .diui-choice-desc{font-size:12px;color:var(--ui-muted)}
 .diui-choice-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.diui-choice-group-footer{display:flex;flex-direction:column;gap:8px;padding:12px 16px;border-top:1px solid var(--ui-border);min-width:0}
+.diui-tail>.diui-choice-group-footer{border:1px solid var(--ui-border);border-radius:var(--ui-radius);background:var(--ui-bg)}
+.diui-tabpanel>.diui-choice-group-footer,.diui-remote>.diui-choice-group-footer{padding:12px 0 0;margin-top:12px}
+.diui-choice-group-progress{font-size:12px;font-weight:500;color:var(--ui-muted);font-variant-numeric:tabular-nums}
 .diui-form-title{margin:0;font-size:14px;font-weight:500}
 .diui-field{display:flex;flex-direction:column;gap:4px;font-size:13px}
 .diui-field[data-type=checkbox]{flex-direction:row-reverse;justify-content:flex-end;align-items:center;gap:8px}

@@ -412,6 +412,101 @@ async function checkCompose() {
   await shellShot('17-compose.png', 'Route decision')
 }
 
+/** Issue #109: multiple Choice cards allow answering in any order and send all answers together. */
+async function checkMultiChoice() {
+  await caption('14f · Multi-Choice: answer in any order, submit all answers together')
+  await send('E2E multi choice')
+  await waitIdle()
+  const initial = await waitFor(() => page.evaluate(() => {
+    const shell = [...document.querySelectorAll('.diui-tail .diui-shell[data-state=ready]')].find(
+      s => s.querySelector('.diui-shell-title')?.textContent === 'Multi-choice setup',
+    )
+    if (!shell) return undefined
+    const submits = [...shell.querySelectorAll('.diui-choice-submit')]
+    return {
+      choices: shell.querySelectorAll('.diui-choice').length,
+      submits: submits.length,
+      disabled: submits[0]?.disabled ?? null,
+      progress: shell.querySelector('.diui-choice-group-progress')?.textContent?.trim() ?? '',
+    }
+  }), 20000)
+  check('14f. multi-Choice renders one shared submit footer and waits until all choices are answered',
+    initial && initial.choices === 2 && initial.submits === 1 && initial.disabled === true && /0\s*\/\s*2/.test(initial.progress),
+    JSON.stringify(initial))
+
+  // Answer choice2 BEFORE choice1: stays local and keeps submit disabled at 1 / 2.
+  const callsBeforePick = mock().length
+  await page.evaluate(() => {
+    const shell = [...document.querySelectorAll('.diui-tail .diui-shell[data-state=ready]')].find(
+      s => s.querySelector('.diui-shell-title')?.textContent === 'Multi-choice setup',
+    )
+    shell?.querySelector('input[value="pg"]')?.click()
+  })
+  await sleep(200)
+  const afterFirst = await page.evaluate(() => {
+    const shell = [...document.querySelectorAll('.diui-tail .diui-shell[data-state=ready]')].find(
+      s => s.querySelector('.diui-shell-title')?.textContent === 'Multi-choice setup',
+    )
+    return {
+      disabled: shell?.querySelector('.diui-choice-submit')?.disabled ?? null,
+      progress: shell?.querySelector('.diui-choice-group-progress')?.textContent?.trim() ?? '',
+    }
+  })
+  check('14g. answering choice2 first stays local and keeps submit disabled at 1 / 2',
+    mock().length === callsBeforePick && afterFirst.disabled === true && /1\s*\/\s*2/.test(afterFirst.progress),
+    `calls=${callsBeforePick}→${mock().length} ${JSON.stringify(afterFirst)}`)
+
+  // Answer choice1 second: enables submit at 2 / 2, still without sending.
+  await page.evaluate(() => {
+    const shell = [...document.querySelectorAll('.diui-tail .diui-shell[data-state=ready]')].find(
+      s => s.querySelector('.diui-shell-title')?.textContent === 'Multi-choice setup',
+    )
+    shell?.querySelector('input[value="vue"]')?.click()
+  })
+  await sleep(200)
+  await shellShot('18-multi-choice.png', 'Multi-choice setup')
+  const afterSecond = await page.evaluate(() => {
+    const shell = [...document.querySelectorAll('.diui-tail .diui-shell[data-state=ready]')].find(
+      s => s.querySelector('.diui-shell-title')?.textContent === 'Multi-choice setup',
+    )
+    return {
+      disabled: shell?.querySelector('.diui-choice-submit')?.disabled ?? null,
+      progress: shell?.querySelector('.diui-choice-group-progress')?.textContent?.trim() ?? '',
+    }
+  })
+  check('14h. answering choice1 enables submit at 2 / 2 without auto-sending',
+    mock().length === callsBeforePick && afterSecond.disabled === false && /2\s*\/\s*2/.test(afterSecond.progress),
+    `calls=${callsBeforePick}→${mock().length} ${JSON.stringify(afterSecond)}`)
+
+  // Confirm once: both answers are sent together in one message and both Choices lock.
+  const callsBeforeSubmit = mock().length
+  await page.evaluate(() => {
+    const shell = [...document.querySelectorAll('.diui-tail .diui-shell[data-state=ready]')].find(
+      s => s.querySelector('.diui-shell-title')?.textContent === 'Multi-choice setup',
+    )
+    shell?.querySelector('.diui-choice-submit')?.click()
+  })
+  await waitIdle()
+  const sent = mock().slice(callsBeforeSubmit)
+  const text = sent[0]?.lastText ?? ''
+  const locked = await page.evaluate(() => {
+    const shell = [...document.querySelectorAll('.diui-tail .diui-shell[data-state=ready]')].find(
+      s => s.querySelector('.diui-shell-title')?.textContent === 'Multi-choice setup',
+    )
+    const fieldsets = [...(shell?.querySelectorAll('.diui-choice fieldset') ?? [])]
+    const transcript = document.body.innerText || ''
+    return {
+      submitDisabled: shell?.querySelector('.diui-choice-submit')?.disabled ?? false,
+      allFieldsetsDisabled: fieldsets.length === 2 && fieldsets.every(fs => fs.disabled),
+      bothVisibleInTranscript: transcript.includes('Use Vue 3 with TypeScript.') && transcript.includes('Use PostgreSQL.'),
+    }
+  })
+  check('14i. confirming multi-Choice sends BOTH answers together and locks both Choice cards',
+    sent.length === 1 && /Use Vue 3 with TypeScript\./.test(text) && /Use PostgreSQL\./.test(text)
+      && locked.submitDisabled && locked.allFieldsetsDisabled && locked.bothVisibleInTranscript,
+    `calls=${callsBeforeSubmit}→${mock().length} text=${JSON.stringify(text.slice(0, 180))} locked=${JSON.stringify(locked)}`)
+}
+
 /** Verify declarative `computed` formulas, live form-to-component linkage, and `/ui` slash command rendering. */
 async function checkComputedAndSlash() {
   await caption('15 · Declarative computed engine & live cross-component linkage (zero model calls)')
@@ -1054,6 +1149,7 @@ await shot('14-reload.png')
 }
 if (!SESSION_ONLY && !COMPOSE_ONLY) await checkDataTools()
 if (!DATA_ONLY) await checkCompose()
+if (!SESSION_ONLY && !DATA_ONLY) await checkMultiChoice()
 if (!SESSION_ONLY && !DATA_ONLY && !COMPOSE_ONLY) await checkComputedAndSlash()
 // A native Button creates a fresh conversation and starts it without using the composer again.
 if (!DATA_ONLY) await checkNewSession()

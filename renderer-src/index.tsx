@@ -3,7 +3,7 @@
  * Contract: mount(element, {sendPrompt, onHeight}), render(snapshot), setTheme(), dispose().
  * No DSH session, Remote credentials or RPC APIs enter the renderer.
  */
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { catalogRevision, subscribeCatalog } from '../src/catalog/extensions.js'
 import { validateTree } from '../src/catalog/catalog.js'
@@ -13,6 +13,7 @@ import { STYLES } from '../client-src/styles.ts'
 import { themePalette } from '../client-src/theme.ts'
 import { en, zh } from '../client-src/locales.ts'
 import { renderNode, type UiNode, type RenderEnv } from '../client-src/catalog/components.tsx'
+import { ChoiceGroup, collectChoices, shouldMountChoiceGroup, type ChoiceItem } from '../client-src/catalog/choice-group.tsx'
 import { collectBindings, useComputedContext } from '../client-src/catalog/computed-context.ts'
 import { WidgetWithErrors } from '../client-src/widget/WidgetWithErrors.tsx'
 import { Markdown } from '../client-src/compose/Markdown.tsx'
@@ -157,43 +158,73 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
     }
     return out
   }, [blocks, blockNodes, env, artifact.uiId])
+  const choices = useMemo<ChoiceItem[]>(() => {
+    if (invalid || !definition) return []
+    if (artifact.kind === 'declarative') {
+      return collectChoices(nodes, typeof definition.root === 'string' ? definition.root : undefined, artifact.uiId, computed)
+    }
+    if (artifact.kind === 'composition') {
+      const out: ChoiceItem[] = []
+      for (const block of blocks) {
+        if (block.type !== 'catalog' || typeof block.id !== 'string' || typeof block.root !== 'string') continue
+        const map = blockNodes.get(block.id)
+        if (map) out.push(...collectChoices(map, block.root, `${artifact.uiId}#${block.id}`, computed))
+      }
+      return out
+    }
+    return []
+  }, [invalid, artifact.kind, artifact.uiId, definition, nodes, blocks, blockNodes, computed])
+  const wrapChoices = (content: ReactNode) => shouldMountChoiceGroup(choices, artifact.uiId) ? (
+    <ChoiceGroup
+      items={choices}
+      storageCallId={artifact.uiId}
+      streaming={false}
+      t={t}
+      policy={policy}
+      send={env.send}
+    >
+      {content}
+    </ChoiceGroup>
+  ) : content
   return (
     <div className="diui diui-remote" style={vars}>
       <div className="diui-remote-title">{title}</div>
       {invalid ? <div className="diui-remote-error">{invalidMessage}</div>
         : artifact.kind === 'declarative'
-          ? <div className="diui-render">{renderNode(String(definition.root), env)}</div>
+          ? wrapChoices(<div className="diui-render">{renderNode(String(definition.root), env)}</div>)
           : artifact.kind === 'composition'
-            ? <div className="diui-compose">
-                {blocks.map((block, i) => {
-                  if (block.type === 'markdown') return <Markdown key={i} text={typeof block.text === 'string' ? block.text : ''} />
-                  if (block.type === 'catalog') {
-                    const blockId = String(block.id)
-                    return <div className="diui-render" key={i}>{renderNode(String(block.root), blockEnvs.get(blockId) ?? env)}</div>
-                  }
-                  if (block.type !== 'widget' || typeof block.html !== 'string' || block.html === '') return null
-                  return (
-                    <div className="diui-remote-widget" key={i}>
-                      <WidgetWithErrors
-                        t={t}
-                        controlled={host.controlled}
-                        sessionId={host.sessionId}
-                        callId={`${artifact.uiId}#${block.id}`}
-                        title={typeof block.title === 'string' ? block.title : 'Widget'}
-                        mode="final"
-                        persist={false}
-                        css={typeof block.css === 'string' ? block.css : ''}
-                        html={block.html}
-                        jsFunctions={typeof block.jsFunctions === 'string' ? block.jsFunctions : ''}
-                        jsExpressions={Array.isArray(block.jsExpressions) ? block.jsExpressions.filter((s: unknown): s is string => typeof s === 'string') : []}
-                        initialHeight={typeof block.initialHeight === 'number' ? block.initialHeight : undefined}
-                        policy={policy}
-                        sendPrompt={host.sendPrompt}
-                      />
-                    </div>
-                  )
-                })}
-              </div>
+            ? wrapChoices(
+                <div className="diui-compose">
+                  {blocks.map((block, i) => {
+                    if (block.type === 'markdown') return <Markdown key={i} text={typeof block.text === 'string' ? block.text : ''} />
+                    if (block.type === 'catalog') {
+                      const blockId = String(block.id)
+                      return <div className="diui-render" key={i}>{renderNode(String(block.root), blockEnvs.get(blockId) ?? env)}</div>
+                    }
+                    if (block.type !== 'widget' || typeof block.html !== 'string' || block.html === '') return null
+                    return (
+                      <div className="diui-remote-widget" key={i}>
+                        <WidgetWithErrors
+                          t={t}
+                          controlled={host.controlled}
+                          sessionId={host.sessionId}
+                          callId={`${artifact.uiId}#${block.id}`}
+                          title={typeof block.title === 'string' ? block.title : 'Widget'}
+                          mode="final"
+                          persist={false}
+                          css={typeof block.css === 'string' ? block.css : ''}
+                          html={block.html}
+                          jsFunctions={typeof block.jsFunctions === 'string' ? block.jsFunctions : ''}
+                          jsExpressions={Array.isArray(block.jsExpressions) ? block.jsExpressions.filter((s: unknown): s is string => typeof s === 'string') : []}
+                          initialHeight={typeof block.initialHeight === 'number' ? block.initialHeight : undefined}
+                          policy={policy}
+                          sendPrompt={host.sendPrompt}
+                        />
+                      </div>
+                    )
+                  })}
+                </div>,
+              )
           : typeof definition.html !== 'string' || definition.html.length === 0
             ? <div className="diui-remote-error">Invalid widget</div>
             : <div className="diui-remote-widget">

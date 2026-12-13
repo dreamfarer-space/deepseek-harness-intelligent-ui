@@ -265,6 +265,36 @@ export function useUiStateRevision(callId: string | undefined, options?: UiState
 }
 
 /**
+ * Subscribe to revisions across several call ids (for example, a multi-Choice
+ * group spanning composition blocks or separate tool calls in the same turn).
+ */
+export function useUiStatesRevision(callIds: readonly string[], enabled = true): number {
+  const key = callIds.join('\0')
+  const sub = useCallback(
+    (l: () => void) => {
+      if (!enabled || callIds.length === 0) return noopUnsubscribe
+      const unique = [...new Set(callIds)]
+      const unsubs = unique.map(id => subscribe(id, l))
+      return () => { for (const u of unsubs) u() }
+    },
+    // `key` captures the ordered list; callers may pass a fresh array per render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key, enabled],
+  )
+  const snapshot = useCallback(() => {
+    if (!enabled || callIds.length === 0) return 0
+    let max = 0
+    for (const id of callIds) {
+      const r = uiStateRevision(id)
+      if (r > max) max = r
+    }
+    return max
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, enabled])
+  return useSyncExternalStore(sub, snapshot, snapshot)
+}
+
+/**
  * `useState` whose value lives in the call's state bag. With no `callId`
  * (e.g. a test or an anonymous surface) the value lives under the empty id.
  */

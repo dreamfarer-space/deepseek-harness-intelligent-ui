@@ -78,6 +78,13 @@ export function formatFormSubmission(title: string | undefined, prompt: string |
   return `${head}\n${JSON.stringify(values, null, 2)}`
 }
 
+/** Format a multi-Choice group submission so every question and chosen answer is visible. */
+export function formatChoiceGroupSubmission(entries: readonly { question: string; prompt: string }[]): string {
+  return entries
+    .map((entry, index) => `${index + 1}. ${entry.question.trim()}\n${entry.prompt.trim()}`)
+    .join('\n\n')
+}
+
 /** Messages the frame bootstrap may post. */
 export type FrameMessage =
   | { type: 'rpc'; id: number; method: string; params: Record<string, unknown> }

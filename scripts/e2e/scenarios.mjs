@@ -11,6 +11,29 @@ export const SESSION_LAUNCH = {
   } }],
 }
 
+/** Issue #109: multiple Choice cards in one UI submit all selected answers together. */
+export const MULTI_CHOICE = {
+  title: 'Multi-choice setup',
+  root: 'stack',
+  components: [
+    { id: 'stack', type: 'Stack', children: ['c1', 'c2'] },
+    { id: 'c1', type: 'Choice', props: {
+      question: 'Which frontend?',
+      options: [
+        { id: 'react', label: 'React', description: 'Component ecosystem', prompt: 'Use React with TypeScript.' },
+        { id: 'vue', label: 'Vue', description: 'Progressive framework', prompt: 'Use Vue 3 with TypeScript.' },
+      ],
+    } },
+    { id: 'c2', type: 'Choice', props: {
+      question: 'Which database?',
+      options: [
+        { id: 'sqlite', label: 'SQLite', description: 'Local file database', prompt: 'Use SQLite locally.' },
+        { id: 'pg', label: 'PostgreSQL', description: 'Managed relational database', prompt: 'Use PostgreSQL.' },
+      ],
+    } },
+  ],
+}
+
 /** Issue #17 components: data grid, scatter, heatmap, code diff, map, photos and videos in one card. */
 export const DATA_TOOLS = {
   title: 'Data tools',

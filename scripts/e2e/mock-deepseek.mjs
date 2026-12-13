@@ -6,7 +6,7 @@
 import { createServer } from 'node:http'
 import { appendFileSync, existsSync } from 'node:fs'
 import { definition as EXTENSION } from '../../examples/component-extension/manifest.js'
-import { chartPatch, COMPOSE, composePatch, COMPUTED_PLANNER, DASHBOARD, explainSphere, forecast, MATH, PTC_CARD, ptcPatch, SLOW, SPHERE, SESSION_LAUNCH, SYSTEM_INSPECTOR, DATA_TOOLS } from './scenarios.mjs'
+import { chartPatch, COMPOSE, composePatch, COMPUTED_PLANNER, DASHBOARD, explainSphere, forecast, MATH, MULTI_CHOICE, PTC_CARD, ptcPatch, SLOW, SPHERE, SESSION_LAUNCH, SYSTEM_INSPECTOR, DATA_TOOLS } from './scenarios.mjs'
 
 const PORT = Number(process.argv[2] || 3199)
 const LOG = process.argv[3]
@@ -84,6 +84,7 @@ function decide(lastText, tools) {
   if (/E2E slash command inspect/i.test(lastText)) return 'slash-inspector'
   if (lastText.startsWith('E2E data tools')) return 'data-tools'
   if (lastText.startsWith('E2E compose answer')) return 'compose'
+  if (lastText.startsWith('E2E multi choice')) return 'multi-choice'
   if (lastText.startsWith('E2E show session launcher')) return 'session-launch'
   if (lastText.startsWith('E2E independent Agent task')) return 'session-task'
   if (/GitDiffViewer/.test(lastText)) return 'extension'
@@ -166,6 +167,7 @@ createServer((req, res) => {
       }
       case 'data-tools': return sse(res, toolEvents(model, 'ui_render', DATA_TOOLS, 36), 20)
       case 'compose': return sse(res, toolEvents(model, 'ui_compose', COMPOSE, 30), 25)
+      case 'multi-choice': return sse(res, toolEvents(model, 'ui_render', MULTI_CHOICE, 36), 20)
       case 'compose-patch': {
         const ids = composeIds(b.messages)
         return ids ? sse(res, toolEvents(model, 'ui_patch', composePatch(ids.blockId), 24), 25) : sse(res, textEvents(model, 'The composition is no longer available.'), 20)

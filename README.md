@@ -205,7 +205,7 @@ For a live calculator or filter, set `localOnly: true` in `Form.props` and omit 
 
 ### Choice and new sessions
 
-`Choice` shows a question with option cards and two buttons. **Continue in this session** sends the picked option's prompt as your next message. **Start new session** creates a session in the same workspace, submits that prompt there and opens it; nothing from the current conversation is copied, so each option's prompt is self-contained. `Button` can do the same with `sessionTarget: "new"`. The launch is idempotent: a double click, a retry after a failure or a reload never starts the task twice.
+`Choice` shows a question with option cards and two buttons. **Continue in this session** sends the picked option's prompt as your next message. **Start new session** creates a session in the same workspace, submits that prompt there and opens it; nothing from the current conversation is copied, so each option's prompt is self-contained. When multiple `Choice` cards appear in the same UI, composition, or turn (with compatible targets), you can answer them in any order and confirm once to send every chosen answer together. `Button` can do the same with `sessionTarget: "new"`. The launch is idempotent: a double click, a retry after a failure or a reload never starts the task twice.
 
 Component roadmap and design notes: [docs/component-roadmap.md](docs/component-roadmap.md).
 
