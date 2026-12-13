@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { STYLES } from '../client-src/styles.ts'
-import { readTheme, THEME_TOKEN_MAP, themePalette, type ThemeScheme } from '../client-src/theme.ts'
-import { themeCss } from '../client-src/widget/frame.ts'
+import { readTheme, THEME_TOKEN_MAP, themeBgRgba, themePalette, themeTokenCss, type ThemeScheme } from '../client-src/theme.ts'
+import { BASE_CSS, themeCss } from '../client-src/widget/frame.ts'
+
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 function parseHexRgb(hex: string): [number, number, number] {
   const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())
@@ -114,6 +119,7 @@ describe('WCAG 2.2 AA theme palette contrast and SSOT parity', () => {
     const diuiBlock = /\.diui\{([^}]+)\}/.exec(STYLES)?.[1] ?? ''
     expect(diuiBlock).toContain('background:var(--ui-bg);')
     expect(diuiBlock).toContain('color:var(--ui-text);')
+    expect(diuiBlock).toContain('font-family:var(--ui-font);')
     expect(diuiBlock).toContain('--dsh-font-mono')
     for (const [token, candidates] of THEME_TOKEN_MAP) {
       const decl = new RegExp(`${token}\\s*:\\s*([^;]+);`).exec(diuiBlock)
@@ -126,5 +132,43 @@ describe('WCAG 2.2 AA theme palette contrast and SSOT parity', () => {
     expect(STYLES).toContain('--ui-surface:var(--dsw-alias-bg-layer-1,#232324);')
     expect(STYLES).toContain('--ui-bg:var(--dsw-alias-bg-base,#151517);')
     expect(STYLES).toContain('@media (prefers-color-scheme:dark)')
+  })
+
+  it('generates nested CSS var() chains and RGBA fallbacks from THEME_TOKEN_MAP', () => {
+    const autoCss = themeTokenCss('auto')
+    expect(autoCss).toContain('--ui-muted:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary,light-dark(#595f69,#adb2b8)));')
+    expect(autoCss).toContain('--ui-border:var(--dsw-alias-border-l2,var(--dsw-alias-border-l1,light-dark(#00000014,#ffffff14)));')
+    expect(autoCss).toContain('--ui-accent:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary,light-dark(#2b5fd9,#7aaaff)));')
+    expect(autoCss).toContain('--ui-font:var(--dsw-font-family,var(--ds-font-family-sans,system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif));')
+    expect(autoCss).toContain('--ui-mono:var(--ds-font-family-code,var(--dsh-font-mono,ui-monospace, SFMono-Regular, Consolas, monospace));')
+
+    const lightCss = themeTokenCss('light')
+    expect(lightCss).toContain('--ui-bg:var(--dsw-alias-bg-base,#ffffff);')
+    expect(lightCss).toContain('--ui-surface:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-1,#f5f6f7));')
+
+    const darkCss = themeTokenCss('dark')
+    expect(darkCss).toContain('--ui-surface:var(--dsw-alias-bg-layer-1,#232324);')
+    expect(darkCss).not.toContain('--dsw-alias-bg-module-platform')
+    expect(darkCss).not.toContain('--ui-radius:')
+
+    expect(themeBgRgba('light')).toEqual([255, 255, 255, 1])
+    expect(themeBgRgba('dark')).toEqual([21, 21, 23, 1])
+  })
+
+  it('keeps client-src/styles.ts free of hand-maintained tokens and aligns primary buttons with widget/frame.ts', () => {
+    const stylesSrc = readFileSync(path.join(rootDir, 'client-src/styles.ts'), 'utf8')
+    expect(stylesSrc).not.toMatch(/^\s*--ui-[a-z-]+\s*:/m)
+    expect(stylesSrc).not.toContain('--ds-font-family-code')
+    expect(stylesSrc).not.toContain('--dsh-font-mono')
+
+    const stylesPrimary = /\.diui-button\[data-variant=primary\](?!:)[^{]*\{([^}]+)\}/.exec(STYLES)?.[1]?.trim()
+    const framePrimary = /button\.primary,button\[data-variant=primary\]\{([^}]+)\}/.exec(BASE_CSS)?.[1]?.trim()
+    expect(stylesPrimary).toBe('background:var(--ui-text);border-color:var(--ui-text);color:var(--ui-bg)')
+    expect(framePrimary).toBe(stylesPrimary)
+
+    const stylesPrimaryHover = /\.diui-button\[data-variant=primary\]:hover:not\(:disabled\)[^{]*\{([^}]+)\}/.exec(STYLES)?.[1]?.trim()
+    const framePrimaryHover = /button\.primary:hover:not\(:disabled\),button\[data-variant=primary\]:hover:not\(:disabled\)\{([^}]+)\}/.exec(BASE_CSS)?.[1]?.trim()
+    expect(stylesPrimaryHover).toBe('background:var(--ui-text);border-color:var(--ui-text);opacity:.88')
+    expect(framePrimaryHover).toBe(stylesPrimaryHover)
   })
 })

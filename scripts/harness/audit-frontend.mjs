@@ -12,6 +12,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildSync } from 'esbuild'
 import puppeteer from 'puppeteer-core'
 import { findChrome, launchBrowser } from '../e2e/dsh-web.mjs'
 import { createHarnessFixtures, MOCK_MEDIA_ORIGIN, verifyFixtureCoverage } from './fixtures.mjs'
@@ -106,37 +107,78 @@ function runStaticSourceAudit() {
     .map(f => readFileSync(f, 'utf8'))
     .join('\n')
 
-  // 1. Token parity between styles.ts, theme.ts, and renderer-src/index.tsx
+  // 1. Token parity between generated styles.ts CSS, theme.ts, widget/frame.ts, and renderer-src/index.tsx
   const tokenDiscrepancies = []
   const themeTokens = new Map()
   for (const m of themeSrc.matchAll(/\['(--ui-[a-z-]+)',\s*\[([^\]]+)\],\s*'([^']+)',\s*'([^']+)'(?:,\s*\[([^\]]+)\])?\]/g)) {
     const candidates = [...m[2].matchAll(/'([^']+)'/g)].map(x => x[1])
     themeTokens.set(m[1], { candidates, light: m[3], dark: m[4], darkCandidates: m[5] ? [...m[5].matchAll(/'([^']+)'/g)].map(x => x[1]) : null })
   }
-  const stylesBlock = /\.diui\{([^}]+)\}/.exec(stylesSrc)?.[1] ?? ''
+  const bundledStyles = buildSync({
+    entryPoints: [path.join(root, 'client-src/styles.ts')],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+    target: 'es2020',
+  }).outputFiles[0]?.text ?? ''
+  const stylesMod = { exports: {} }
+  new Function('exports', 'module', bundledStyles)(stylesMod.exports, stylesMod)
+  const generatedStyles = typeof stylesMod.exports.STYLES === 'string' ? stylesMod.exports.STYLES : stylesSrc
+
+  const stylesBlock = /\.diui\{([^}]+)\}/.exec(generatedStyles)?.[1] ?? ''
   const stylesTokens = new Map()
   for (const m of stylesBlock.matchAll(/(--ui-[a-z-]+)\s*:\s*([^;]+);/g)) {
     stylesTokens.set(m[1], m[2].trim())
   }
   for (const [tok, spec] of themeTokens) {
     if (!stylesTokens.has(tok)) {
-      tokenDiscrepancies.push({ token: tok, kind: 'missing_in_styles_ts', detail: `${tok} defined in theme.ts (${spec.candidates.join(', ')}) but absent from .diui in styles.ts` })
+      tokenDiscrepancies.push({ token: tok, kind: 'missing_in_styles_ts', detail: `${tok} defined in theme.ts (${spec.candidates.join(', ')}) but absent from generated .diui in styles.ts` })
       continue
     }
     const expr = stylesTokens.get(tok)
-    const primaryCandidate = spec.candidates[0]
-    if (primaryCandidate && !expr.includes(primaryCandidate)) {
-      tokenDiscrepancies.push({ token: tok, kind: 'host_token_mismatch', detail: `styles.ts defines ${tok}: ${expr}, while theme.ts maps ${spec.candidates.join(' / ')}` })
+    for (const candidate of spec.candidates) {
+      if (!expr.includes(candidate)) {
+        tokenDiscrepancies.push({ token: tok, kind: 'host_token_mismatch', detail: `generated styles.ts defines ${tok}: ${expr}, missing candidate ${candidate} from theme.ts` })
+      }
     }
   }
-  // Check inconsistent mono font CSS variable names in styles.ts outside the .diui token block
-  const stylesWithoutRoot = stylesSrc.replace(/\.diui\{[^}]+\}/, '')
-  const monoVars = [...new Set([...stylesWithoutRoot.matchAll(/var\((--(?:dsh|ds|dsw)-[a-z-]+(?:mono|code)[a-z-]*)/g)].map(m => m[1]))]
-  if (monoVars.length > 0) {
-    tokenDiscrepancies.push({ token: '--ui-mono', kind: 'inconsistent_mono_token', detail: `styles.ts uses raw monospace host vars outside .diui: ${monoVars.join(', ')}` })
+  if (!/font-family\s*:\s*var\(--ui-font\)/.test(stylesBlock)) {
+    tokenDiscrepancies.push({ token: '--ui-font', kind: 'missing_root_font_family', detail: '.diui in generated styles.ts does not apply font-family:var(--ui-font)' })
   }
-  if (!rendererSrc.includes('readTheme') && rendererSrc.includes("'--ui-bg':")) {
+  // Check raw styles.ts for hand-maintained --ui-* declarations or raw monospace host vars
+  const handWrittenTokens = [...new Set([...stylesSrc.matchAll(/^\s*(--ui-[a-z-]+)\s*:/gm)].map(m => m[1]))]
+  if (handWrittenTokens.length > 0) {
+    tokenDiscrepancies.push({ token: 'styles-ssot', kind: 'hand_maintained_tokens', detail: `styles.ts still hand-writes token declarations: ${handWrittenTokens.join(', ')}` })
+  }
+  const monoVars = [...new Set([...stylesSrc.matchAll(/(--(?:dsh|ds|dsw)-[a-z-]+(?:mono|code)[a-z-]*)/g)].map(m => m[1]))]
+  if (monoVars.length > 0) {
+    tokenDiscrepancies.push({ token: '--ui-mono', kind: 'inconsistent_mono_token', detail: `styles.ts references raw monospace host vars: ${monoVars.join(', ')}` })
+  }
+  if (!rendererSrc.includes('themePalette') && !rendererSrc.includes('readTheme') && rendererSrc.includes("'--ui-bg':")) {
     tokenDiscrepancies.push({ token: 'renderer-vars', kind: 'duplicated_token_map', detail: 'renderer-src/index.tsx hardcodes light/dark --ui-* fallbacks separately from client-src/theme.ts' })
+  }
+  const stylesPrimary = /\.diui-button\[data-variant=primary\](?!:)[^{]*\{([^}]+)\}/.exec(generatedStyles)?.[1]?.trim() ?? ''
+  const framePrimary = /button\.primary,button\[data-variant=primary\]\{([^}]+)\}/.exec(frameSrc)?.[1]?.trim() ?? ''
+  if (!stylesPrimary || !framePrimary) {
+    tokenDiscrepancies.push({
+      token: 'primary-button',
+      kind: 'primary_button_missing',
+      detail: `primary button rule missing (${!stylesPrimary ? 'styles.ts' : ''}${!stylesPrimary && !framePrimary ? ' and ' : ''}${!framePrimary ? 'widget/frame.ts' : ''})`,
+    })
+  } else if (stylesPrimary !== framePrimary) {
+    tokenDiscrepancies.push({ token: 'primary-button', kind: 'primary_button_mismatch', detail: `styles.ts primary button (${stylesPrimary}) differs from widget/frame.ts (${framePrimary})` })
+  }
+  const stylesPrimaryHover = /\.diui-button\[data-variant=primary\]:hover:not\(:disabled\)[^{]*\{([^}]+)\}/.exec(generatedStyles)?.[1]?.trim() ?? ''
+  const framePrimaryHover = /button\.primary:hover:not\(:disabled\),button\[data-variant=primary\]:hover:not\(:disabled\)\{([^}]+)\}/.exec(frameSrc)?.[1]?.trim() ?? ''
+  if (!stylesPrimaryHover || !framePrimaryHover) {
+    tokenDiscrepancies.push({
+      token: 'primary-button-hover',
+      kind: 'primary_button_hover_missing',
+      detail: `primary button :hover:not(:disabled) rule missing (${!stylesPrimaryHover ? 'styles.ts' : ''}${!stylesPrimaryHover && !framePrimaryHover ? ' and ' : ''}${!framePrimaryHover ? 'widget/frame.ts' : ''})`,
+    })
+  } else if (stylesPrimaryHover !== framePrimaryHover) {
+    tokenDiscrepancies.push({ token: 'primary-button-hover', kind: 'primary_button_hover_mismatch', detail: `styles.ts primary button :hover:not(:disabled) (${stylesPrimaryHover}) differs from widget/frame.ts (${framePrimaryHover})` })
   }
 
   // 2. Dead CSS selector scan (.diui-* in styles.ts vs client-src/ + renderer-src/)
