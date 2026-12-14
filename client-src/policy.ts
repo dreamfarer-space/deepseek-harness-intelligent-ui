@@ -9,6 +9,8 @@ export interface WidgetPolicy {
   openLinkOrigins: readonly string[]
   /** When false, `openLink` is denied until a valid Host `meta.policy` arrives. */
   allowOpenLink?: boolean
+  /** True while waiting for Host `meta.policy` to settle (streaming / pre-result preview). */
+  pending?: boolean
   /** Host-approved raster tile provider for Map; null draws the offline outline. */
   mapTiles: MapTiles | null
   /** False in the offline bundle: Image/Gallery/Video show placeholders, never fetch. */
@@ -27,6 +29,7 @@ export const PENDING_POLICY: WidgetPolicy = Object.freeze({
   sendPromptMaxChars: 4000,
   openLinkOrigins: [],
   allowOpenLink: false,
+  pending: true,
   mapTiles: null,
   allowMedia: false,
   mediaOrigins: [],

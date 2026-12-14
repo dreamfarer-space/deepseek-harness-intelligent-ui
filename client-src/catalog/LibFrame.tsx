@@ -212,6 +212,7 @@ export function LibFrame(props: {
   source: string
   display?: boolean
   loadingText?: string
+  pendingText?: string
   surfaceId: string
   policy: WidgetPolicy
   title: string
@@ -219,7 +220,17 @@ export function LibFrame(props: {
   const src = libSources(props.policy)
   const payload = useMemo(() => src && libPayload(props.kind, props.source, { display: props.display, loadingText: props.loadingText }, src),
     [src, props.kind, props.source, props.display, props.loadingText])
-  if (!payload) return <div data-resource-status="static-fallback"><span role="status">Static fallback: no rendering library allowed.</span><pre className="diui-code">{props.source}</pre></div>
+  if (!payload) {
+    if (props.policy.pending && !offlinePack) {
+      return (
+        <div className="diui-lib-pending" data-resource-status="pending">
+          <span className="diui-lib-pending-status" role="status">{props.pendingText ?? 'Will render once ready…'}</span>
+          <pre className="diui-code diui-src-preview">{props.source}</pre>
+        </div>
+      )
+    }
+    return <div data-resource-status="static-fallback"><span role="status">Static fallback: no rendering library allowed.</span><pre className="diui-code">{props.source}</pre></div>
+  }
   return (
     <div className="diui-lib" data-kind={props.kind}>
       <WidgetFrame

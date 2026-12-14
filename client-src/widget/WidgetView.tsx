@@ -99,7 +99,7 @@ export function WidgetView(props: ToolViewProps) {
         />
       </>
     )
-  } else if (props.phase === 'preparing' && args?.cssDone) {
+  } else if (!complete && args?.cssDone) {
     status = t('widget.preview')
   }
 

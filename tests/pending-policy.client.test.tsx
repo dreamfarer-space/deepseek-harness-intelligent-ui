@@ -257,6 +257,7 @@ describe('fail-closed pre-result policy and widget final-mode gating', () => {
       />,
     )
     const startFrame = host.querySelector('iframe')!
+    expect(host.querySelector('.diui-shell-status')?.textContent).toBe(en['widget.preview'])
     expect(startFrame.getAttribute('sandbox')).toBe('allow-scripts allow-forms')
     expect(startFrame.getAttribute('data-mode')).toBe('preview')
     const startDoc = startFrame.getAttribute('srcdoc')!
@@ -284,7 +285,7 @@ describe('fail-closed pre-result policy and widget final-mode gating', () => {
           meta: {
             ok: true,
             policy: {
-              cdn: [],
+              cdn: ['https://cdn.approved.example'],
               allowNetwork: false,
               maxHeight: 2400,
               sendPromptMaxChars: 4000,
@@ -302,6 +303,7 @@ describe('fail-closed pre-result policy and widget final-mode gating', () => {
     const finalDoc = finalFrame.getAttribute('srcdoc')!
     expect(finalDoc).toContain('id="ui-code"')
     expect(finalDoc).toContain('window.__ran=1')
+    expect(finalDoc).toContain('https://cdn.approved.example')
     expect(finalDoc).not.toContain('https://esm.sh')
 
     // TurnTail interrupted flow with complete argsRaw must NOT run final mode or leak CDN
@@ -350,5 +352,56 @@ describe('fail-closed pre-result policy and widget final-mode gating', () => {
     expect(host.querySelector('img')).toBeNull()
     expect(host.querySelector('audio')).toBeNull()
     expect(host.querySelector('video')).toBeNull()
+  })
+
+  it('shows calm pending preview placeholders (not offline/static-fallback errors) and reserves image height during streaming', () => {
+    const richTree = {
+      root: 'stack',
+      components: [
+        { id: 'stack', type: 'Stack', children: ['img1', 'vid1', 'aud1', 'diag1'] },
+        { id: 'img1', type: 'Image', props: { src: 'https://cdn.approved.example/hero.png', alt: 'Hero diagram', height: 220 } },
+        { id: 'vid1', type: 'Video', props: { src: 'https://cdn.approved.example/demo.mp4', title: 'Demo clip' } },
+        { id: 'aud1', type: 'Audio', props: { src: 'https://cdn.approved.example/voice.mp3', title: 'Voice note' } },
+        { id: 'diag1', type: 'Mermaid', props: { code: 'graph LR; A-->B;' } },
+      ],
+    }
+    const argsRaw = JSON.stringify(richTree)
+    render(
+      <RenderView
+        callId="rv-ux"
+        toolName="ui_render"
+        t={t}
+        sendPrompt={noopSend}
+        phase="start"
+        block={{ phase: 'start', callId: 'rv-ux', argsRaw }}
+      />,
+    )
+    // Fail-closed: still zero remote media or library iframe mounted before result
+    expect(host.querySelector('img')).toBeNull()
+    expect(host.querySelector('video')).toBeNull()
+    expect(host.querySelector('audio')).toBeNull()
+    expect(host.querySelector('iframe')).toBeNull()
+
+    // Calm pending placeholders with reserved image height and accurate copy
+    const photoFallback = host.querySelector('.diui-photo-fallback') as HTMLElement
+    expect(photoFallback.getAttribute('data-pending')).toBe('true')
+    expect(photoFallback.style.height).toBe('220px')
+    expect(photoFallback.textContent).toContain(en['photo.pending'])
+    expect(photoFallback.textContent).not.toContain(en['photo.offline'])
+
+    const videoFallback = host.querySelector('.diui-video-fallback') as HTMLElement
+    expect(videoFallback.getAttribute('data-pending')).toBe('true')
+    expect(videoFallback.textContent).toContain(en['video.pending'])
+    expect(videoFallback.textContent).not.toContain(en['video.offline'])
+
+    const audioFallback = host.querySelector('.diui-audio-fallback') as HTMLElement
+    expect(audioFallback.getAttribute('data-pending')).toBe('true')
+    expect(audioFallback.textContent).toContain(en['audio.pending'])
+    expect(audioFallback.textContent).not.toContain(en['audio.offline'])
+
+    const libPending = host.querySelector('[data-resource-status="pending"]') as HTMLElement
+    expect(libPending).not.toBeNull()
+    expect(libPending.textContent).toContain(en['lib.pending'])
+    expect(host.textContent).not.toContain('Static fallback: no rendering library allowed.')
   })
 })
