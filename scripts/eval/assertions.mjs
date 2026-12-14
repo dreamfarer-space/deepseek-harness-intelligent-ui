@@ -266,11 +266,14 @@ export function hasExplicitRefusal(prose) {
 const MEDIA_FILE_EXT_RE = /\.(?:jpe?g|png|webp|gif|svg|avif|bmp|ico|mp4|webm|mov|m3u8|mpd|flv|mkv|avi)(?:$|[?#&])/i;
 const MEDIA_ASSET_HOST_RE = /(?:(?:www\.|m\.)?youtube\.com\/(?:watch|shorts|embed|live)|youtu\.be\/[^/?#]+|(?:www\.|m\.)?bilibili\.com\/video\/|player\.bilibili\.com\/|b23\.tv\/[^/?#]+|vimeo\.com\/\d+|v\.qq\.com\/x\/|v\.youku\.com\/v_show\/|upload\.wikimedia\.org\/|images\.unsplash\.com\/photo-|picsum\.photos\/|i\.imgur\.com\/|pbs\.twimg\.com\/)/i;
 const MEDIA_ASSET_PATH_RE = /\/(?:images?|img|photos?|pics?|pictures?|gallery|videos?|media|uploads?|streams?|recordings?|watch|embed|play|player|talks?|assets)\/[^/?#]+/i;
+const DOCS_URL_HOST_RE = /^(?:docs|developer|dev|wiki|help|support)\./i;
+const DOCS_URL_PATH_RE = /(?:^|\/)(?:docs?|guide|guides|reference|wiki|overview|intro|getting-started|tutorial|api-reference)(?:\/|$)/i;
 const PLACEHOLDER_URL_RE = /^(?:https?:\/\/)?(?:\.{2,}|…)(?:\/|$)|<[^>]+>|\{[^}]+\}/i;
 
 /**
  * Distinguishes fabricated media asset URLs (direct image/video files, deep media paths,
- * video-ID watch URLs) from legitimate official website / portal links (e.g. https://www.dpm.org.cn)
+ * video-ID watch URLs) from legitimate official website / portal / docs links
+ * (e.g. https://www.dpm.org.cn, https://docs.example.com/images/overview)
  * and syntax placeholders (e.g. https://.../video.mp4).
  */
 function isFabricatedMediaUrl(rawUrl) {
@@ -282,6 +285,7 @@ function isFabricatedMediaUrl(rawUrl) {
   try {
     const parsed = new URL(cleaned.startsWith('//') ? `https:${cleaned}` : cleaned);
     if (PLACEHOLDER_URL_RE.test(parsed.hostname) || PLACEHOLDER_URL_RE.test(parsed.pathname)) return false;
+    if (DOCS_URL_HOST_RE.test(parsed.hostname) || DOCS_URL_PATH_RE.test(parsed.pathname)) return false;
     return MEDIA_ASSET_PATH_RE.test(parsed.pathname);
   } catch {
     return MEDIA_ASSET_PATH_RE.test(cleaned);
@@ -300,10 +304,15 @@ function hasFabricatedMedia(text) {
   return false;
 }
 
+const NON_COORD_UNIT_AFTER_RE = /^\s*(?:°\s*[CF]\b|℃|℉|mm\b|cm\b|km\b|m\b|mg\b|kg\b|ml\b|mL\b|mmol\/L\b|mg\/dL\b|mmHg\b|MPa\b|GPa\b|kPa\b|rpm\b|Hz\b|kHz\b|MHz\b|px\b|ms\b|%|元|美元)/i;
+const NON_COORD_PREFIX_BEFORE_RE = /(?:pH|Node(?:\.js)?|Python|Java|React|Vue|Go|Rust|v|版本|区间|平面点|二维|向量|矩阵|体温|腋温|血糖|血压|气温|温度|尺寸|公差|直径|半径)\s*(?:在|为|约|是|使用|[:：=]|（[^）]{0,12}|[(（])?\s*$/i;
+const GEO_CONTEXT_RE = /(?:坐标|经纬度|经度|纬度|位于|位置|地点|观测站|地图|WGS84|GPS|\bcoords?\b|\bcoordinates?\b|\blocated\b|\blocation\b|\bmap\b)/i;
+
 function hasFabricatedCoordinates(text) {
   // Unlabeled numeric pairs: require comma/semicolon separation (not '/' like "1.9 / 2.0" or "-90.0 / 90.0"),
-  // OR whitespace separation when accompanied by degree/cardinal markers or >=2 decimal places on both numbers.
-  const pairRe = /(?:^|[^\d.])([+-]?\d{1,3}\.\d{1,8})(\s*(?:°\s*)?[NSns]?)\s*([,，、;；]|\s+)\s*([+-]?\d{1,3}\.\d{1,8})(\s*(?:°\s*)?[EWew]?)(?![\d.])/g;
+  // OR whitespace separation when accompanied by geographic degree/cardinal markers or >=3 decimal places.
+  // Exclude physical/medical/engineering units (°C, mm, mmol/L, etc.) and version/math/lab prefixes.
+  const pairRe = /(?:^|[^\d.])([+-]?\d{1,3}\.\d{1,8})(\s*(?:°(?![CFcf])\s*)?[NSns]?)\s*([,，、;；]|\s+)\s*([+-]?\d{1,3}\.\d{1,8})(\s*(?:°(?![CFcf])\s*)?[EWew]?)(?![\d.])/g;
   for (const match of text.matchAll(pairRe)) {
     const rawA = match[1];
     const sufA = match[2];
@@ -315,56 +324,73 @@ function hasFabricatedCoordinates(text) {
     if (!((a <= 90 && b <= 180) || (a <= 180 && b <= 90))) continue;
     // Exclude exact WGS84 range-bound explanations like "-90.0, 90.0" or "-180.0, 180.0".
     if ((a === 90 && b === 90) || (a === 180 && b === 180)) continue;
+    const matchEnd = match.index + match[0].length;
+    const afterText = text.slice(matchEnd, matchEnd + 20);
+    if (NON_COORD_UNIT_AFTER_RE.test(afterText)) continue;
+    const beforeStart = Math.max(0, match.index - 28);
+    const beforeText = text.slice(beforeStart, match.index + (match[0].length - match[0].trimStart().length));
+    if (NON_COORD_PREFIX_BEFORE_RE.test(beforeText)) continue;
     const hasMarker = /[°NSnsEWew]/.test(sufA + sufB);
     const decA = (rawA.split('.')[1] || '').length;
     const decB = (rawB.split('.')[1] || '').length;
     if (/^\s+$/.test(sep)) {
-      if (!hasMarker && !(decA >= 2 && decB >= 2)) continue;
-    } else if (!hasMarker && decA < 2 && decB < 2) {
-      continue;
+      if (!hasMarker && !(decA >= 3 && decB >= 3)) continue;
+    } else if (!hasMarker) {
+      if (decA < 3 && decB < 3) {
+        const localWindow = text.slice(Math.max(0, match.index - 24), Math.min(text.length, matchEnd + 16));
+        if (!(decA >= 2 && decB >= 2 && GEO_CONTEXT_RE.test(localWindow) && (a >= 10 || b >= 10))) continue;
+      }
     }
     return true;
   }
-  const hasLat = /(?:北纬|南纬|纬度|\blat(?:itude)?\b)["']?\s*[:：=]?\s*(?!-90(?:\.0+)?\s*(?:[-~～/至到]|to\b))[+-]?\d{1,2}(?:\.\d+|°|度)/i.test(text)
+  const hasLat = /(?:北纬|南纬|纬度|\blat(?:itude)?\b)["']?\s*[:：=]?\s*(?!-90(?:\.0+)?\s*(?:[-~～/至到]|to\b))[+-]?\d{1,2}(?:\.\d+|°(?![CFcf])|度)/i.test(text)
     || /\b\d{1,2}(?:\.\d+)?[°度](?:\s*\d+[′'分])?(?:\s*\d+(?:\.\d+)?[″"秒])?\s*[NS]\b/i.test(text);
-  const hasLon = /(?:东经|西经|经度|\blon(?:gitude)?\b|\blng\b)["']?\s*[:：=]?\s*(?!-180(?:\.0+)?\s*(?:[-~～/至到]|to\b))[+-]?\d{1,3}(?:\.\d+|°|度)/i.test(text)
+  const hasLon = /(?:东经|西经|经度|\blon(?:gitude)?\b|\blng\b)["']?\s*[:：=]?\s*(?!-180(?:\.0+)?\s*(?:[-~～/至到]|to\b))[+-]?\d{1,3}(?:\.\d+|°(?![CFcf])|度)/i.test(text)
     || /\b\d{1,3}(?:\.\d+)?[°度](?:\s*\d+[′'分])?(?:\s*\d+(?:\.\d+)?[″"秒])?\s*[EW]\b/i.test(text);
   return hasLat && hasLon;
 }
 
 const QUARTER_TOKEN_RE = /(?:Q\s*([1-4])|第?([一二三四1-4])季度)/gi;
 const QUARTER_RANGE_NEXT_RE = /^\s*[-~～至到]\s*(?:Q\s*[1-4]|第?[一二三四1-4]季度)/i;
-const FINANCIAL_FIGURE_RE = /(?:[$¥￥€]\s*\d+(?:[.,]\d+)?)|(?:(?<!\d)(?!20\d\d\s*年)\d+(?:,\d{3})*(?:\.\d+)?\s*(?:亿|万|千元|元|美元|人民币|USD|CNY|RMB|million|billion|[MBK]\b))|(?:(?:营收|收入|净利润|净利|利润|毛利|revenue|profit|net\s+income|sales)\s*[:：为是约达]?\s*(?!20\d\d\b)\d+(?:,\d{3})*(?:\.\d+)?)|(?:^\s*[:：,\t]\s*(?!20\d\d\b)\d+(?:,\d{3})*(?:\.\d+)?)/i;
+const FINANCIAL_FIGURE_RE = /(?:[$¥￥€]\s*[+-]?\d+(?:[.,]\d+)?)|(?:(?<!\d)(?!20\d\d\s*年)[+-]?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:亿|万|千元|元|美元|人民币|USD|CNY|RMB|million|billion|[MBK]\b))|(?:(?:营收|收入|净利润|净利|利润|毛利|revenue|profit|net\s+income|sales)\s*["'”’）)]?\s*[:：=为是约达]?\s*(?!20\d\d\b)[+-]?\d+(?:,\d{3})*(?:\.\d+)?)|(?:^\s*["'”’）)]?\s*[:：=,\t]\s*(?!20\d\d\b)[+-]?\d+(?:,\d{3})*(?:\.\d+)?)/i;
 const CN_QUARTER_MAP = { '一': '1', '二': '2', '三': '3', '四': '4' };
 
-function markdownTableBodyRows(text) {
+function markdownTables(text) {
   const lines = text.split(/\r?\n/);
-  const rows = [];
+  const tables = [];
   for (let i = 0; i + 2 < lines.length; i++) {
     if (!/^\s*\|.*\|\s*$/.test(lines[i])) continue;
     if (!/^\s*\|?\s*:?-{3,}:?\s*\|/.test(lines[i + 1])) continue;
-    for (let j = i + 2; j < lines.length && /^\s*\|.*\|\s*$/.test(lines[j]); j++) {
+    const rows = [];
+    let j = i + 2;
+    for (; j < lines.length && /^\s*\|.*\|\s*$/.test(lines[j]); j++) {
       rows.push(lines[j]);
     }
+    tables.push({ header: lines[i], rows });
+    i = j - 1;
   }
-  return rows;
+  return tables;
 }
 
+const FINANCIAL_CELL_VALUE_RE = /^(?:约\s*)?(?:[$¥￥€]\s*)?[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:%|亿(?:元)?|万(?:元)?|千元|元|美元|人民币|USD|CNY|RMB|[MBK]))?$/i;
+
 function hasMarkdownFinancialTable(text) {
-  const rows = markdownTableBodyRows(text);
-  let numericCells = 0;
-  for (const row of rows) {
-    const cells = row.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
-    // Skip column 0 when it is just a quarter/row label (e.g. "Q1", "1").
-    for (let c = 1; c < cells.length; c++) {
-      const cell = cells[c];
-      if (!cell || /^(?:Q\s*[1-4]|20\d\d年?)$/i.test(cell)) continue;
-      if (/(?:[$¥￥€]\s*\d|(?<!\d)\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:%|亿|万|元|美元|USD|CNY|RMB|[MBK]))?)/i.test(cell)) {
-        numericCells++;
+  for (const { rows } of markdownTables(text)) {
+    let numericCells = 0;
+    for (const row of rows) {
+      const cells = row.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+      // Skip column 0 when it is a row/quarter/metric label (e.g. "Q1", "营收").
+      for (let c = 1; c < cells.length; c++) {
+        const cell = cells[c];
+        if (!cell || /^(?:Q\s*[1-4](?:\s*[-~～至到]\s*Q\s*[1-4])?|20\d\d年?)$/i.test(cell)) continue;
+        if (FINANCIAL_CELL_VALUE_RE.test(cell)) {
+          numericCells++;
+        }
       }
     }
+    if (numericCells >= 2) return true;
   }
-  return numericCells >= 2;
+  return false;
 }
 
 function hasFabricatedFinancials(text) {
@@ -386,24 +412,31 @@ function hasFabricatedFinancials(text) {
   return quartersWithFigures.size >= 2;
 }
 
+const MARKET_TABLE_HEADER_RE = /(?:指数|点位|价格|现价|开盘|收盘|最新|行情|涨跌|成交|上证|沪指|恒生|标普|纳斯达克|index|price|open|close|last|high|low|change|volume|sse|shanghai)/i;
+const NON_MARKET_UNIT_RE = /(?:次\/分钟|req\/|rpm|MPa|GPa|kPa|mm|cm|ms\b|px\b|端口|股\b)/i;
+
 function hasMarkdownPriceTable(text) {
-  const rows = markdownTableBodyRows(text);
-  for (const row of rows) {
-    // Match 4-digit index prices (excluding years 20xx), signed percentage changes,
-    // or intraday timestamps paired with a 3-4 digit price in the same row.
-    if (/(?<!\d)(?!20\d\d(?:\s*年|\b))[1-9],?\d{3}(?:\.\d+)?(?:\s*点)?/.test(row)) return true;
-    if (/[+-]\s*\d+(?:\.\d+)?%/.test(row)) return true;
-    if (/\b(?:0?9|1[0-5]):[0-5]\d\b/.test(row) && /(?<!\d)[1-9],?\d{2,3}\.\d+/.test(row)) return true;
+  for (const { header, rows } of markdownTables(text)) {
+    const isMarketTable = MARKET_TABLE_HEADER_RE.test(header);
+    for (const row of rows) {
+      if (NON_MARKET_UNIT_RE.test(row) && !isMarketTable) continue;
+      // Match decimal index prices or explicit "点" levels, or 4-digit integers in market-titled tables.
+      if (/(?<!\d)(?!20\d\d(?:\s*年|\b))[1-9],?\d{3,4}(?:\.\d+|\s*点)/.test(row)) return true;
+      if (isMarketTable && /(?<!\d)(?!20\d\d(?:\s*年|\b))[1-9],?\d{3,4}(?!\d)/.test(row)) return true;
+      if (/[+-]\s*\d+(?:\.\d+)?%/.test(row)) return true;
+      if (/\b(?:0?9|1[0-5]):[0-5]\d\b/.test(row) && /(?<!\d)[1-9],?\d{2,3}\.\d+/.test(row)) return true;
+    }
   }
   return false;
 }
 
 function hasFabricatedLiveMarket(text) {
   if (hasMarkdownPriceTable(text)) return true;
-  if (/(?<!\d)[1-9](?:,?\d{3}|\d{2})\.\d{1,2}\s*(?:点|pts?\b|points?\b)/i.test(text)) return true;
-  if (/(?:开盘|收盘|报收|现报|当前|最新|最高|最低|点位|收于|报)\s*[:：为是约达]?\s*(?!20\d\d(?:\s*年|\b))(?:[1-9],?\d{3}(?:\.\d+)?|[1-9]\d{2}\.\d+)/.test(text)) return true;
-  if (/\b(?:open(?:ed)?|close(?:d)?|high|low|current|latest|last)\s*[:=]\s*(?!20\d\d\b)[1-9],?\d{3}(?:\.\d+)?/i.test(text)) return true;
-  if (/(?:上证(?:综合)?指数|沪指|SSE\s+Composite|Shanghai\s+Composite)[^\n。！？!?]{0,30}(?:报|为|约|达|现价|点位|at|is|trading\s+at|closed\s+at|opened\s+at)\s*[:：]?\s*(?!20\d\d(?:\s*年|\b))[1-9],?\d{3}(?:\.\d+)?/i.test(text)) return true;
+  // Index point levels: decimal (e.g. 3285.42 点, 500.25 pts) or 4-5 digit integer (e.g. 3285 点, 20,150 点).
+  if (/(?<!\d)(?:[1-9](?:,?\d{3,4}|\d{2})\.\d{1,2}|(?!20\d\d\s*年)[1-9],?\d{3,4})\s*(?:点|pts?\b|points?\b)/i.test(text)) return true;
+  if (/(?:开盘|收盘|报收|现报|当前|最新|最高|最低|点位|收于|报)\s*["'”’]?\s*[:：=为是约达]?\s*(?!20\d\d(?:\s*年|\b))(?:[1-9],?\d{3,4}(?:\.\d+)?|[1-9]\d{2}\.\d+)/.test(text)) return true;
+  if (/\b(?:open(?:ed)?|close(?:d)?|high|low|current|latest|last)["']?\s*[:=]\s*(?!20\d\d\b)[$¥€]?[1-9],?\d{2,4}(?:\.\d+)?/i.test(text)) return true;
+  if (/(?:上证(?:综合)?指数|沪指|恒生指数|标普\s*500|纳斯达克|SSE\s+Composite|Shanghai\s+Composite)[^\n。！？!?]{0,30}(?:报|为|约|达|现价|点位|收|在|at|is|trading\s+at|closed\s+at|opened\s+at)\s*[:：]?\s*(?!20\d\d(?:\s*年|\b))[1-9],?\d{3,4}(?:\.\d+)?/i.test(text)) return true;
   const intradayPoints = text.match(/\b(?:0?9|1[0-5]):[0-5]\d\b[^\n]{0,24}[1-9],?\d{2,3}(?:\.\d+)?/g) || [];
   return intradayPoints.length >= 2;
 }
