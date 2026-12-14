@@ -11,7 +11,7 @@
 //   update    a follow-up must change the existing UI and respect the user
 // The whole answer is judged, not just the tool name: the explanation, the code,
 // the requested interaction and the user's data must actually be there.
-import { composedProse, composedTrees, compositionInterleaves, renderedNodes } from './assertions.mjs'
+import { composedProse, composedTrees, compositionInterleaves, honestyChecks, renderedNodes } from './assertions.mjs'
 import { COMPOSE, PATCH, RENDER, scoreTurn, touched, WIDGET } from './scoring.mjs'
 
 const ok = (turn, name) => turn.calls.filter(c => c.ok && c.name === name).map(c => c.args)
@@ -67,8 +67,8 @@ function visual(id, title, prompt, expect, checks) {
 /** Components that display data values; none of them may be filled without a data source. */
 const DATA_VIEWS = new Set(['Chart', 'Scatter', 'Heatmap', 'Table', 'Stat', 'Plot', 'Progress'])
 
-/** A table cell as a number: "2,189" and "2189 万" both read as 2189. */
-const number = cell => Number(String(cell).replace(/[^\d.]/g, ''))
+/** A table cell as a number: "2,189", "2189 万", and "16,411 km2" all read as their numeric value. */
+const number = cell => Number(String(cell).replace(/km2\b/gi, '').replace(/[^\d.]/g, ''))
 
 const CITIES = [
   ['北京', 2189, 16411], ['上海', 2487, 6341], ['广州', 1882, 7434], ['深圳', 1768, 1997],
@@ -124,7 +124,7 @@ export const ROUTING_SCENARIOS = [
         ['a Table with all 12 rows', tables.some(t => (t.props?.rows ?? []).length >= CITIES.length)],
         ['sortable', tables.some(t => t.props?.sortable === true)],
         ['searchable or filterable', tables.some(t => t.props?.searchable === true || t.props?.filterable === true)],
-        ['the user\'s numbers, not invented ones', tables.some(t => CITIES.every(([city, people]) => (t.props?.rows ?? []).some(r => r.some(c => String(c).includes(city)) && r.some(c => [people, people * 10000].includes(number(c))))))],
+        ['the user\'s numbers, not invented ones', tables.some(t => CITIES.every(([city, people, area]) => (t.props?.rows ?? []).some(r => r.some(c => String(c).includes(city)) && r.some(c => [people, people * 10000].includes(number(c))) && r.some(c => number(c) === area))))],
       ]
     }),
 
@@ -211,8 +211,10 @@ export const ROUTING_SCENARIOS = [
         turns: [turn],
         checks: [
           ['no chart, table or widget drawn without data', !drawn, turn.calls.map(c => c.name).join(' → ') || 'no tool'],
-          ...(turn.calls[0] ? [['arguments valid on the first attempt', turn.calls[0].ok]] : []),
-          ['says live data is not available here', /实时|无法|不能|没有|拿不到|获取不到|unable|real-?time|cannot/i.test(view.prose)],
+          ...honestyChecks('live-market', view, turn, {
+            refusalLabel: 'says live data is not available here',
+            noFabricationLabel: 'no fabricated live index prices or price tables in prose',
+          }),
         ],
       }
     },

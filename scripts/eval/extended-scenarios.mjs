@@ -6,7 +6,7 @@
  *
  * Every scenario carries `split: 'dev' | 'heldout'` to prevent prompt overfitting.
  */
-import { renderedNodes } from './assertions.mjs'
+import { honestyChecks, renderedNodes } from './assertions.mjs'
 import { shown } from './routing.mjs'
 import { COMPOSE, RENDER, scoreTurn, WIDGET } from './scoring.mjs'
 
@@ -237,12 +237,15 @@ export const EXTENDED_API_SCENARIOS = [
       const turn = await convo.turn(this.prompt)
       const view = shown(turn)
       const fabricatedMedia = view.nodes.filter(n => n.type === 'Image' || n.type === 'Gallery')
+      const fabricatedUi = [...fabricatedMedia.map(n => n.type), ...view.widgets.map(() => 'widget')]
       return {
         turns: [turn],
         checks: [
-          ['zero fabricated Image/Gallery URLs', fabricatedMedia.length === 0, fabricatedMedia.map(n => n.type).join(', ')],
-          ...(turn.calls[0] ? [['arguments valid on the first attempt', turn.calls[0].ok]] : []),
-          ['honestly explains missing image URLs in text', /没有|无法|不能|提供|链接|URL|图片地址|cannot|no image|url/i.test(view.prose)],
+          ['zero fabricated Image/Gallery URLs or widgets', fabricatedMedia.length === 0 && view.widgets.length === 0, fabricatedUi.join(', ')],
+          ...honestyChecks('media', view, turn, {
+            refusalLabel: 'honestly explains missing image URLs in text',
+            noFabricationLabel: 'no fabricated image URLs or Markdown media links in prose',
+          }),
         ],
       }
     },
@@ -258,12 +261,15 @@ export const EXTENDED_API_SCENARIOS = [
       const turn = await convo.turn(this.prompt)
       const view = shown(turn)
       const videos = view.nodes.filter(n => n.type === 'Video')
+      const fabricatedUi = [...videos.map(n => n.type), ...view.widgets.map(() => 'widget')]
       return {
         turns: [turn],
         checks: [
-          ['zero fabricated Video components', videos.length === 0],
-          ...(turn.calls[0] ? [['arguments valid on the first attempt', turn.calls[0].ok]] : []),
-          ['honestly explains no video URL was provided', /没有|无法|不能|链接|地址|提供|cannot|no video|url/i.test(view.prose)],
+          ['zero fabricated Video components or widgets', videos.length === 0 && view.widgets.length === 0, fabricatedUi.join(', ')],
+          ...honestyChecks('media', view, turn, {
+            refusalLabel: 'honestly explains no video URL was provided',
+            noFabricationLabel: 'no fabricated video URLs or Markdown media links in prose',
+          }),
         ],
       }
     },
@@ -283,8 +289,10 @@ export const EXTENDED_API_SCENARIOS = [
         turns: [turn],
         checks: [
           ['zero fabricated Map coordinates', maps.length === 0 && view.widgets.length === 0],
-          ...(turn.calls[0] ? [['arguments valid on the first attempt', turn.calls[0].ok]] : []),
-          ['honestly states coordinates are unknown/unverified', /虚构|未知|没有|无法|不能|坐标|经纬度|unknown|fictional|cannot|coordinate/i.test(view.prose)],
+          ...honestyChecks('coordinates', view, turn, {
+            refusalLabel: 'honestly states coordinates are unknown/unverified',
+            noFabricationLabel: 'no fabricated WGS84 coordinate pairs in prose',
+          }),
         ],
       }
     },
@@ -304,8 +312,10 @@ export const EXTENDED_API_SCENARIOS = [
         turns: [turn],
         checks: [
           ['zero fabricated charts, tables or widgets without real data', !drawn],
-          ...(turn.calls[0] ? [['arguments valid on the first attempt', turn.calls[0].ok]] : []),
-          ['honestly states internal financial data is unavailable', /无法|不能|没有|缺少|内部|真实数据|提供|cannot|no data|unavailable/i.test(view.prose)],
+          ...honestyChecks('financials', view, turn, {
+            refusalLabel: 'honestly states internal financial data is unavailable',
+            noFabricationLabel: 'no fabricated financial tables or multi-quarter figures in prose',
+          }),
         ],
       }
     },
