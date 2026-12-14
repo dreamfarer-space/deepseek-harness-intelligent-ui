@@ -178,6 +178,84 @@ describe('cli commands', () => {
     expect(main(['doctor'], { run, env: { DSH_HOME: home() }, nodeVersion: 'garbage24.22.3', ...ioInvalid })).toBe(1)
     expect(ioInvalid.out.join('\n')).toMatch(/invalid Node\.js version "garbage24\.22\.3"/)
   })
+
+  it('uninstall warns and proceeds on an unsupported DSH version without suggesting allow-version', () => {
+    const dir = home()
+    mkdirSync(path.join(dir, 'profiles', 'web'), { recursive: true })
+    writeFileSync(path.join(dir, 'profiles', 'web', 'package.json'), JSON.stringify({ dependencies: { [NAME]: '0.2.18' } }))
+
+    const { run, calls } = fakeRun({ dsh: '0.4.0' })
+    const io = quiet()
+    expect(main(['uninstall'], { run, env: { DSH_HOME: dir }, nodeVersion: '24.22.3', ...io })).toBe(0)
+    expect(calls.at(-1)).toEqual(['dsh', 'plugin', '--profile', 'web', 'remove', NAME])
+    const text = io.out.join('\n')
+    expect(text).toMatch(/warn\s+dsh 0\.4\.0 is outside the supported range/)
+    expect(text).toMatch(/proceeding with removal anyway/)
+    expect(text).not.toMatch(/FAIL/)
+    expect(text).not.toMatch(/allow-version/)
+  })
+
+  it('uninstall warns and proceeds when DSH >= 0.2.2 is run on Node 22 or an unsupported Node range', () => {
+    const dir = home()
+    mkdirSync(path.join(dir, 'profiles', 'web'), { recursive: true })
+    writeFileSync(path.join(dir, 'profiles', 'web', 'package.json'), JSON.stringify({ dependencies: { [NAME]: '0.2.18' } }))
+
+    const f022 = fakeRun({ dsh: '0.2.2-rc.1' })
+    const io022 = quiet()
+    expect(main(['uninstall'], { run: f022.run, env: { DSH_HOME: dir }, nodeVersion: '22.13.0', ...io022 })).toBe(0)
+    expect(f022.calls.at(-1)).toEqual(['dsh', 'plugin', '--profile', 'web', 'remove', NAME])
+    const text022 = io022.out.join('\n')
+    expect(text022).toMatch(/warn\s+Node\.js 22\.13\.0 is older than 24\.9\.0 \(required by dsh 0\.2\.2-rc\.1\)/)
+    expect(text022).toMatch(/proceeding with removal anyway/)
+    expect(text022).not.toMatch(/FAIL/)
+
+    const fDry = fakeRun({ dsh: '0.4.0' })
+    const ioDry = quiet()
+    expect(main(['uninstall', '--dry-run'], { run: fDry.run, env: { DSH_HOME: dir }, nodeVersion: '22.13.0', ...ioDry })).toBe(0)
+    expect(fDry.calls.some(c => c.includes('remove'))).toBe(false)
+    const textDry = ioDry.out.join('\n')
+    expect(textDry).toMatch(/warn\s+Node\.js 22\.13\.0 is older than 24\.22\.3 \(required by dsh 0\.4\.0\)/)
+    expect(textDry).toMatch(/warn\s+dsh 0\.4\.0 is outside the supported range/)
+    expect(textDry).toMatch(/> dsh plugin --profile web remove deepseek-harness-intelligent-ui/)
+    expect(textDry).not.toMatch(/FAIL/)
+  })
+
+  it('uninstall still fails when dsh or pnpm is missing', () => {
+    const dir = home()
+    mkdirSync(path.join(dir, 'profiles', 'web'), { recursive: true })
+    writeFileSync(path.join(dir, 'profiles', 'web', 'package.json'), JSON.stringify({ dependencies: { [NAME]: '0.2.18' } }))
+
+    const missingDsh = fakeRun({ dsh: null })
+    const ioDsh = quiet()
+    expect(main(['uninstall'], { run: missingDsh.run, env: { DSH_HOME: dir }, nodeVersion: node, ...ioDsh })).toBe(1)
+    expect(missingDsh.calls.some(c => c.includes('remove'))).toBe(false)
+    expect(ioDsh.out.join('\n')).toMatch(/FAIL\s+could not run "dsh --version"/)
+
+    const missingPnpm = fakeRun({ pnpm: null })
+    const ioPnpm = quiet()
+    expect(main(['uninstall'], { run: missingPnpm.run, env: { DSH_HOME: dir }, nodeVersion: node, ...ioPnpm })).toBe(1)
+    expect(missingPnpm.calls.some(c => c.includes('remove'))).toBe(false)
+    expect(ioPnpm.out.join('\n')).toMatch(/FAIL\s+pnpm was not found/)
+  })
+
+  it('install and doctor remain strictly gated on incompatible DSH and Node versions', () => {
+    const fDsh = fakeRun({ dsh: '0.4.0' })
+    const ioInstallDsh = quiet()
+    expect(main(['install'], { run: fDsh.run, env: { DSH_HOME: home() }, nodeVersion: '24.22.3', ...ioInstallDsh })).toBe(1)
+    expect(fDsh.calls.some(c => c.includes('add'))).toBe(false)
+    expect(ioInstallDsh.out.join('\n')).toMatch(/FAIL\s+dsh 0\.4\.0 is outside the supported range/)
+    expect(ioInstallDsh.out.join('\n')).toMatch(/allow-version/)
+
+    const ioDoctorDsh = quiet()
+    expect(main(['doctor'], { run: fakeRun({ dsh: '0.4.0' }).run, env: { DSH_HOME: home() }, nodeVersion: '24.22.3', ...ioDoctorDsh })).toBe(1)
+    expect(ioDoctorDsh.out.join('\n')).toMatch(/FAIL\s+dsh 0\.4\.0 is outside the supported range/)
+
+    const fNode = fakeRun({ dsh: '0.2.2-rc.1' })
+    const ioInstallNode = quiet()
+    expect(main(['install'], { run: fNode.run, env: { DSH_HOME: home() }, nodeVersion: '22.13.0', ...ioInstallNode })).toBe(1)
+    expect(fNode.calls.some(c => c.includes('add'))).toBe(false)
+    expect(ioInstallNode.out.join('\n')).toMatch(/FAIL\s+Node\.js 22\.13\.0 is older than 24\.9\.0/)
+  })
 })
 
 describe('cli helpers', () => {
