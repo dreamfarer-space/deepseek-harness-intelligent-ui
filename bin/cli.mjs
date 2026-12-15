@@ -154,6 +154,7 @@ export function doctor(opts, { run = defaultRun, env = process.env, nodeVersion 
   const bad = (msg, fix) => { ok = false; lines.push(`  FAIL  ${msg}`, `        → ${fix}`) }
   const warn = (msg, fix) => lines.push(`  warn  ${msg}`, ...(fix ? [`        → ${fix}`] : []))
 
+  const isUninstall = opts.command === 'uninstall'
   const dsh = dshBin(opts, env)
   const v = run(dsh, ['--version'])
   const dshVersion = v.status === 0 ? parseVersionOutput(v.stdout) : null
@@ -165,15 +166,18 @@ export function doctor(opts, { run = defaultRun, env = process.env, nodeVersion 
     const parsed = typeof nodeVersion === 'string' ? semver.valid(nodeVersion.trim()) : null
     const dshSuffix = dshVersion && minNode !== MIN_NODE_VERSION ? ` (required by dsh ${dshVersion})` : ''
     const hasCustomRange = nodeRange !== `>=${minNode}`
-    const fix = hasCustomRange
-      ? `install Node.js matching ${nodeRange} (https://nodejs.org)`
-      : `install Node.js ${minNode} or newer (https://nodejs.org)`
+    const fix = isUninstall
+      ? `proceeding with removal anyway; if \`dsh\` fails, switch to Node.js ${hasCustomRange ? `matching ${nodeRange}` : `${minNode} or newer`} and retry`
+      : hasCustomRange
+        ? `install Node.js matching ${nodeRange} (https://nodejs.org)`
+        : `install Node.js ${minNode} or newer (https://nodejs.org)`
+    const reportNode = isUninstall ? warn : bad
     if (parsed === null) {
-      bad(`invalid Node.js version "${nodeVersion}"${dshSuffix}`, fix)
+      reportNode(`invalid Node.js version "${nodeVersion}"${dshSuffix}`, fix)
     } else if (semver.lt(parsed, minNode)) {
-      bad(`Node.js ${nodeVersion} is older than ${minNode}${dshSuffix}`, fix)
+      reportNode(`Node.js ${nodeVersion} is older than ${minNode}${dshSuffix}`, fix)
     } else {
-      bad(`Node.js ${nodeVersion} does not satisfy ${nodeRange}${dshSuffix}`, fix)
+      reportNode(`Node.js ${nodeVersion} does not satisfy ${nodeRange}${dshSuffix}`, fix)
     }
   }
 
@@ -181,6 +185,9 @@ export function doctor(opts, { run = defaultRun, env = process.env, nodeVersion 
     bad(`could not run "${dsh} --version"`, 'install DeepSeek Harness: npm install -g @deepseek-ai/dsh (or pass --dsh <path>)')
   } else if (isSupportedDsh(dshVersion)) {
     good(`dsh ${dshVersion} (supported: ${SUPPORTED_DSH_RANGE})`)
+  } else if (isUninstall) {
+    warn(`dsh ${dshVersion} is outside the supported range ${SUPPORTED_DSH_RANGE}`,
+      'proceeding with removal anyway')
   } else {
     bad(`dsh ${dshVersion} is outside the supported range ${SUPPORTED_DSH_RANGE}`,
       `upgrade DSH (npm install -g @deepseek-ai/dsh@latest) or install a plugin release that supports ${dshVersion}; `
