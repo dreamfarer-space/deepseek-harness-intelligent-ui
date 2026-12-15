@@ -61,6 +61,9 @@ export class BridgeGuard {
    * @returns the normalized https URL.
    */
   admitLink(raw: unknown): string {
+    if (this.opts.policy.allowOpenLink === false) {
+      throw new BridgeError('origin', 'openLink is not allowed before policy is available')
+    }
     let url: URL
     try { url = new URL(String(raw)) } catch { throw new BridgeError('bad-url', 'openLink needs an absolute https URL') }
     if (url.protocol !== 'https:') throw new BridgeError('bad-url', 'openLink only opens https URLs')

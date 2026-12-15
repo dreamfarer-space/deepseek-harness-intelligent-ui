@@ -16,7 +16,7 @@ export interface VideoProps {
 }
 interface Env { policy: WidgetPolicy; t: Translate }
 
-const reasonKey = { invalid: 'video.invalid', blocked: 'video.blocked', offline: 'video.offline' } as const
+const reasonKey = { invalid: 'video.invalid', blocked: 'video.blocked', offline: 'video.offline', pending: 'video.pending', unavailable: 'video.unavailable' } as const
 
 /**
  * A video from a platform page link (official embed player, loaded only after
@@ -37,8 +37,9 @@ export function Video(props: VideoProps & Env) {
 
   let stage
   if (!check.ok || failed === props.src) {
+    const isPending = !check.ok && check.reason === 'pending'
     stage = (
-      <div className="diui-video-fallback" role="img" aria-label={label}>
+      <div className="diui-video-fallback" role="img" aria-label={label} data-pending={isPending ? 'true' : undefined}>
         <span className="diui-photo-fallback-alt">{label}</span>
         <span className="diui-photo-fallback-why">{t(check.ok ? 'video.failed' : reasonKey[check.reason])}</span>
       </div>

@@ -249,11 +249,11 @@ function Component({ node, env, children }: { node: UiNode; env: RenderEnv; chil
     case 'Math':
       return env.streaming
         ? <pre className="diui-code diui-src-preview">{p.tex}</pre>
-        : <LibFrame kind="math" source={p.tex} display={p.display} surfaceId={`${env.callId ?? ''}:${node.id}`} policy={env.policy} title={env.t('lib.math')} />
+        : <LibFrame kind="math" source={p.tex} display={p.display} surfaceId={`${env.callId ?? ''}:${node.id}`} policy={env.policy} title={env.t('lib.math')} pendingText={env.t('lib.pending')} />
     case 'Mermaid':
       return env.streaming
         ? <pre className="diui-code diui-src-preview">{p.code}</pre>
-        : <LibFrame kind="mermaid" source={p.code} surfaceId={`${env.callId ?? ''}:${node.id}`} policy={env.policy} title={env.t('lib.diagram')} loadingText={env.t('lib.diagramLoading')} />
+        : <LibFrame kind="mermaid" source={p.code} surfaceId={`${env.callId ?? ''}:${node.id}`} policy={env.policy} title={env.t('lib.diagram')} loadingText={env.t('lib.diagramLoading')} pendingText={env.t('lib.pending')} />
     case 'Accordion':
       return <Accordion title={p.title} multiple={p.multiple} items={p.items} env={env} nodeId={node.id}>{children}</Accordion>
     case 'Steps':

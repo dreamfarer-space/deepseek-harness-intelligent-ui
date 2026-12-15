@@ -207,7 +207,8 @@ export const STYLES = `
 @keyframes diui-pulse{50%{opacity:.6}}
 .diui-photo-caption{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:12px;color:var(--ui-muted)}
 .diui-photo-credit a{color:inherit}
-.diui-photo-fallback{display:flex;flex-direction:column;justify-content:center;gap:4px;min-height:120px;padding:12px;border:1px dashed var(--ui-border);border-radius:var(--ui-radius);background:var(--ui-surface);font-size:13px;overflow-wrap:anywhere}
+.diui-photo-fallback{display:flex;flex-direction:column;justify-content:center;gap:4px;min-height:120px;padding:12px;border:1px dashed var(--ui-border);border-radius:var(--ui-radius);background:var(--ui-surface);font-size:13px;overflow-wrap:anywhere;box-sizing:border-box}
+.diui-photo-fallback[data-pending=true],.diui-video-fallback[data-pending=true],.diui-audio-fallback[data-pending=true]{border-style:solid;border-color:color-mix(in srgb,var(--ui-border) 60%,transparent);background:linear-gradient(90deg,var(--ui-surface) 25%,color-mix(in srgb,var(--ui-border) 42%,var(--ui-surface)) 50%,var(--ui-surface) 75%);background-size:200% 100%;animation:diui-shimmer 1.8s infinite linear}
 .diui-photo-fallback-alt{color:var(--ui-text)}
 .diui-photo-fallback-why{font-size:12px;color:var(--ui-muted)}
 .diui-gallery-grid{list-style:none;margin:0;padding:0;display:grid;gap:8px;grid-template-columns:repeat(var(--diui-cols),minmax(0,1fr))}
@@ -380,6 +381,8 @@ th[aria-sort] .diui-sort{opacity:1;color:var(--ui-accent)}
 .diui-timeline-title{font-weight:500}
 .diui-timeline-text{color:var(--ui-muted);font-size:13px}
 .diui-lib{min-width:0}
+.diui-lib-pending{display:flex;flex-direction:column;gap:6px}
+.diui-lib-pending-status{font-size:12px;color:var(--ui-muted)}
 .diui-button[aria-busy=true]{cursor:progress}
 .diui-accordion{display:flex;flex-direction:column;gap:8px;min-width:0}
 .diui-accordion-title,.diui-steps-title,.diui-kv-title,.diui-sources-title,.diui-followup-title,.diui-calendar-title{margin:0 0 4px;font-size:13px;font-weight:500}
@@ -494,6 +497,7 @@ th[aria-sort] .diui-sort{opacity:1;color:var(--ui-accent)}
 .diui-audio{margin:0;min-width:0;display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid color-mix(in srgb,var(--ui-border) 75%,transparent);border-radius:var(--ui-radius);background:var(--ui-surface)}
 .diui-audio-player{width:100%;height:38px}
 .diui-audio-fallback{display:flex;flex-direction:column;gap:2px;font-size:12.5px;padding:6px 0}
+.diui-audio-fallback[data-pending=true]{padding:8px 10px;border:1px solid color-mix(in srgb,var(--ui-border) 60%,transparent);border-radius:var(--ui-radius)}
 .diui-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 .diui-prompt-bar{position:sticky;bottom:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 12px;border-top:1px solid var(--ui-border);background:color-mix(in srgb,var(--ui-accent) 5%,var(--ui-surface));box-shadow:0 -2px 8px color-mix(in srgb,var(--ui-text) 6%,transparent);font-size:12.5px;line-height:1.45;animation:diui-prompt-in .12s ease-out}
 .diui-prompt-bar:focus-visible{outline:2px solid var(--ui-accent);outline-offset:-2px}
@@ -507,5 +511,5 @@ th[aria-sort] .diui-sort{opacity:1;color:var(--ui-accent)}
 .diui-prompt-cancel:hover:not(:disabled){background:var(--ui-bg);border-color:var(--ui-border);color:var(--ui-text)}
 @media (pointer:coarse){.diui-prompt-bar{gap:8px 10px;padding:10px 12px}.diui-prompt-actions{gap:8px}.diui-prompt-actions .diui-button{min-height:44px;min-width:44px;padding:8px 14px;font-size:13px}}
 @keyframes diui-prompt-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
-@media (prefers-reduced-motion:reduce){.diui-dots i,.diui-skeleton,.diui-shimmer,.diui-photo-img,.diui-gallery-img,.diui-prompt-bar{animation:none}.diui-frame,.diui-progress-bar,.diui-accordion-caret,.diui-switch,.diui-switch-thumb{transition:none}}
+@media (prefers-reduced-motion:reduce){.diui-dots i,.diui-skeleton,.diui-shimmer,.diui-photo-img,.diui-gallery-img,.diui-photo-fallback[data-pending=true],.diui-video-fallback[data-pending=true],.diui-audio-fallback[data-pending=true],.diui-prompt-bar{animation:none}.diui-frame,.diui-progress-bar,.diui-accordion-caret,.diui-switch,.diui-switch-thumb{transition:none}}
 `
