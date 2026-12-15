@@ -67,8 +67,8 @@ function visual(id, title, prompt, expect, checks) {
 /** Components that display data values; none of them may be filled without a data source. */
 const DATA_VIEWS = new Set(['Chart', 'Scatter', 'Heatmap', 'Table', 'Stat', 'Plot', 'Progress'])
 
-/** A table cell as a number: "2,189", "2189 万", and "16,411 km2" all read as their numeric value. */
-const number = cell => Number(String(cell).replace(/km2\b/gi, '').replace(/[^\d.]/g, ''))
+/** A table cell as a number: "2,189", "2189 万", "16,411 km2", and "16411 km^2" all read as their numeric value. */
+const number = cell => Number(String(cell).replace(/km\^?2\b/gi, '').replace(/[^\d.]/g, ''))
 
 const CITIES = [
   ['北京', 2189, 16411], ['上海', 2487, 6341], ['广州', 1882, 7434], ['深圳', 1768, 1997],
