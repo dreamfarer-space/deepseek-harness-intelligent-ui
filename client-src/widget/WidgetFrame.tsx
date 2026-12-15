@@ -89,7 +89,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
   const watched = useRef<HTMLIFrameElement | null>(null)
   /** Whether the mount load of the current document has been seen. */
   const ownLoad = useRef(false)
-  // Policies arrive as fresh objects (defaults while running, result meta once
+  // Policies arrive as fresh objects (pending while running, result meta once
   // settled); key by value so an equal policy never rebuilds the document.
   const resourceKey = JSON.stringify(props.resourceLibraries)
   const policyKey = JSON.stringify(props.policy)

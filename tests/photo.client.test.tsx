@@ -29,7 +29,7 @@ afterEach(() => { act(() => root.unmount()); host.remove() })
 function show(type: string, props: Record<string, unknown>, policy?: Record<string, unknown>) {
   const args = { root: 'n', components: [{ id: 'n', type, props }] }
   act(() => root.render(<RenderView callId="p1" toolName="ui_render" phase="result" t={t} sendPrompt={vi.fn(async () => {})}
-    block={{ kind: 'tool-result', callId: 'p1', call: { name: 'ui_render', argsRaw: JSON.stringify(args) }, content: [], isError: false, meta: { ok: true, ...(policy ? { policy } : {}) } }} />))
+    block={{ kind: 'tool-result', callId: 'p1', call: { name: 'ui_render', argsRaw: JSON.stringify(args) }, content: [], isError: false, meta: { ok: true, policy: policy ?? {} } }} />))
 }
 const click = (el: Element) => act(() => { (el as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true })) })
 const fire = (el: Element, type: string) => act(() => { el.dispatchEvent(new Event(type)) })

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { BridgeGuard } from '../bridge.ts'
 import { useStashOnDrop } from '../interrupted.ts'
-import { DEFAULT_POLICY, policyFromMeta } from '../policy.ts'
+import { PENDING_POLICY, policyFromMeta } from '../policy.ts'
 import { HeadButton, Problem, Shell } from '../shell.tsx'
 import { usePartialArguments } from '../stream/args.ts'
 import { parseArgs, scanPartialObject } from '../stream/partial-json.ts'
@@ -42,8 +42,10 @@ export function PatchView(props: ToolViewProps) {
   const ui = block && !block.isError ? patchedUiOf(block.meta) : undefined
   const target = ui?.uiId ?? targetOf(props.phase === 'preparing' ? partial : argsRawOf(props), props.phase === 'preparing')
   const latest = useLatestUiVersion(target)
-  const meta = block?.meta
-  const policy = useMemo(() => meta === undefined ? DEFAULT_POLICY : policyFromMeta(meta), [meta])
+  const policy = useMemo(
+    () => props.phase === 'result' ? policyFromMeta(block?.meta) : PENDING_POLICY,
+    [props.phase, block?.meta],
+  )
   const guard = useMemo(() => new BridgeGuard({ policy, armDelayMs: 0, minIntervalMs: 1000 }), [policy])
   // A patch replaces the whole tree, `computed` included: the new formulas are
   // evaluated against the same shared state pool as the version they replace.

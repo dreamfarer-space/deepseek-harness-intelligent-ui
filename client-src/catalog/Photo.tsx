@@ -6,13 +6,19 @@ import { checkMedia, httpsUrl, type MediaBlock } from './media.ts'
 export interface Photo { src: string; alt: string; caption?: string; credit?: string; creditUrl?: string }
 interface Env { policy: WidgetPolicy; t: Translate }
 
-const reasonKey = { invalid: 'photo.invalid', blocked: 'photo.blocked', offline: 'photo.offline' } as const
+const reasonKey = { invalid: 'photo.invalid', blocked: 'photo.blocked', offline: 'photo.offline', pending: 'photo.pending', unavailable: 'photo.unavailable' } as const
 
 /** Placeholder that still tells the reader what the picture was. */
-function Fallback({ photo, reason, env }: { photo: Photo; reason: MediaBlock | 'failed'; env: Env }) {
+function Fallback({ photo, reason, env, height }: { photo: Photo; reason: MediaBlock | 'failed'; env: Env; height?: CSSProperties['height'] }) {
   const original = reason === 'failed' ? httpsUrl(photo.src) : undefined
   return (
-    <div className="diui-photo-fallback" role="img" aria-label={photo.alt}>
+    <div
+      className="diui-photo-fallback"
+      role="img"
+      aria-label={photo.alt}
+      data-pending={reason === 'pending' ? 'true' : undefined}
+      style={height !== undefined ? { height, minHeight: 0 } : undefined}
+    >
       <span className="diui-photo-fallback-alt">{photo.alt}</span>
       <span className="diui-photo-fallback-why">{env.t(reason === 'failed' ? 'photo.failed' : reasonKey[reason])}</span>
       {original && <a href={original.href} target="_blank" rel="noopener noreferrer">{env.t('photo.original')}</a>}
@@ -25,8 +31,8 @@ function Picture({ photo, env, className, style, onOpen }: { photo: Photo; env: 
   const check = checkMedia(photo.src, env.policy)
   const [state, setState] = useState<{ src: string; status: 'loading' | 'ready' | 'failed' }>({ src: photo.src, status: 'loading' })
   const status = state.src === photo.src ? state.status : 'loading'
-  if (!check.ok) return <Fallback photo={photo} reason={check.reason} env={env} />
-  if (status === 'failed') return <Fallback photo={photo} reason="failed" env={env} />
+  if (!check.ok) return <Fallback photo={photo} reason={check.reason} env={env} height={style?.height} />
+  if (status === 'failed') return <Fallback photo={photo} reason="failed" env={env} height={style?.height} />
   const img = (
     <img className={className} src={check.url} alt={photo.alt} style={style} loading="lazy" decoding="async" referrerPolicy="no-referrer" draggable={false}
       data-status={status}
@@ -96,7 +102,7 @@ function Lightbox({ photos, index, onIndex, onClose, env }: { photos: readonly P
 
 export function PhotoImage(props: Photo & { height?: number; fit?: 'cover' | 'contain' } & Env) {
   const [open, setOpen] = useState(false)
-  const style = props.height ? { height: props.height, objectFit: props.fit ?? 'cover' } as const : { objectFit: props.fit ?? 'contain' } as const
+  const style = props.height ? { height: props.height, minHeight: 0, objectFit: props.fit ?? 'cover' } as const : { objectFit: props.fit ?? 'contain' } as const
   return (
     <figure className="diui-photo">
       <Picture photo={props} env={props} className="diui-photo-img" style={style} onOpen={() => setOpen(true)} />

@@ -12,7 +12,7 @@ export interface AudioProps {
 }
 interface Env { policy: WidgetPolicy; t: Translate }
 
-const reasonKey = { invalid: 'audio.invalid', blocked: 'audio.blocked', offline: 'audio.offline' } as const
+const reasonKey = { invalid: 'audio.invalid', blocked: 'audio.blocked', offline: 'audio.offline', pending: 'audio.pending', unavailable: 'audio.unavailable' } as const
 
 /**
  * An audio file, loadable only over https and only under the call's media
@@ -27,8 +27,9 @@ export function Audio(props: AudioProps & Env) {
   const original = httpsUrl(props.src)
   const credit = httpsUrl(props.creditUrl)
 
+  const isPending = !check.ok && check.reason === 'pending'
   const stage = !check.ok || failed === props.src ? (
-    <div className="diui-audio-fallback" role="img" aria-label={label}>
+    <div className="diui-audio-fallback" role="img" aria-label={label} data-pending={isPending ? 'true' : undefined}>
       <span className="diui-photo-fallback-alt">{label}</span>
       <span className="diui-photo-fallback-why">{t(check.ok ? 'audio.failed' : reasonKey[check.reason])}</span>
     </div>
