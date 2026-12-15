@@ -8,10 +8,12 @@ on:
     inputs:
       stage:
         description: 'Layers to run: all, or a comma list of mock, api, browser'
+        type: string
         default: all
       repeat:
         description: 'Runs per API case (for success rates and p50/p95)'
-        default: '1'
+        type: number
+        default: 1
       model:
         description: 'DeepSeek model id'
         default: deepseek-flash
@@ -44,7 +46,10 @@ jobs:
       - name: Check the secret is configured
         run: test -n "$DEEPSEEK_API_KEY" || { echo "::error::Add the DEEPSEEK_API_KEY repository secret"; exit 1; }
       - name: Evaluate
-        run: node scripts/run-real-model-suite.mjs all --stage "${{ inputs.stage }}" --repeat "${{ inputs.repeat }}" --out e2e-shots/real-model
+        env:
+          EVAL_STAGE: ${{ inputs.stage }}
+          EVAL_REPEAT: ${{ inputs.repeat }}
+        run: node scripts/run-real-model-suite.mjs all --stage "$EVAL_STAGE" --repeat "$EVAL_REPEAT" --out e2e-shots/real-model
       - name: Upload report and screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

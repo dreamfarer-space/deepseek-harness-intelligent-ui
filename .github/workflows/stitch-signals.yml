@@ -32,7 +32,8 @@ on:
         default: deepseek-flash
       repeat:
         description: 'Runs per API case for real-model run'
-        default: '1'
+        type: number
+        default: 1
 
 permissions:
   contents: read
@@ -132,8 +133,11 @@ jobs:
       - name: Check API key secret
         run: test -n "$DEEPSEEK_API_KEY" || { echo "::error::DEEPSEEK_API_KEY secret is required for on-demand real-model eval"; exit 1; }
       - name: Run real-model API evaluation (${{ inputs.split }})
+        env:
+          EVAL_SPLIT: ${{ inputs.split }}
+          EVAL_REPEAT: ${{ inputs.repeat }}
         run: |
-          node scripts/run-real-model-suite.mjs all --stage api --split "${{ inputs.split }}" --repeat "${{ inputs.repeat }}" --keep-other-layers --out e2e-shots/real-model
+          node scripts/run-real-model-suite.mjs all --stage api --split "$EVAL_SPLIT" --repeat "$EVAL_REPEAT" --keep-other-layers --out e2e-shots/real-model
       - name: Merge real-model metrics into unified snapshot
         run: |
           node scripts/ci/metrics-snapshot.mjs --skip-run --compare .stitch/baseline.json
