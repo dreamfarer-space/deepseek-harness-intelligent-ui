@@ -91,7 +91,7 @@ describe('RenderView', () => {
 
   it('marks invalid nodes inline in a settled tree', () => {
     const args = { root: 'r', components: [{ id: 'r', type: 'Stack', children: ['p'] }, { id: 'p', type: 'Progress', props: { value: 'x' } }] }
-    render(<RenderView {...base()} phase="start" block={{ phase: 'start', callId: 'c1', argsRaw: JSON.stringify(args) }} />)
+    render(<RenderView {...base()} phase="result" block={{ kind: 'tool-result', callId: 'c1', call: { name: 'ui_render', argsRaw: JSON.stringify(args) }, content: [], isError: false, meta: { ok: true } }} />)
     expect(host.querySelector('.diui-node-error')?.textContent).toBe('Component p (Progress) has invalid props')
   })
 })

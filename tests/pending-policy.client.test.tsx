@@ -3,12 +3,13 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BridgeGuard } from '../client-src/bridge.ts'
+import { LibFrame } from '../client-src/catalog/LibFrame.tsx'
 import { PatchView } from '../client-src/catalog/PatchView.tsx'
 import { RenderView } from '../client-src/catalog/RenderView.tsx'
 import { ComposeView } from '../client-src/compose/ComposeView.tsx'
 import { resetInterruptedMemory, stashInterrupted } from '../client-src/interrupted.ts'
 import { en } from '../client-src/locales.ts'
-import { PENDING_POLICY, policyFromMeta } from '../client-src/policy.ts'
+import { CLOSED_POLICY, PENDING_POLICY, policyFromMeta } from '../client-src/policy.ts'
 import { resetUiStateMemory } from '../client-src/state.ts'
 import { TurnTail } from '../client-src/TurnTail.tsx'
 import type { ToolViewProps } from '../client-src/types/dsh.ts'
@@ -68,23 +69,28 @@ const COMPOSE_PAYLOAD = {
 }
 
 describe('fail-closed pre-result policy and widget final-mode gating', () => {
-  it('PENDING_POLICY fails closed across CDN, network, media, tiles, and openLink', () => {
-    expect(PENDING_POLICY.cdn).toEqual([])
-    expect(PENDING_POLICY.allowNetwork).toBe(false)
-    expect(PENDING_POLICY.allowMedia).toBe(false)
-    expect(PENDING_POLICY.mediaOrigins).toEqual([])
-    expect(PENDING_POLICY.mapTiles).toBeNull()
-    expect(PENDING_POLICY.allowOpenLink).toBe(false)
+  it('PENDING_POLICY and CLOSED_POLICY fail closed across CDN, network, media, tiles, and openLink', () => {
+    for (const pol of [PENDING_POLICY, CLOSED_POLICY]) {
+      expect(pol.cdn).toEqual([])
+      expect(pol.allowNetwork).toBe(false)
+      expect(pol.allowMedia).toBe(false)
+      expect(pol.mediaOrigins).toEqual([])
+      expect(pol.mapTiles).toBeNull()
+      expect(pol.allowOpenLink).toBe(false)
+      const guard = new BridgeGuard({ policy: pol, armDelayMs: 0 })
+      expect(() => guard.admitLink('https://example.com')).toThrow(/not allowed/)
+    }
+    expect(PENDING_POLICY.pending).toBe(true)
+    expect(PENDING_POLICY.closed).toBeUndefined()
+    expect(CLOSED_POLICY.pending).toBeUndefined()
+    expect(CLOSED_POLICY.closed).toBe(true)
 
-    const guard = new BridgeGuard({ policy: PENDING_POLICY, armDelayMs: 0 })
-    expect(() => guard.admitLink('https://example.com')).toThrow(/not allowed/)
-
-    expect(policyFromMeta(undefined)).toBe(PENDING_POLICY)
-    expect(policyFromMeta(null)).toBe(PENDING_POLICY)
-    expect(policyFromMeta({ ok: true })).toBe(PENDING_POLICY)
-    expect(policyFromMeta({ policy: null })).toBe(PENDING_POLICY)
-    expect(policyFromMeta({ policy: [] })).toBe(PENDING_POLICY)
-    expect(policyFromMeta({ policy: 'malformed' })).toBe(PENDING_POLICY)
+    expect(policyFromMeta(undefined)).toBe(CLOSED_POLICY)
+    expect(policyFromMeta(null)).toBe(CLOSED_POLICY)
+    expect(policyFromMeta({ ok: true })).toBe(CLOSED_POLICY)
+    expect(policyFromMeta({ policy: null })).toBe(CLOSED_POLICY)
+    expect(policyFromMeta({ policy: [] })).toBe(CLOSED_POLICY)
+    expect(policyFromMeta({ policy: 'malformed' })).toBe(CLOSED_POLICY)
 
     const settled = policyFromMeta({
       ok: true,
@@ -140,7 +146,7 @@ describe('fail-closed pre-result policy and widget final-mode gating', () => {
     expect(host.querySelector('audio')).toBeNull()
     expect(host.querySelector('video')).toBeNull()
 
-    // interrupted (no meta)
+    // interrupted (no meta): fail-closed AND static (never stuck in data-pending shimmer)
     render(
       <RenderView
         callId="rv-int"
@@ -161,6 +167,13 @@ describe('fail-closed pre-result policy and widget final-mode gating', () => {
     expect(host.querySelector('img')).toBeNull()
     expect(host.querySelector('audio')).toBeNull()
     expect(host.querySelector('video')).toBeNull()
+    expect(host.querySelector('[data-pending="true"]')).toBeNull()
+    expect(host.textContent).not.toContain(en['photo.pending'])
+    expect(host.textContent).not.toContain(en['video.pending'])
+    expect(host.textContent).not.toContain(en['audio.pending'])
+    expect(host.textContent).toContain(en['photo.unavailable'])
+    expect(host.textContent).toContain(en['video.unavailable'])
+    expect(host.textContent).toContain(en['audio.unavailable'])
 
     // result with Host-approved policy allows matching origin only
     render(
@@ -239,6 +252,15 @@ describe('fail-closed pre-result policy and widget final-mode gating', () => {
       expect(srcDoc).not.toContain('https://esm.sh')
       expect(srcDoc).not.toContain('https://cdn.jsdelivr.net')
       expect(srcDoc).not.toContain('https://unpkg.com')
+      if (view.key === 'int') {
+        expect(host.querySelector('[data-pending="true"]')).toBeNull()
+        expect(host.textContent).not.toContain(en['photo.pending'])
+        expect(host.textContent).not.toContain(en['video.pending'])
+        expect(host.textContent).not.toContain(en['audio.pending'])
+        expect(host.textContent).toContain(en['photo.unavailable'])
+      } else {
+        expect(host.querySelector('[data-pending="true"]')).not.toBeNull()
+      }
     }
   })
 
@@ -328,7 +350,17 @@ describe('fail-closed pre-result policy and widget final-mode gating', () => {
     expect(tailDoc).not.toContain('https://esm.sh')
   })
 
-  it('PatchView fails closed when result meta lacks policy', () => {
+  it('PatchView fails closed with static fallbacks (no pending shimmer) when result meta lacks policy', () => {
+    const patchTree = {
+      root: 'stack',
+      components: [
+        { id: 'stack', type: 'Stack', children: ['img1', 'aud1', 'vid1', 'diag1'] },
+        { id: 'img1', type: 'Image', props: { src: 'https://disallowed.invalid/marker.png', alt: 'Marker photo' } },
+        { id: 'aud1', type: 'Audio', props: { src: 'https://disallowed.invalid/marker.mp3', title: 'Marker audio' } },
+        { id: 'vid1', type: 'Video', props: { src: 'https://disallowed.invalid/marker.mp4', title: 'Marker video' } },
+        { id: 'diag1', type: 'Mermaid', props: { code: 'graph LR; A-->B;' } },
+      ],
+    }
     render(
       <PatchView
         callId="pv-1"
@@ -344,7 +376,7 @@ describe('fail-closed pre-result policy and widget final-mode gating', () => {
           isError: false,
           meta: {
             ok: true,
-            ui: { uiId: 'u1', version: 2, root: MEDIA_TREE.root, components: MEDIA_TREE.components },
+            ui: { uiId: 'u1', version: 2, root: patchTree.root, components: patchTree.components },
           },
         }}
       />,
@@ -352,17 +384,31 @@ describe('fail-closed pre-result policy and widget final-mode gating', () => {
     expect(host.querySelector('img')).toBeNull()
     expect(host.querySelector('audio')).toBeNull()
     expect(host.querySelector('video')).toBeNull()
+    expect(host.querySelector('iframe')).toBeNull()
+    expect(host.querySelector('[data-pending="true"]')).toBeNull()
+    expect(host.querySelector('[data-resource-status="pending"]')).toBeNull()
+    expect(host.querySelector('[data-resource-status="static-fallback"]')).not.toBeNull()
+    expect(host.textContent).not.toContain(en['photo.pending'])
+    expect(host.textContent).not.toContain(en['video.pending'])
+    expect(host.textContent).not.toContain(en['audio.pending'])
+    expect(host.textContent).not.toContain(en['lib.pending'])
+    expect(host.textContent).toContain(en['photo.unavailable'])
+    expect(host.textContent).toContain(en['video.unavailable'])
+    expect(host.textContent).toContain(en['audio.unavailable'])
   })
 
-  it('shows calm pending preview placeholders (not offline/static-fallback errors) and reserves image height during streaming', () => {
+  it('shows calm pending preview placeholders, reserves image height (including < 120px), and blocks start-phase sendPrompt/LibFrame', async () => {
+    const send = vi.fn(async () => {})
     const richTree = {
       root: 'stack',
       components: [
-        { id: 'stack', type: 'Stack', children: ['img1', 'vid1', 'aud1', 'diag1'] },
+        { id: 'stack', type: 'Stack', children: ['img1', 'imgSmall', 'vid1', 'aud1', 'diag1', 'btn1'] },
         { id: 'img1', type: 'Image', props: { src: 'https://cdn.approved.example/hero.png', alt: 'Hero diagram', height: 220 } },
+        { id: 'imgSmall', type: 'Image', props: { src: 'https://cdn.approved.example/thumb.png', alt: 'Small thumb', height: 80 } },
         { id: 'vid1', type: 'Video', props: { src: 'https://cdn.approved.example/demo.mp4', title: 'Demo clip' } },
         { id: 'aud1', type: 'Audio', props: { src: 'https://cdn.approved.example/voice.mp3', title: 'Voice note' } },
         { id: 'diag1', type: 'Mermaid', props: { code: 'graph LR; A-->B;' } },
+        { id: 'btn1', type: 'Button', props: { label: 'Send early', prompt: 'x'.repeat(500) } },
       ],
     }
     const argsRaw = JSON.stringify(richTree)
@@ -371,7 +417,7 @@ describe('fail-closed pre-result policy and widget final-mode gating', () => {
         callId="rv-ux"
         toolName="ui_render"
         t={t}
-        sendPrompt={noopSend}
+        sendPrompt={send}
         phase="start"
         block={{ phase: 'start', callId: 'rv-ux', argsRaw }}
       />,
@@ -382,12 +428,18 @@ describe('fail-closed pre-result policy and widget final-mode gating', () => {
     expect(host.querySelector('audio')).toBeNull()
     expect(host.querySelector('iframe')).toBeNull()
 
-    // Calm pending placeholders with reserved image height and accurate copy
-    const photoFallback = host.querySelector('.diui-photo-fallback') as HTMLElement
-    expect(photoFallback.getAttribute('data-pending')).toBe('true')
-    expect(photoFallback.style.height).toBe('220px')
-    expect(photoFallback.textContent).toContain(en['photo.pending'])
-    expect(photoFallback.textContent).not.toContain(en['photo.offline'])
+    // Calm pending placeholders with reserved image height (including < 120px minHeight: 0)
+    const photoFallbacks = [...host.querySelectorAll('.diui-photo-fallback')] as HTMLElement[]
+    expect(photoFallbacks).toHaveLength(2)
+    expect(photoFallbacks[0]!.getAttribute('data-pending')).toBe('true')
+    expect(photoFallbacks[0]!.style.height).toBe('220px')
+    expect(photoFallbacks[0]!.style.minHeight).toBe('0')
+    expect(photoFallbacks[0]!.textContent).toContain(en['photo.pending'])
+    expect(photoFallbacks[0]!.textContent).not.toContain(en['photo.offline'])
+
+    expect(photoFallbacks[1]!.getAttribute('data-pending')).toBe('true')
+    expect(photoFallbacks[1]!.style.height).toBe('80px')
+    expect(photoFallbacks[1]!.style.minHeight).toBe('0')
 
     const videoFallback = host.querySelector('.diui-video-fallback') as HTMLElement
     expect(videoFallback.getAttribute('data-pending')).toBe('true')
@@ -399,9 +451,43 @@ describe('fail-closed pre-result policy and widget final-mode gating', () => {
     expect(audioFallback.textContent).toContain(en['audio.pending'])
     expect(audioFallback.textContent).not.toContain(en['audio.offline'])
 
-    const libPending = host.querySelector('[data-resource-status="pending"]') as HTMLElement
-    expect(libPending).not.toBeNull()
-    expect(libPending.textContent).toContain(en['lib.pending'])
+    // RenderView in phase="start" is unsettled: Mermaid renders calm <pre> preview (not LibFrame)
+    const srcPreview = host.querySelector('pre.diui-src-preview') as HTMLElement
+    expect(srcPreview).not.toBeNull()
+    expect(srcPreview.textContent).toBe('graph LR; A-->B;')
     expect(host.textContent).not.toContain('Static fallback: no rendering library allowed.')
+
+    // Button click during phase="start" must not trigger sendPrompt before Host policy arrives
+    const button = [...host.querySelectorAll('button')].find(b => b.textContent === 'Send early') as HTMLButtonElement
+    expect(button).not.toBeNull()
+    await act(async () => { button.click() })
+    expect(send).not.toHaveBeenCalled()
+
+    // Direct LibFrame distinguishes PENDING_POLICY vs CLOSED_POLICY
+    render(
+      <LibFrame
+        kind="mermaid"
+        source="graph LR; A-->B;"
+        surfaceId="lib-pending"
+        policy={PENDING_POLICY}
+        title="Diagram"
+        pendingText={en['lib.pending']}
+      />,
+    )
+    expect(host.querySelector('[data-resource-status="pending"]')?.textContent).toContain(en['lib.pending'])
+
+    render(
+      <LibFrame
+        kind="mermaid"
+        source="graph LR; A-->B;"
+        surfaceId="lib-closed"
+        policy={CLOSED_POLICY}
+        title="Diagram"
+        pendingText={en['lib.pending']}
+      />,
+    )
+    expect(host.querySelector('[data-resource-status="pending"]')).toBeNull()
+    expect(host.querySelector('[data-resource-status="static-fallback"]')).not.toBeNull()
+    expect(host.textContent).not.toContain(en['lib.pending'])
   })
 })

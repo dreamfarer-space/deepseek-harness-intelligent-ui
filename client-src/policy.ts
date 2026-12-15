@@ -11,6 +11,8 @@ export interface WidgetPolicy {
   allowOpenLink?: boolean
   /** True while waiting for Host `meta.policy` to settle (streaming / pre-result preview). */
   pending?: boolean
+  /** True when settled or stopped without a valid Host `meta.policy` (fail-closed, static). */
+  closed?: boolean
   /** Host-approved raster tile provider for Map; null draws the offline outline. */
   mapTiles: MapTiles | null
   /** False in the offline bundle: Image/Gallery/Video show placeholders, never fetch. */
@@ -21,18 +23,28 @@ export interface WidgetPolicy {
 
 export interface MapTiles { url: string; attribution: string; maxZoom: number }
 
-/** Fail-closed policy used before Host `meta.policy` arrives or when meta is missing/malformed. */
-export const PENDING_POLICY: WidgetPolicy = Object.freeze({
+const BASE_CLOSED_POLICY = {
   cdn: [],
   allowNetwork: false,
   maxHeight: 2400,
   sendPromptMaxChars: 4000,
   openLinkOrigins: [],
   allowOpenLink: false,
-  pending: true,
   mapTiles: null,
   allowMedia: false,
   mediaOrigins: [],
+} as const
+
+/** Fail-closed policy used when a card has settled or stopped without a valid Host `meta.policy`. */
+export const CLOSED_POLICY: WidgetPolicy = Object.freeze({
+  ...BASE_CLOSED_POLICY,
+  closed: true,
+})
+
+/** Fail-closed policy used while streaming before Host `meta.policy` arrives (`phase !== 'result'`). */
+export const PENDING_POLICY: WidgetPolicy = Object.freeze({
+  ...BASE_CLOSED_POLICY,
+  pending: true,
 })
 
 /** Default field values for a valid Host `meta.policy` object when legacy fields are omitted. */
@@ -51,14 +63,14 @@ const strings = (v: unknown): string[] | undefined =>
   Array.isArray(v) && v.every(x => typeof x === 'string') ? v as string[] : undefined
 
 /**
- * Read `meta.policy` defensively; returns `PENDING_POLICY` (fail closed) whenever
- * `meta` or `meta.policy` is absent or malformed, while preserving explicit
- * Host-supplied values when `meta.policy` is valid.
+ * Read `meta.policy` defensively; returns `CLOSED_POLICY` (fail closed, static)
+ * whenever `meta` or `meta.policy` is absent or malformed, while preserving
+ * explicit Host-supplied values when `meta.policy` is valid.
  * @param meta - persisted `result.meta` (any shape).
  */
 export function policyFromMeta(meta: unknown): WidgetPolicy {
   const p = (meta && typeof meta === 'object' ? (meta as Record<string, unknown>).policy : undefined) as Record<string, unknown> | undefined
-  if (!p || typeof p !== 'object' || Array.isArray(p)) return PENDING_POLICY
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return CLOSED_POLICY
   const num = (v: unknown, d: number) => typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d
   return {
     cdn: strings(p.cdn) ?? DEFAULT_POLICY.cdn,

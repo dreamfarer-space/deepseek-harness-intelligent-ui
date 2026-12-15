@@ -6,7 +6,7 @@ import { checkMedia, httpsUrl, type MediaBlock } from './media.ts'
 export interface Photo { src: string; alt: string; caption?: string; credit?: string; creditUrl?: string }
 interface Env { policy: WidgetPolicy; t: Translate }
 
-const reasonKey = { invalid: 'photo.invalid', blocked: 'photo.blocked', offline: 'photo.offline', pending: 'photo.pending' } as const
+const reasonKey = { invalid: 'photo.invalid', blocked: 'photo.blocked', offline: 'photo.offline', pending: 'photo.pending', unavailable: 'photo.unavailable' } as const
 
 /** Placeholder that still tells the reader what the picture was. */
 function Fallback({ photo, reason, env, height }: { photo: Photo; reason: MediaBlock | 'failed'; env: Env; height?: CSSProperties['height'] }) {
@@ -17,7 +17,7 @@ function Fallback({ photo, reason, env, height }: { photo: Photo; reason: MediaB
       role="img"
       aria-label={photo.alt}
       data-pending={reason === 'pending' ? 'true' : undefined}
-      style={height !== undefined ? { height } : undefined}
+      style={height !== undefined ? { height, minHeight: 0 } : undefined}
     >
       <span className="diui-photo-fallback-alt">{photo.alt}</span>
       <span className="diui-photo-fallback-why">{env.t(reason === 'failed' ? 'photo.failed' : reasonKey[reason])}</span>
@@ -102,7 +102,7 @@ function Lightbox({ photos, index, onIndex, onClose, env }: { photos: readonly P
 
 export function PhotoImage(props: Photo & { height?: number; fit?: 'cover' | 'contain' } & Env) {
   const [open, setOpen] = useState(false)
-  const style = props.height ? { height: props.height, objectFit: props.fit ?? 'cover' } as const : { objectFit: props.fit ?? 'contain' } as const
+  const style = props.height ? { height: props.height, minHeight: 0, objectFit: props.fit ?? 'cover' } as const : { objectFit: props.fit ?? 'contain' } as const
   return (
     <figure className="diui-photo">
       <Picture photo={props} env={props} className="diui-photo-img" style={style} onOpen={() => setOpen(true)} />

@@ -76,6 +76,7 @@ export const zh = {
   'video.blocked': '未加载：此来源不在允许的媒体来源中',
   'video.offline': '离线包不加载远程视频',
   'video.pending': '生成完成后加载视频…',
+  'video.unavailable': '视频不可用',
   'photo.open': '查看大图：{alt}',
   'photo.viewer': '图片查看器',
   'photo.failed': '图片无法加载',
@@ -83,6 +84,7 @@ export const zh = {
   'photo.blocked': '未加载：此来源不在允许的媒体来源中',
   'photo.offline': '离线包不加载远程图片',
   'photo.pending': '生成完成后加载图片…',
+  'photo.unavailable': '图片不可用',
   'photo.original': '打开原图',
   'photo.close': '关闭',
   'photo.prev': '上一张',
@@ -191,6 +193,7 @@ export const zh = {
   'audio.blocked': '未加载：此来源不在允许的媒体来源中',
   'audio.offline': '离线包不加载远程音频',
   'audio.pending': '生成完成后加载音频…',
+  'audio.unavailable': '音频不可用',
 } satisfies Record<string, string>
 
 export type IntelligentUiKey = keyof typeof zh
@@ -269,6 +272,7 @@ export const en = {
   'video.blocked': 'Not loaded: this source is not an allowed media origin',
   'video.offline': 'Remote videos are not loaded in the offline package',
   'video.pending': 'Video will load once ready…',
+  'video.unavailable': 'Video unavailable',
   'photo.open': 'View full size: {alt}',
   'photo.viewer': 'Photo viewer',
   'photo.failed': 'The image could not be loaded',
@@ -276,6 +280,7 @@ export const en = {
   'photo.blocked': 'Not loaded: this source is not an allowed media origin',
   'photo.offline': 'Remote images are not loaded in the offline package',
   'photo.pending': 'Image will load once ready…',
+  'photo.unavailable': 'Image unavailable',
   'photo.original': 'Open original',
   'photo.close': 'Close',
   'photo.prev': 'Previous photo',
@@ -384,4 +389,5 @@ export const en = {
   'audio.blocked': 'Not loaded: this source is not an allowed media origin',
   'audio.offline': 'Remote audio is not loaded in the offline package',
   'audio.pending': 'Audio will load once ready…',
+  'audio.unavailable': 'Audio unavailable',
 } satisfies Record<IntelligentUiKey, string>

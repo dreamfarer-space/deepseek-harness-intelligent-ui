@@ -16,7 +16,7 @@ export interface VideoProps {
 }
 interface Env { policy: WidgetPolicy; t: Translate }
 
-const reasonKey = { invalid: 'video.invalid', blocked: 'video.blocked', offline: 'video.offline', pending: 'video.pending' } as const
+const reasonKey = { invalid: 'video.invalid', blocked: 'video.blocked', offline: 'video.offline', pending: 'video.pending', unavailable: 'video.unavailable' } as const
 
 /**
  * A video from a platform page link (official embed player, loaded only after

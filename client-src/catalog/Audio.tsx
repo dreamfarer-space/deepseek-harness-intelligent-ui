@@ -12,7 +12,7 @@ export interface AudioProps {
 }
 interface Env { policy: WidgetPolicy; t: Translate }
 
-const reasonKey = { invalid: 'audio.invalid', blocked: 'audio.blocked', offline: 'audio.offline', pending: 'audio.pending' } as const
+const reasonKey = { invalid: 'audio.invalid', blocked: 'audio.blocked', offline: 'audio.offline', pending: 'audio.pending', unavailable: 'audio.unavailable' } as const
 
 /**
  * An audio file, loadable only over https and only under the call's media

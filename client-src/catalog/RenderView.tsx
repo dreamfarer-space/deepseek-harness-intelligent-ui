@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { BridgeGuard } from '../bridge.ts'
-import { PENDING_POLICY, policyFromMeta } from '../policy.ts'
+import { CLOSED_POLICY, PENDING_POLICY, policyFromMeta } from '../policy.ts'
 import { HeadButton, Placeholder, Problem, Shell, useThrottled } from '../shell.tsx'
 import { parseArgs, scanPartialObject } from '../stream/partial-json.ts'
 import { useStashOnDrop } from '../interrupted.ts'
@@ -84,7 +84,12 @@ export function RenderView(props: ToolViewProps) {
   const bindings = useMemo(() => collectBindings(tree?.nodes.values() ?? [], tree?.root), [tree])
   const computedSpecs = useMemo(() => [tree?.computed ?? []], [tree])
   const computed = useComputedContext(props.callId, bindings, computedSpecs)
-  const policy = useMemo(() => meta === undefined ? PENDING_POLICY : policyFromMeta(meta), [meta])
+  const block = props.phase === 'result' ? props.block : undefined
+  const stopped = !!block && (interrupted(block) || block.isError)
+  const policy = useMemo(
+    () => props.phase === 'result' ? (stopped ? CLOSED_POLICY : policyFromMeta(block?.meta)) : PENDING_POLICY,
+    [props.phase, stopped, block?.meta],
+  )
   const guard = useMemo(() => new BridgeGuard({ policy, armDelayMs: 0, minIntervalMs: 1000 }), [policy])
   const [sending, setSending] = useState(false)
   // A later ui_patch shows this UI's newer version; this copy becomes a pointer.
@@ -92,9 +97,7 @@ export function RenderView(props: ToolViewProps) {
   const { t } = props
   const title = tree?.title || t('render.title')
 
-  const block = props.phase === 'result' ? props.block : undefined
-  const stopped = !!block && (interrupted(block) || block.isError)
-  const settled = props.phase !== 'preparing' && !stopped
+  const settled = props.phase === 'result' && !stopped
   const env = useMemo<RenderEnv>(() => ({
     controlled: props.controlled, sessionId: props.sessionId,
     nodes: tree?.nodes ?? EMPTY_NODES,
