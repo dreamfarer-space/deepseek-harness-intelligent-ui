@@ -82,4 +82,39 @@ describe('processPartialHtml', () => {
     expect(processPartialHtml('<p>a</p><style>p{color:red')).toBe('<p>a</p>')
     expect(processPartialHtml('<button onclick="x()" class=y>go</button>')).toBe('<button class=y>go</button>')
   })
+
+  it('prevents nested tag reconstruction of script, style, and head blocks', () => {
+    const nestedScript = processPartialHtml('<scr<script></script>ipt>alert(1)</script>')
+    expect(nestedScript.toLowerCase()).not.toContain('<script')
+    expect(nestedScript.toLowerCase()).not.toContain('</script')
+
+    const doubleOpen = processPartialHtml('<<script></script>script>alert(1)</script>')
+    expect(doubleOpen.toLowerCase()).not.toContain('<script')
+
+    const nestedStyle = processPartialHtml('<st<style></style>yle>body{display:none}</style>')
+    expect(nestedStyle.toLowerCase()).not.toContain('<style')
+
+    const nestedHead = processPartialHtml('<he<head></head>ad><meta http-equiv="refresh"></head><p>ok</p>')
+    expect(nestedHead.toLowerCase()).not.toContain('<head')
+    expect(nestedHead).toContain('<p>ok</p>')
+
+    const slashScript = processPartialHtml('<script/src="https://example.com/a.js"></script><p>ok</p>')
+    expect(slashScript).toBe('<p>ok</p>')
+  })
+
+  it('strips inline on* event handlers regardless of delimiter or casing', () => {
+    expect(processPartialHtml('<img/onerror=alert(1) src=x>')).toBe('<img src=x>')
+    expect(processPartialHtml('<img src="x"onload=alert(1)>')).toBe('<img src="x">')
+    expect(processPartialHtml("<img src='x'ONERROR='alert(1)' alt='ok'>")).toBe("<img src='x' alt='ok'>")
+    expect(processPartialHtml('<div/onclick="a()" /onmouseover=b() data-id="1" aria-label="box">hi</div>'))
+      .toBe('<div data-id="1" aria-label="box">hi</div>')
+    expect(processPartialHtml('<button disabled onclick>go</button>')).toBe('<button disabled>go</button>')
+  })
+
+  it('preserves valid widget HTML, SVG, and data-*/aria-* attributes while dropping unterminated tails', () => {
+    const svg = '<svg viewBox="0 0 100 100" aria-label="chart"><path d="M0 0 L10 10" data-series="a"/></svg>'
+    expect(processPartialHtml(svg)).toBe(svg)
+    expect(processPartialHtml('<div data-x="1">ok</div><img src="unterminated')).toBe('<div data-x="1">ok</div>')
+    expect(processPartialHtml('<p>price &amp; tax &#x1f')).toBe('<p>price &amp; tax ')
+  })
 })
