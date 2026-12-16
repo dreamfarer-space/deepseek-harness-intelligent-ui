@@ -14,6 +14,7 @@
  */
 import { composeUiId, compositionFieldKeys, validateComposition } from '../compose/compose.js';
 import { CATALOG, LIMITS, validateTree } from './catalog.js';
+import { compileExpress } from './express.js';
 
 export const PATCH_OPS = Object.freeze(['setProps', 'replaceNode', 'insertChild', 'removeNode']);
 
@@ -403,9 +404,29 @@ function applySettledUiCall(uis, callId, name, rawArgs, outcome, tools) {
     return changed;
   }
   if (name === tools.render) {
-    const cloned = clone(args ?? null);
-    if (!validateTree(cloned, { lenient: Boolean(tools.config?.lenientValidation) }).ok) return false;
-    uis.set(callId, snapshotOf(callId, cloned));
+    const lenient = Boolean(tools.config?.lenientValidation);
+    if (isPlainObject(outcome.meta) && isPlainObject(outcome.meta.normalized)) {
+      const normalized = clone(outcome.meta.normalized);
+      if (validateTree(normalized, { lenient }).ok) {
+        uis.set(callId, snapshotOf(callId, normalized));
+        return true;
+      }
+    }
+    let candidate = clone(args ?? null);
+    if (isPlainObject(candidate) && typeof candidate.express === 'string') {
+      const compiled = compileExpress(candidate.express);
+      if (!compiled.ok) return false;
+      const title = typeof candidate.title === 'string' && candidate.title ? candidate.title : compiled.tree.title;
+      const computed = compiled.tree.computed ?? (Array.isArray(candidate.computed) ? candidate.computed : undefined);
+      candidate = {
+        ...(title !== undefined ? { title } : {}),
+        root: compiled.tree.root,
+        components: compiled.tree.components,
+        ...(computed !== undefined ? { computed } : {}),
+      };
+    }
+    if (!validateTree(candidate, { lenient }).ok) return false;
+    uis.set(callId, snapshotOf(callId, candidate));
     return true;
   }
   if (name === tools.patch) {

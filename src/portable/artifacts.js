@@ -3,6 +3,7 @@
  * Only successful tool result metadata can authorize a render or atomic patch.
  */
 import { validateTree } from '../catalog/catalog.js';
+import { compileExpress } from '../catalog/express.js';
 import { splitComposeUiId, validateComposition, compositionFieldKeys } from '../compose/compose.js';
 import { COMPOSE_TOOL } from '../compose/constants.js';
 
@@ -102,7 +103,22 @@ export function projectNativeUiEvents(events, { hostId, sessionId }) {
     if (call.kind === 'ui_render') {
       if (latest.has(id)) continue;
       const normalized = object(meta.normalized) ? argumentsOf(meta.normalized) : undefined;
-      const def = normalized && validTree(normalized) ? normalized : (validTree(args) ? args : undefined);
+      let def = normalized && validTree(normalized) ? normalized : undefined;
+      if (!def && typeof args.express === 'string') {
+        const compiled = compileExpress(args.express);
+        if (compiled.ok) {
+          const title = typeof args.title === 'string' && args.title ? args.title : compiled.tree.title;
+          const computed = compiled.tree.computed ?? (Array.isArray(args.computed) ? args.computed : undefined);
+          const candidate = {
+            ...(title !== undefined ? { title } : {}),
+            root: compiled.tree.root,
+            components: compiled.tree.components,
+            ...(computed !== undefined ? { computed } : {}),
+          };
+          if (validTree(candidate)) def = candidate;
+        }
+      }
+      if (!def && validTree(args)) def = args;
       if (!def) continue;
       latest.set(id, { kind: 'declarative', hostId, sessionId, uiId: id, version: 1,
         title: typeof def.title === 'string' ? def.title : undefined,

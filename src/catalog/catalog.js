@@ -14,6 +14,7 @@ import { COMPUTED_ID, computedIdProblem, COMPUTED_FORMATS } from './computed.js'
 import { extensionEntry, extensionTypes } from './extensions.js';
 import { validateSchema } from '../controlled/runtime.js';
 import { embedSource, PROVIDER_NAMES, videoPlatform } from './video.js';
+import { repairTreeComponents } from './repair.js';
 
 const DATA_REF = { type: 'object', props: { id: { type: 'string', required: true, max: 100 }, scope: { type: 'string', required: true, max: 200 } } };
 const ACTION = { type: 'object', props: { actionId: { type: 'string', required: true, max: 100 }, args: { type: 'any', required: true } } };
@@ -1893,6 +1894,7 @@ export function validateTree(args, options) {
   if (components.length > LIMITS.components) errors.push(`components: more than ${LIMITS.components} nodes`);
 
   let absorbedIds = new Set();
+  let repairs = [];
   if (lenient) {
     // Clone unconditionally in lenient mode so deeply or partially frozen
     // nested objects (e.g. a frozen Choice option) never throw during normalization.
@@ -1904,6 +1906,12 @@ export function validateTree(args, options) {
     if (absorbedIds.size > 0) {
       components = components.filter(n => !isPlainObject(n) || !absorbedIds.has(n.id));
       if (!Object.isFrozen(args)) args.components = components;
+    }
+    const repairResult = repairTreeComponents(components, CATALOG);
+    if (repairResult.repaired) normalized = true;
+    if (repairResult.repairs.length > 0) {
+      repairs = repairResult.repairs;
+      warnings.push(...repairResult.warnings);
     }
   }
 
@@ -2077,6 +2085,7 @@ export function validateTree(args, options) {
     errors,
     warnings,
     fixes,
+    ...(repairs.length > 0 ? { repairs } : {}),
     ...(normalized ? { normalized: true, components } : {}),
     types,
     count: byId.size,

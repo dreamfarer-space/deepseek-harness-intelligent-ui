@@ -94,6 +94,31 @@ describe('RenderView', () => {
     render(<RenderView {...base()} phase="result" block={{ kind: 'tool-result', callId: 'c1', call: { name: 'ui_render', argsRaw: JSON.stringify(args) }, content: [], isError: false, meta: { ok: true } }} />)
     expect(host.querySelector('.diui-node-error')?.textContent).toBe('Component p (Progress) has invalid props')
   })
+
+  it('streams A2UI Express DSL progressively while preparing and renders settled express without meta.normalized', () => {
+    const express = [
+      '<a2ui>',
+      'title = "Express Trip"',
+      'root = Card("Kyoto", [stat, note])',
+      'stat = Stat("Days", 3)',
+      'note = Text("Visit Arashiyama")',
+      '</a2ui>',
+    ].join('\n')
+    const raw = JSON.stringify({ express })
+    // Cut mid-way through the `note` line: `root` and `stat` are complete, `note` is incomplete
+    const cut = raw.indexOf('Arash')
+    render(<RenderView {...base()} phase="preparing" block={{ phase: 'preparing', callId: 'e1' }} useToolCallArgumentsPartial={() => raw.slice(0, cut)} />)
+    expect(host.textContent).toContain('Express Trip')
+    expect(host.textContent).toContain('Kyoto')
+    expect(host.textContent).toContain('Days')
+    expect(host.textContent).not.toContain('Arashiyama')
+    expect(host.querySelectorAll('.diui-shimmer').length).toBeGreaterThan(0)
+
+    // Settled without meta.normalized falls back to compileExpress
+    render(<RenderView {...base()} phase="result" block={{ kind: 'tool-result', callId: 'e1', call: { name: 'ui_render', argsRaw: raw }, content: [], isError: false, meta: { ok: true } }} />)
+    expect(host.textContent).toContain('Express Trip')
+    expect(host.textContent).toContain('Visit Arashiyama')
+  })
 })
 
 const WIDGET = {

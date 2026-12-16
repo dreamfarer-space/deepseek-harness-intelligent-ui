@@ -3,6 +3,7 @@ import { BridgeGuard } from '../bridge.ts'
 import { CLOSED_POLICY, PENDING_POLICY, policyFromMeta } from '../policy.ts'
 import { HeadButton, Placeholder, Problem, Shell, useThrottled } from '../shell.tsx'
 import { parseArgs, scanPartialObject } from '../stream/partial-json.ts'
+import { compileExpress, parseExpressPartial } from '../../src/catalog/express.js'
 import { useStashOnDrop } from '../interrupted.ts'
 import { argsRawOf, interrupted, refused, resultText, type ToolViewProps } from '../types/dsh.ts'
 import { renderNode, type RenderEnv, type UiNode } from './components.tsx'
@@ -30,6 +31,22 @@ function readTree(raw: string, partial: boolean): Tree | undefined {
   if (!partial) {
     const args = parseArgs(raw)
     if (args) {
+      if (typeof args.express === 'string') {
+        const compiled = compileExpress(args.express)
+        if (compiled.ok) {
+          const title = typeof args.title === 'string' && args.title ? args.title : compiled.tree.title
+          return {
+            title,
+            root: compiled.tree.root,
+            nodes: indexNodes(compiled.tree.components),
+            computed: Array.isArray(compiled.tree.computed)
+              ? compiled.tree.computed
+              : (Array.isArray(args.computed) ? args.computed : []),
+            complete: true,
+          }
+        }
+        return undefined
+      }
       return {
         title: typeof args.title === 'string' ? args.title : undefined,
         root: typeof args.root === 'string' ? args.root : undefined,
@@ -41,6 +58,18 @@ function readTree(raw: string, partial: boolean): Tree | undefined {
   }
   const f = scanPartialObject(raw)
   if (Object.keys(f).length === 0) return undefined
+  if (f.express && typeof f.express.value === 'string') {
+    const parsed = parseExpressPartial(f.express.value)
+    const nodes = indexNodes(parsed.components)
+    const title = typeof f.title?.value === 'string' && f.title.value ? f.title.value : parsed.title
+    return {
+      title,
+      root: parsed.root,
+      nodes,
+      computed: parsed.computed,
+      complete: false,
+    }
+  }
   const nodes = indexNodes(f.components?.value)
   // The root id may stream after the components; fall back to the first node.
   const root = f.root?.complete && typeof f.root.value === 'string' ? f.root.value : nodes.keys().next().value
