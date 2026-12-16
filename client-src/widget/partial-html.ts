@@ -7,6 +7,18 @@
  */
 
 const FORBIDDEN_ELEMENTS = new Set(['script', 'style', 'head'])
+// HTML5 RCDATA (`textarea`, `title`) and RAWTEXT (`xmp`, `iframe`, `noembed`,
+// `noframes`, `noscript`) elements whose content is consumed verbatim until
+// the matching closing tag without scanning inner tags, attributes, or comments.
+const RAW_TEXT_ELEMENTS = new Set([
+  'textarea',
+  'title',
+  'xmp',
+  'iframe',
+  'noembed',
+  'noframes',
+  'noscript',
+])
 const TRAILING_ENTITY_RE = /&(?:#[xX][0-9a-fA-F]*|#[0-9]*|[a-zA-Z][a-zA-Z0-9]{0,31})?$/
 
 function isAsciiWhitespace(ch: string): boolean {
@@ -106,31 +118,59 @@ function parseStartTagTail(
 }
 
 /**
- * Find the index immediately after the matching closing tag `</tagName...>`
- * (case-insensitive), or `html.length` if unterminated.
+ * Find the index immediately after an HTML5 comment starting with `<!--` at
+ * `lt`, recognizing abrupt empty comments (`<!-->`, `<!--->`) as well as `-->`
+ * and `--!>`. Returns `-1` if the comment is unterminated before EOF.
  */
-function skipForbiddenBody(html: string, start: number, tagNameLower: string): number {
+function findCommentEnd(html: string, lt: number): number {
+  const len = html.length
+  const bodyStart = lt + 4
+  if (bodyStart >= len) return -1
+  if (html[bodyStart] === '>') return bodyStart + 1
+  if (html[bodyStart] === '-') {
+    if (bodyStart + 1 >= len) return -1
+    if (html[bodyStart + 1] === '>') return bodyStart + 2
+  }
+  const endNormal = html.indexOf('-->', bodyStart)
+  const endBang = html.indexOf('--!>', bodyStart)
+  if (endNormal < 0 && endBang < 0) return -1
+  if (endNormal >= 0 && (endBang < 0 || endNormal < endBang)) {
+    return endNormal + 3
+  }
+  return endBang + 4
+}
+
+/**
+ * Find the matching closing tag `</tagName...>` (case-insensitive, followed by
+ * ASCII whitespace, `/`, or `>`) starting at `start`. Returns `{ start, end }`
+ * spanning from `<` through the closing `>`, or `null` if unterminated.
+ */
+function findClosingTag(
+  html: string,
+  start: number,
+  tagNameLower: string,
+): { start: number; end: number } | null {
   const len = html.length
   const needleLen = tagNameLower.length
   let i = start
 
   while (i < len) {
     const lt = html.indexOf('</', i)
-    if (lt < 0) return len
+    if (lt < 0) return null
     const nameStart = lt + 2
     const nameEnd = nameStart + needleLen
     if (nameEnd <= len && html.slice(nameStart, nameEnd).toLowerCase() === tagNameLower) {
-      if (nameEnd === len) return len
+      if (nameEnd === len) return null
       const after = html[nameEnd]!
       if (isAsciiWhitespace(after) || after === '/' || after === '>') {
         const gt = html.indexOf('>', nameEnd)
-        return gt < 0 ? len : gt + 1
+        return gt < 0 ? null : { start: lt, end: gt + 1 }
       }
     }
     i = lt + 2
   }
 
-  return len
+  return null
 }
 
 /**
@@ -160,13 +200,13 @@ export function processPartialHtml(html: string): string {
 
     const next = html[lt + 1]!
 
-    // Comment or markup declaration (`<!--...-->`, `<!DOCTYPE ...>`).
+    // Comment or markup declaration (`<!--...-->`, `<!-->`, `<!--->`, `--!>`, `<!DOCTYPE ...>`).
     if (next === '!') {
       if (html.startsWith('<!--', lt)) {
-        const end = html.indexOf('-->', lt + 4)
+        const end = findCommentEnd(html, lt)
         if (end < 0) break // Unterminated comment at the tail.
-        out += html.slice(lt, end + 3)
-        i = end + 3
+        // Drop comments rather than passing them through verbatim.
+        i = end
         continue
       }
       // Partial `<!` or `<!-` at EOF, or unterminated declaration.
@@ -189,7 +229,15 @@ export function processPartialHtml(html: string): string {
     if (next === '/') {
       if (lt + 2 >= len) break // Trailing `</` at EOF.
       let j = lt + 2
-      while (j < len && !isAsciiWhitespace(html[j]!) && html[j] !== '>' && html[j] !== '<') j++
+      while (
+        j < len &&
+        !isAsciiWhitespace(html[j]!) &&
+        html[j] !== '/' &&
+        html[j] !== '>' &&
+        html[j] !== '<'
+      ) {
+        j++
+      }
       if (j >= len) break // Unterminated closing tag at EOF.
       if (html[j] === '<') {
         // Malformed closing tag interrupted by a new '<': drop the fragment and resync.
@@ -230,7 +278,15 @@ export function processPartialHtml(html: string): string {
       if (!tail) break // Unterminated start tag at EOF.
 
       if (forbidden) {
-        i = skipForbiddenBody(html, tail.end, tagLower)
+        const close = findClosingTag(html, tail.end, tagLower)
+        if (!close) break
+        i = close.end
+      } else if (RAW_TEXT_ELEMENTS.has(tagLower)) {
+        const close = findClosingTag(html, tail.end, tagLower)
+        if (!close) break // Unterminated RCDATA/RAWTEXT element at the tail.
+        const attrPart = tail.attrs.length > 0 ? ' ' + tail.attrs.join(' ') : ''
+        out += `<${tagName}${attrPart}>${html.slice(tail.end, close.start)}</${tagName}>`
+        i = close.end
       } else {
         const attrPart = tail.attrs.length > 0 ? ' ' + tail.attrs.join(' ') : ''
         out += `<${tagName}${attrPart}${tail.selfClosing ? '/>' : '>'}`

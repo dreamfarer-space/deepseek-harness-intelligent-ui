@@ -4,7 +4,12 @@
  * @module deepseek-harness-intelligent-ui/tools/widget-validation
  */
 
-/** Matches `<script` followed by whitespace, `/`, `>`, or end-of-input. */
+/**
+ * Matches `<script` followed by whitespace, `/`, `>`, or end-of-input.
+ * Intentionally conservative (consistent with the prior `/<script[\s>]/i` rule):
+ * literal `<script` substrings inside attribute values are also rejected rather
+ * than relying on quote-aware scanning.
+ */
 const SCRIPT_TAG_RE = /<script(?:[\s/>]|$)/i;
 
 /**
