@@ -428,6 +428,11 @@ function applySettledUiCall(uis, callId, name, rawArgs, outcome, tools) {
     return true;
   }
   if (name === tools.patch) {
+    const meta = isPlainObject(outcome.meta) ? outcome.meta : undefined;
+    if (meta && meta.ok === false) return false;
+    const textRefused = Array.isArray(outcome.content)
+      && outcome.content.some(b => b?.type === 'text' && typeof b.text === 'string' && b.text.startsWith('UI not changed:'));
+    if (textRefused) return false;
     const ui = isPlainObject(args) && typeof args.uiId === 'string' ? uis.get(args.uiId) : undefined;
     if (!ui) return false;
     const result = applyPatch(ui, args);

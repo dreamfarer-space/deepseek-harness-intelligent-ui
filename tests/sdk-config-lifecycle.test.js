@@ -377,6 +377,95 @@ describe('15 config keys, volatile hot updates & /ui toggle matrix', () => {
       expect(patchRefusedRender).toMatchObject({ ok: false, code: 'unknown' })
     }
   })
+
+  it('does not resurrect historically refused ui_patch calls during deriveMessages replay or projection merge', async () => {
+    const relaxedCfg = resolveConfig({ enableCatalog: true, enableWidget: true, enableCompose: true })
+    const noWidgetCfg = resolveConfig({ enableCatalog: true, enableWidget: false, enableCompose: true })
+
+    const composeArgs = {
+      title: 'Upgrade regression',
+      blocks: [
+        { id: 'chart', type: 'catalog', title: 'Metrics', root: 'c', components: [{ id: 'c', type: 'Chart', props: { kind: 'bar', labels: ['Q1'], series: [{ name: 'Rev', values: [10] }] } }] },
+        { id: 'w', type: 'widget', title: 'Widget', html: '<p>ok</p>' },
+      ],
+    }
+    const composeTool = createComposeTool(relaxedCfg)
+    const settledComposeRes = await composeTool.execute(composeArgs, { callId: 'comp-1' })
+    expect(settledComposeRes.ok).toBe(true)
+    const settledComposeMeta = composeTool.output.presentationMeta(composeArgs, settledComposeRes)
+
+    const refusedPatchArgs = {
+      uiId: 'comp-1#chart',
+      baseVersion: 1,
+      ops: [{ op: 'setProps', id: 'c', props: { kind: 'line' } }],
+    }
+    // Simulate a historically refused patch (e.g. from pre-upgrade main under enableWidget: false):
+    // isError is false, meta.ok is false, and text starts with "UI not changed:".
+    const patchTool = createPatchTool(noWidgetCfg)
+    const refusedPatchRes = await patchTool.execute(
+      refusedPatchArgs,
+      { callId: 'p1', agent: { session: { deriveMessages: () => [] } } },
+    )
+    expect(refusedPatchRes).toMatchObject({ ok: false, code: 'unknown' })
+    expect(refusedPatchRes.summary).toMatch(/^UI not changed:/)
+    const refusedPatchContent = patchTool.output.render(refusedPatchArgs, refusedPatchRes)
+    const refusedPatchMeta = patchTool.output.presentationMeta(refusedPatchArgs, refusedPatchRes)
+    expect(refusedPatchMeta).toMatchObject({ ok: false, code: 'unknown' })
+
+    const messagesWithRefusedPatch = [
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'comp-1', name: COMPOSE_TOOL, arguments: JSON.stringify(composeArgs) }] },
+      { role: 'tool', toolCallId: 'comp-1', isError: false, content: composeTool.output.render(composeArgs, settledComposeRes) },
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'p1', name: PATCH_TOOL, arguments: JSON.stringify(refusedPatchArgs) }] },
+      { role: 'tool', toolCallId: 'p1', isError: false, content: refusedPatchContent },
+    ]
+
+    const tools = { render: RENDER_TOOL, patch: PATCH_TOOL, compose: COMPOSE_TOOL, config: noWidgetCfg }
+    const replayed = collectUis(messagesWithRefusedPatch, tools)
+    expect(replayed.get('comp-1#chart')?.version).toBe(1)
+    expect(replayed.get('comp-1#chart')?.components[0].props.kind).toBe('bar')
+
+    // foldUiEvent keeps v1 both when meta.ok === false and when meta is omitted but content starts with "UI not changed:".
+    for (const meta of [refusedPatchMeta, undefined]) {
+      let state = { pending: Object.create(null), uis: Object.create(null) }
+      state = foldUiEvent(state, { seq: 1, type: 'tool/call', data: { callId: 'comp-1', name: COMPOSE_TOOL, arguments: JSON.stringify(composeArgs) } }, tools)
+      state = foldUiEvent(state, { seq: 2, type: 'tool/result', data: { callId: 'comp-1', message: { content: messagesWithRefusedPatch[1].content }, meta: settledComposeMeta } }, tools)
+      state = foldUiEvent(state, { seq: 3, type: 'tool/call', data: { callId: 'p1', name: PATCH_TOOL, arguments: JSON.stringify(refusedPatchArgs) } }, tools)
+      state = foldUiEvent(state, { seq: 4, type: 'tool/result', data: { callId: 'p1', message: { content: refusedPatchContent }, ...(meta ? { meta } : {}) } }, tools)
+      expect(state.uis['comp-1#chart']?.version).toBe(1)
+      expect(state.uis['comp-1#chart']?.components[0].props.kind).toBe('bar')
+    }
+
+    // Next valid baseVersion: 1 patch succeeds via deriveMessages() alone (not rejected as stale v2).
+    const nextPatchArgs = {
+      uiId: 'comp-1#chart',
+      baseVersion: 1,
+      ops: [{ op: 'setProps', id: 'c', props: { kind: 'area' } }],
+    }
+    const derivedOnlyRes = await createPatchTool(noWidgetCfg).execute(
+      nextPatchArgs,
+      { callId: 'p2', agent: { session: { deriveMessages: () => messagesWithRefusedPatch } } },
+    )
+    expect(derivedOnlyRes.ok).toBe(true)
+    expect(derivedOnlyRes.ui.version).toBe(2)
+    expect(derivedOnlyRes.ui.components[0].props.kind).toBe('area')
+
+    // Merging sessionProjections (v1) with deriveMessages() (containing refused p1) preserves v1 and allows baseVersion: 1 patch.
+    let projState = { pending: Object.create(null), uis: Object.create(null) }
+    projState = foldUiEvent(projState, { seq: 1, type: 'tool/call', data: { callId: 'comp-1', name: COMPOSE_TOOL, arguments: JSON.stringify(composeArgs) } }, tools)
+    projState = foldUiEvent(projState, { seq: 2, type: 'tool/result', data: { callId: 'comp-1', message: { content: messagesWithRefusedPatch[1].content }, meta: settledComposeMeta } }, tools)
+    projState = foldUiEvent(projState, { seq: 3, type: 'tool/call', data: { callId: 'p1', name: PATCH_TOOL, arguments: JSON.stringify(refusedPatchArgs) } }, tools)
+    projState = foldUiEvent(projState, { seq: 4, type: 'tool/result', data: { callId: 'p1', message: { content: refusedPatchContent }, meta: refusedPatchMeta } }, tools)
+    expect(projState.uis['comp-1#chart']?.version).toBe(1)
+
+    const mergedPatchTool = createPatchTool(noWidgetCfg, () => ({ stateOf: () => projState }))
+    const mergedRes = await mergedPatchTool.execute(
+      nextPatchArgs,
+      { callId: 'p3', agent: { session: { deriveMessages: () => messagesWithRefusedPatch } } },
+    )
+    expect(mergedRes.ok).toBe(true)
+    expect(mergedRes.ui.version).toBe(2)
+    expect(mergedRes.ui.components[0].props.kind).toBe('area')
+  })
 })
 
 describe('Cordis 10× hot unload/reload zero-leak lifecycle', () => {
