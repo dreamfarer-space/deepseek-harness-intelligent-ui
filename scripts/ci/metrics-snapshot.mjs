@@ -22,7 +22,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { diagnose, parseArgs } from '../../bin/cli.mjs'
 import { assertNoSecrets, findLeaks, redact } from '../../src/redact.js'
 import { checkExpression, clearExpressionCache, compileExpression } from '../../src/catalog/expr.js'
@@ -331,6 +331,12 @@ function suitePassRate(vitestReport, suffix) {
   return Number((passed / active.length).toFixed(4))
 }
 
+export function computeGenAiLoopStatus({ evalOfflineUnitPassRate, heldoutSplitDefined }) {
+  if (heldoutSplitDefined === false) return 'fail'
+  if (typeof evalOfflineUnitPassRate === 'number' && evalOfflineUnitPassRate < 1) return 'fail'
+  return 'pass'
+}
+
 function buildSnapshot() {
   if (collect) runCollectors()
 
@@ -366,6 +372,7 @@ function buildSnapshot() {
   const cliPassRate = suitePassRate(vitest, 'tests/cli.test.js')
   const compatPassRate = suitePassRate(vitest, 'tests/compat.test.js')
   const evalUnitPassRate = suitePassRate(vitest, 'tests/real-model-eval.test.js')
+  const heldoutSplitDefined = HELDOUT_IDS.size > 0 && API_SCENARIOS.every(s => s.split === 'dev' || s.split === 'heldout')
 
   const vitestSummary = vitest
     ? {
@@ -441,7 +448,7 @@ function buildSnapshot() {
       },
     },
     'genai-quality-routing': {
-      status: hasApiKey ? 'pass' : 'skipped',
+      status: computeGenAiLoopStatus({ evalOfflineUnitPassRate: evalUnitPassRate, heldoutSplitDefined }),
       reason: hasApiKey
         ? undefined
         : 'DEEPSEEK_API_KEY not set: live paid real-model eval skipped; offline unit assertions executed and latest committed docs/real-model-eval-report.json included for baseline visibility.',
@@ -452,7 +459,7 @@ function buildSnapshot() {
         routingNeedsUiMissRate: realNeedsUi?.total ? Number((1 - realNeedsUi.successRate).toFixed(4)) : null,
         browserPassRate: realEval?.layers?.browser?.summary?.successRate ?? null,
         evalOfflineUnitPassRate: evalUnitPassRate,
-        heldoutSplitDefined: HELDOUT_IDS.size > 0 && API_SCENARIOS.every(s => s.split === 'dev' || s.split === 'heldout'),
+        heldoutSplitDefined,
         manualFalsePositiveRate: calibration.automatedPassedReviewed > 0 ? calibration.falsePositiveRate : null,
       },
       extra: {
@@ -593,7 +600,7 @@ function buildSnapshot() {
   return snapshot
 }
 
-function runReflect(snapshot, baseline) {
+export function runReflect(snapshot, baseline) {
   const results = {}
   let guardrailBreachedCount = 0
   for (const def of loopsCfg.loops) {
@@ -725,4 +732,5 @@ function main() {
   }
 }
 
-main()
+const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+if (isMain) main()
