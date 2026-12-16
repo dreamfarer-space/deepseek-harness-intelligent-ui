@@ -331,10 +331,30 @@ function suitePassRate(vitestReport, suffix) {
   return Number((passed / active.length).toFixed(4))
 }
 
-export function computeGenAiLoopStatus({ evalOfflineUnitPassRate, heldoutSplitDefined }) {
-  if (heldoutSplitDefined === false) return 'fail'
-  if (typeof evalOfflineUnitPassRate === 'number' && evalOfflineUnitPassRate < 1) return 'fail'
-  return 'pass'
+export function computeGenAiLoopStatus({ evalOfflineUnitPassRate, heldoutSplitDefined, hasVitestReport = false }) {
+  if (heldoutSplitDefined !== true) return 'fail'
+  if (evalOfflineUnitPassRate === null || evalOfflineUnitPassRate === undefined) {
+    return hasVitestReport ? 'fail' : 'skipped'
+  }
+  return evalOfflineUnitPassRate === 1 ? 'pass' : 'fail'
+}
+
+export function computeGenAiLoopReason({ hasApiKey, hasVitestReport = false, evalOfflineUnitPassRate }) {
+  const offlineExecuted = typeof evalOfflineUnitPassRate === 'number' && Number.isFinite(evalOfflineUnitPassRate)
+  if (!hasApiKey) {
+    if (offlineExecuted) {
+      return 'DEEPSEEK_API_KEY not set: live paid real-model eval skipped; offline unit assertions executed and latest committed docs/real-model-eval-report.json included for baseline visibility.'
+    }
+    if (hasVitestReport) {
+      return 'DEEPSEEK_API_KEY not set: live paid real-model eval skipped; offline unit test suite (tests/real-model-eval.test.js) missing or produced no active assertions.'
+    }
+    return 'DEEPSEEK_API_KEY not set and Vitest report not found: live paid real-model eval and offline unit assertions skipped; latest committed docs/real-model-eval-report.json included for baseline visibility.'
+  }
+  if (offlineExecuted) return undefined
+  if (hasVitestReport) {
+    return 'Offline unit test suite (tests/real-model-eval.test.js) missing or produced no active assertions.'
+  }
+  return 'Vitest report not found: offline unit assertions skipped; latest docs/real-model-eval-report.json included.'
 }
 
 function buildSnapshot() {
@@ -448,10 +468,16 @@ function buildSnapshot() {
       },
     },
     'genai-quality-routing': {
-      status: computeGenAiLoopStatus({ evalOfflineUnitPassRate: evalUnitPassRate, heldoutSplitDefined }),
-      reason: hasApiKey
-        ? undefined
-        : 'DEEPSEEK_API_KEY not set: live paid real-model eval skipped; offline unit assertions executed and latest committed docs/real-model-eval-report.json included for baseline visibility.',
+      status: computeGenAiLoopStatus({
+        evalOfflineUnitPassRate: evalUnitPassRate,
+        heldoutSplitDefined,
+        hasVitestReport: Boolean(vitest),
+      }),
+      reason: computeGenAiLoopReason({
+        hasApiKey,
+        hasVitestReport: Boolean(vitest),
+        evalOfflineUnitPassRate: evalUnitPassRate,
+      }),
       metrics: {
         apiPassRate: realEval?.layers?.api?.summary?.successRate ?? null,
         firstAttemptValidRate,
@@ -605,7 +631,7 @@ export function runReflect(snapshot, baseline) {
   let guardrailBreachedCount = 0
   for (const def of loopsCfg.loops) {
     const loopSnap = snapshot.loops[def.id]
-    if (!loopSnap || loopSnap.status === 'skipped') {
+    if (!loopSnap || (loopSnap.status === 'skipped' && def.id !== 'genai-quality-routing')) {
       results[def.id] = { verdict: 'skipped', reason: loopSnap?.reason || 'loop skipped', metrics: {} }
       continue
     }
@@ -629,7 +655,12 @@ export function runReflect(snapshot, baseline) {
     else if (hasGuardrailBreach) { verdict = 'guardrail_breached'; guardrailBreachedCount++ }
     else if (hasRegressed) verdict = 'regressed'
     else if (hasImproved) verdict = 'improved'
-    results[def.id] = { priorityTier: def.priorityTier, verdict, metrics: metricDiffs }
+    results[def.id] = {
+      priorityTier: def.priorityTier,
+      verdict,
+      ...(loopSnap.status === 'skipped' && loopSnap.reason ? { reason: loopSnap.reason } : {}),
+      metrics: metricDiffs,
+    }
   }
   return {
     comparedAt: new Date().toISOString(),
