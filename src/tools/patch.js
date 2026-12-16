@@ -56,7 +56,7 @@ async function conversationUis(exec, config, getProjection) {
         render: RENDER_TOOL,
         patch: PATCH_TOOL,
         config,
-        ...(config.enableCompose !== false ? { compose: COMPOSE_TOOL } : {}),
+        ...(config.enableCatalog !== false ? { compose: COMPOSE_TOOL } : {}),
       });
     } catch { /* preserve projected state if deriveMessages fails */ }
   }

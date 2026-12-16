@@ -371,14 +371,20 @@ function applySettledUiCall(uis, callId, name, rawArgs, outcome, tools) {
   if (tools.compose !== undefined && name === tools.compose) {
     // deriveMessages omits presentationMeta, so accept either presentationMeta.ok === true
     // (session events / PTC dispatches) or the tool's positive text acknowledgment.
-    const metaOk = isPlainObject(outcome.meta) && outcome.meta.ok === true;
+    const meta = isPlainObject(outcome.meta) ? outcome.meta : undefined;
+    if (meta && meta.ok === false) return false;
+    const metaOk = meta?.ok === true;
     const textOk = Array.isArray(outcome.content) && outcome.content.some(b => b?.type === 'text' && b.text?.startsWith('Composed answer'));
     if (!metaOk && !textOk) return false;
-    const config = tools.config ?? {};
-    const composed = validateComposition(clone(args ?? null), config, {
-      requireCatalog: config.enableCatalog !== false,
-      requireWidget: config.enableWidget !== false,
-    });
+    const replayConfig = { maxWidgetBytes: MAX_CALL_ARGUMENT_CHARS, lenientValidation: true };
+    const replayCaps = { requireCatalog: true, requireWidget: true };
+    const normalized = meta && isPlainObject(meta.normalized) ? parseCallArguments(meta.normalized) : undefined;
+    let composed = normalized
+      ? validateComposition(clone(normalized), replayConfig, replayCaps)
+      : validateComposition(clone(args), replayConfig, replayCaps);
+    if (!composed.ok && normalized) {
+      composed = validateComposition(clone(args), replayConfig, replayCaps);
+    }
     if (!composed.ok) return false;
     const scope = [...compositionFieldKeys(composed.blocks)];
     // Every computed id of the answer, so a block patch can recognise a
@@ -403,8 +409,21 @@ function applySettledUiCall(uis, callId, name, rawArgs, outcome, tools) {
     return changed;
   }
   if (name === tools.render) {
-    const cloned = clone(args ?? null);
-    if (!validateTree(cloned, { lenient: Boolean(tools.config?.lenientValidation) }).ok) return false;
+    const meta = isPlainObject(outcome.meta) ? outcome.meta : undefined;
+    if (meta && meta.ok === false) return false;
+    const textRefused = Array.isArray(outcome.content)
+      && outcome.content.some(b => b?.type === 'text' && typeof b.text === 'string' && b.text.startsWith('UI not rendered:'));
+    if (textRefused) return false;
+    const normalized = meta && isPlainObject(meta.normalized) ? parseCallArguments(meta.normalized) : undefined;
+    if (normalized) {
+      const normalizedClone = clone(normalized);
+      if (validateTree(normalizedClone, { lenient: true }).ok) {
+        uis.set(callId, snapshotOf(callId, normalizedClone));
+        return true;
+      }
+    }
+    const cloned = clone(args);
+    if (!validateTree(cloned, { lenient: true }).ok) return false;
     uis.set(callId, snapshotOf(callId, cloned));
     return true;
   }
