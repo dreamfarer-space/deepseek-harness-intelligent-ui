@@ -395,4 +395,77 @@ describe('PTC tool/ptc-dispatch and SessionProjection folding', () => {
     })
     expect(projState.uis['ptc-lenient']?.version).toBe(1)
   })
+
+  it('exposes stateVersion 2 and forces full cold-restore replay over stale ver: 1 checkpoints', async () => {
+    const { Context } = await import('@deepseek-ai/cordis')
+    const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
+
+    const noComposeCfg = resolveConfig({ enableCatalog: true, enableCompose: false, enableWidget: false })
+    const unit = createUiSessionProjection({
+      render: RENDER_TOOL,
+      patch: PATCH_TOOL,
+      compose: COMPOSE_TOOL,
+      config: noComposeCfg,
+    })
+    expect(unit.stateVersion).toBe(2)
+
+    const ctx = new Context()
+    const registry = new SessionProjectionRegistry(ctx)
+    const dispose = registry.register(unit)
+    try {
+      const events = [
+        { type: 'turn/start', seq: 0, data: { turn: 1 } },
+        {
+          type: 'tool/ptc-dispatch',
+          seq: 1,
+          data: {
+            rootCallId: 'rc1',
+            parentCallId: 'rc1',
+            subCallId: 'rc1:ptc:1',
+            name: COMPOSE_TOOL,
+            arguments: {
+              title: 'Legacy PTC Compose',
+              blocks: [
+                { id: 'panel', type: 'catalog', title: 'Panel', root: 'r', components: [{ id: 'r', type: 'Text', props: { text: 'v1' } }] },
+                { id: 'w', type: 'widget', title: 'Widget', html: '<p>ok</p>' },
+              ],
+            },
+            isError: false,
+            meta: { ok: true },
+          },
+        },
+      ]
+
+      // Simulate a pre-upgrade ver: 1 checkpoint written under enableCompose: false (missing the PTC ui_compose block).
+      const staleV1Checkpoint = {
+        [unit.key]: {
+          ver: 1,
+          seq: 1,
+          val: { pending: {}, uis: {} },
+        },
+      }
+      // Mismatched ver: 1 pulls restoreFloor all the way back to 0 instead of trusting seq 1.
+      expect(registry.restoreFloor(staleV1Checkpoint)).toBe(0)
+
+      const restored = registry.restore(staleV1Checkpoint, events, 0, {}, 0)
+      const refreshedRow = restored.checkpoint[unit.key]
+      expect(refreshedRow.ver).toBe(2)
+      expect(refreshedRow.seq).toBe(1)
+      expect(refreshedRow.val.uis['rc1:ptc:1#panel']?.version).toBe(1)
+
+      // Once upgraded to ver: 2, restoreFloor uses the watermark anchor (seq 1) rather than full replay from 0.
+      expect(registry.restoreFloor(restored.checkpoint)).toBe(1)
+
+      // Patching the recovered UI succeeds via the restored projection state even when deriveMessages() is empty.
+      const patchRes = await createPatchTool(noComposeCfg, () => ({ stateOf: () => refreshedRow.val })).execute(
+        { uiId: 'rc1:ptc:1#panel', baseVersion: 1, ops: [{ op: 'setProps', id: 'r', props: { text: 'v2' } }] },
+        { callId: 'rc2:ptc:1', agent: { session: { deriveMessages: () => [] } } },
+      )
+      expect(patchRes.ok).toBe(true)
+      expect(patchRes.ui.version).toBe(2)
+      expect(byId(patchRes.ui).get('r').props.text).toBe('v2')
+    } finally {
+      dispose()
+    }
+  })
 })

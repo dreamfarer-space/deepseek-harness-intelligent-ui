@@ -556,7 +556,7 @@ export function createUiSessionProjection(tools) {
   const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   return {
     key: 'intelligent-ui.catalog-uis',
-    stateVersion: 1,
+    stateVersion: 2,
     stateSchema: {
       parse(value) {
         if (!isRecord(value) || !isRecord(value.pending) || !isRecord(value.uis)) {
