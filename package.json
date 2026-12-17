@@ -21,7 +21,10 @@
   },
   "type": "module",
   "exports": {
-    ".": "./src/plugin.js",
+    ".": {
+      "types": "./src/plugin.d.ts",
+      "default": "./src/plugin.js"
+    },
     "./client": {
       "types": "./client/client.d.ts",
       "default": "./client/client.js"
@@ -29,9 +32,18 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json",
-    "./renderer/renderer.js": "./renderer/renderer.js",
-    "./controlled": "./src/controlled/runtime.js",
-    "./portable": "./src/portable/artifacts.js",
+    "./renderer/renderer.js": {
+      "types": "./renderer/renderer.d.ts",
+      "default": "./renderer/renderer.js"
+    },
+    "./controlled": {
+      "types": "./src/controlled/runtime.d.ts",
+      "default": "./src/controlled/runtime.js"
+    },
+    "./portable": {
+      "types": "./src/portable/artifacts.d.ts",
+      "default": "./src/portable/artifacts.js"
+    },
     "./catalog": {
       "types": "./src/catalog/extensions.d.ts",
       "default": "./src/catalog/extensions.js"

@@ -3,7 +3,9 @@
  * Update + `/ui` Toggle Matrix, Emergency Kill-Switch / Rollback Drill,
  * Third-Party Extension Template Smoke, and Cordis 10× Hot Reload Zero-Leak Test.
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context, Service } from '@deepseek-ai/cordis'
@@ -57,16 +59,18 @@ function createMockHost(ctx, { withSystemPrompt = true } = {}) {
 }
 
 describe('SDK public package exports & .d.ts contract snapshot', () => {
-  it('exposes the 6 functional public exports and every backing file exists', () => {
+  it('exposes the 6 functional public exports with types before default and every backing file exists', () => {
     const functionalExports = ['.', './client', './renderer/renderer.js', './controlled', './portable', './catalog']
     for (const key of functionalExports) {
       expect(pkg.exports[key], `missing export "${key}"`).toBeDefined()
       const entry = pkg.exports[key]
-      const target = typeof entry === 'string' ? entry : entry.default
-      expect(existsSync(path.join(root, target)), `missing file for "${key}": ${target}`).toBe(true)
-      if (typeof entry === 'object' && entry.types) {
-        expect(existsSync(path.join(root, entry.types)), `missing types for "${key}": ${entry.types}`).toBe(true)
-      }
+      expect(typeof entry, `export "${key}" must be a conditional object`).toBe('object')
+      expect(entry.types, `missing "types" condition for "${key}"`).toBeTruthy()
+      expect(entry.default, `missing "default" condition for "${key}"`).toBeTruthy()
+      const keys = Object.keys(entry)
+      expect(keys.indexOf('types'), `"types" must precede "default" for "${key}"`).toBeLessThan(keys.indexOf('default'))
+      expect(existsSync(path.join(root, entry.default)), `missing file for "${key}": ${entry.default}`).toBe(true)
+      expect(existsSync(path.join(root, entry.types)), `missing types for "${key}": ${entry.types}`).toBe(true)
     }
     // Verify runtime export surfaces
     expect(typeof plugin.apply).toBe('function')
@@ -77,19 +81,163 @@ describe('SDK public package exports & .d.ts contract snapshot', () => {
     expect(typeof registerCatalogExtension).toBe('function')
   })
 
-  it('locks .d.ts public declaration contracts against accidental breaking removals', () => {
+  it('locks .d.ts public declaration contracts against accidental breaking removals and any leaks', () => {
+    const pluginDts = readFileSync(path.join(root, 'src/plugin.d.ts'), 'utf8')
     const clientDts = readFileSync(path.join(root, 'client/client.d.ts'), 'utf8')
+    const controlledDts = readFileSync(path.join(root, 'src/controlled/runtime.d.ts'), 'utf8')
+    const portableDts = readFileSync(path.join(root, 'src/portable/artifacts.d.ts'), 'utf8')
+    const rendererDts = readFileSync(path.join(root, 'renderer/renderer.d.ts'), 'utf8')
     const extDts = readFileSync(path.join(root, 'src/catalog/extensions.d.ts'), 'utf8')
     const browserDts = readFileSync(path.join(root, 'src/catalog/browser.d.ts'), 'utf8')
 
-    for (const sym of ['export const inject', 'export function apply', 'export function promptSession', 'export function createControlledRuntime']) {
+    for (const sym of ['export const name', 'export const inject', 'export const Config', 'export function apply']) {
+      expect(pluginDts).toContain(sym)
+    }
+    expect(pluginDts).not.toContain('@deepseek-ai/cordis')
+
+    for (const sym of ['export const inject', 'export function apply', 'export function promptSession', 'export { createControlledRuntime']) {
       expect(clientDts).toContain(sym)
     }
+    expect(clientDts).not.toMatch(/:\s*any\b/)
+
+    for (const sym of ['export const CONTROL_LIMITS', 'export function newRequestId', 'export function validateSchema', 'export function createControlledRuntime', 'export function projectData', 'export interface ControlledRuntime']) {
+      expect(controlledDts).toContain(sym)
+    }
+
+    for (const sym of ['export interface PortableUiArtifact', 'export function projectNativeUiEvents']) {
+      expect(portableDts).toContain(sym)
+    }
+
+    for (const sym of ['export const resourceMode', 'export function mount', 'export interface MountedRenderer', 'export interface RendererHost', 'DshIntelligentUiRenderer']) {
+      expect(rendererDts).toContain(sym)
+    }
+
     for (const sym of ['export type PropSchema', 'export type InferProps', 'export interface ComponentDefinition', 'export interface CatalogExtension', 'export interface ExtensionHandle', 'export const CATALOG_API_VERSION', 'export function registerCatalogExtension']) {
       expect(extDts).toContain(sym)
     }
+
     for (const sym of ['export interface ExtensionRenderContext', 'export type ExtensionRenderers', 'export function registerComponentExtension']) {
       expect(browserDts).toContain(sym)
+    }
+    expect(browserDts).not.toMatch(/from\s+['"]react['"]/)
+  })
+
+  it('compiles all 6 public exports under strict tsc (NodeNext and Bundler) without @types/react or @deepseek-ai/cordis', () => {
+    const tmpDir = mkdtempSync(path.join(tmpdir(), 'diui-dts-consumer-'))
+    try {
+      const pkgDir = path.join(tmpDir, 'node_modules', pkg.name)
+      mkdirSync(pkgDir, { recursive: true })
+      cpSync(path.join(root, 'package.json'), path.join(pkgDir, 'package.json'))
+      for (const dir of ['src', 'client', 'renderer']) {
+        cpSync(path.join(root, dir), path.join(pkgDir, dir), { recursive: true })
+      }
+
+      writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({
+        name: 'isolated-dts-consumer',
+        private: true,
+        type: 'module',
+      }, null, 2))
+
+      writeFileSync(path.join(tmpDir, 'consumer.ts'), [
+        `import { name, inject as pluginInject, Config, apply as applyPlugin, type PluginConfig, type PluginContext } from 'deepseek-harness-intelligent-ui'`,
+        `import { inject as clientInject, apply as applyClient, promptSession, createControlledRuntime as createClientRuntime, registerComponentExtension, CATALOG_API_VERSION, type ClientContext, type SessionsFace, type ControlledRuntime, type ExtensionRenderers } from 'deepseek-harness-intelligent-ui/client'`,
+        `import { CONTROL_LIMITS, newRequestId, validateSchema, createControlledRuntime, projectData, type ControlledSchema } from 'deepseek-harness-intelligent-ui/controlled'`,
+        `import { projectNativeUiEvents, type PortableUiArtifact } from 'deepseek-harness-intelligent-ui/portable'`,
+        `import { registerCatalogExtension, extensionEntry, extensionTypes, catalogRevision, subscribeCatalog, type CatalogExtension, type InferProps } from 'deepseek-harness-intelligent-ui/catalog'`,
+        `import { mount, resourceMode, createControlledRuntime as createRendererRuntime, type MountedRenderer, type RendererHost } from 'deepseek-harness-intelligent-ui/renderer/renderer.js'`,
+        ``,
+        `const pluginName: 'deepseek-harness-intelligent-ui' = name`,
+        `const deps: readonly ['tools', 'commands'] = pluginInject`,
+        `const cfg: PluginConfig = Config({ enableCatalog: true })`,
+        `declare const pluginCtx: PluginContext`,
+        `applyPlugin(pluginCtx, cfg)`,
+        ``,
+        `const clientDeps: readonly string[] = clientInject`,
+        `declare const clientCtx: ClientContext`,
+        `applyClient(clientCtx)`,
+        `declare const sessions: SessionsFace`,
+        `const sent: Promise<void> = promptSession(sessions, 'sess-1', 'hello')`,
+        ``,
+        `const rt1: ControlledRuntime = createClientRuntime('sess-1')`,
+        `const rt2: ControlledRuntime = createControlledRuntime('sess-1')`,
+        `const rt3: ControlledRuntime = createRendererRuntime('sess-1')`,
+        `const reqId: string = newRequestId()`,
+        `const schema: ControlledSchema = { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string' } } }`,
+        `validateSchema(schema, { id: reqId })`,
+        `const entry = rt2.readData({ sessionId: 'sess-1', uiId: 'ui-1' }, { scope: 'ui-1', id: 'data-1' })`,
+        `const projected = projectData(entry)`,
+        ``,
+        `const artifacts: PortableUiArtifact[] = projectNativeUiEvents([], { hostId: 'host-1', sessionId: 'sess-1' })`,
+        `declare const hostEl: HTMLElement`,
+        `const rendererHost: RendererHost = { controlled: rt3, sessionId: 'sess-1', sendPrompt: async () => {} }`,
+        `const mounted: MountedRenderer = mount(hostEl, rendererHost)`,
+        `if (artifacts[0]) mounted.render(artifacts[0])`,
+        `const mode: 'online' | 'offline' = resourceMode`,
+        `const globalMounted: MountedRenderer | undefined = DshIntelligentUiRenderer?.mount(hostEl, rendererHost)`,
+        ``,
+        `const manifest = {`,
+        `  apiVersion: 1,`,
+        `  namespace: 'isolated.test',`,
+        `  version: '1.0.0',`,
+        `  components: [{`,
+        `    name: 'BadgeCard',`,
+        `    description: 'Typed card',`,
+        `    propsSchema: {`,
+        `      type: 'object',`,
+        `      additionalProperties: false,`,
+        `      required: ['label'],`,
+        `      properties: { label: { type: 'string' }, count: { type: 'number' } },`,
+        `    },`,
+        `  }],`,
+        `} as const satisfies CatalogExtension`,
+        `type BadgeProps = InferProps<typeof manifest.components[0]['propsSchema']>`,
+        `const renderers: ExtensionRenderers<typeof manifest> = {`,
+        `  BadgeCard({ props, h }) {`,
+        `    const label: string = props.label`,
+        `    const count: number | undefined = props.count`,
+        `    return h('div', { title: label }, count ?? 0)`,
+        `  },`,
+        `}`,
+        `const extHandle = registerComponentExtension(manifest, renderers)`,
+        `const catHandle = registerCatalogExtension(manifest)`,
+        `const version: 1 = CATALOG_API_VERSION`,
+        `const rev: number = catalogRevision()`,
+        `const types: string[] = extensionTypes()`,
+        `const found = extensionEntry('isolated.test/BadgeCard')`,
+        `const unsub = subscribeCatalog(() => {})`,
+        `void [pluginName, deps, clientDeps, sent, rt1, CONTROL_LIMITS, projected, mode, globalMounted, extHandle, catHandle, version, rev, types, found, unsub]`,
+        `type _AssertBadgeProps = BadgeProps['label']`,
+      ].join('\n'))
+
+      const tscBin = path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')
+      const modes = [
+        { name: 'NodeNext', module: 'NodeNext', moduleResolution: 'NodeNext' },
+        { name: 'Bundler', module: 'ESNext', moduleResolution: 'Bundler' },
+      ]
+
+      for (const mode of modes) {
+        const tsconfigPath = path.join(tmpDir, `tsconfig.${mode.name.toLowerCase()}.json`)
+        writeFileSync(tsconfigPath, JSON.stringify({
+          compilerOptions: {
+            target: 'ES2022',
+            module: mode.module,
+            moduleResolution: mode.moduleResolution,
+            strict: true,
+            noEmit: true,
+            skipLibCheck: false,
+            types: [],
+          },
+          files: ['consumer.ts'],
+        }, null, 2))
+
+        execFileSync(process.execPath, [tscBin, '-p', tsconfigPath], {
+          cwd: tmpDir,
+          encoding: 'utf8',
+          stdio: 'pipe',
+        })
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
     }
   })
 
