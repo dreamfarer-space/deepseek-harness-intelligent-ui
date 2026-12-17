@@ -22,7 +22,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { diagnose, parseArgs } from '../../bin/cli.mjs'
 import { assertNoSecrets, findLeaks, redact } from '../../src/redact.js'
 import { checkExpression, clearExpressionCache, compileExpression } from '../../src/catalog/expr.js'
@@ -331,6 +331,32 @@ function suitePassRate(vitestReport, suffix) {
   return Number((passed / active.length).toFixed(4))
 }
 
+export function computeGenAiLoopStatus({ evalOfflineUnitPassRate, heldoutSplitDefined, hasVitestReport = false }) {
+  if (heldoutSplitDefined !== true) return 'fail'
+  if (evalOfflineUnitPassRate === null || evalOfflineUnitPassRate === undefined) {
+    return hasVitestReport ? 'fail' : 'skipped'
+  }
+  return evalOfflineUnitPassRate === 1 ? 'pass' : 'fail'
+}
+
+export function computeGenAiLoopReason({ hasApiKey, hasVitestReport = false, evalOfflineUnitPassRate }) {
+  const offlineExecuted = typeof evalOfflineUnitPassRate === 'number' && Number.isFinite(evalOfflineUnitPassRate)
+  if (!hasApiKey) {
+    if (offlineExecuted) {
+      return 'DEEPSEEK_API_KEY not set: live paid real-model eval skipped; offline unit assertions executed and latest committed docs/real-model-eval-report.json included for baseline visibility.'
+    }
+    if (hasVitestReport) {
+      return 'DEEPSEEK_API_KEY not set: live paid real-model eval skipped; offline unit test suite (tests/real-model-eval.test.js) missing or produced no active assertions.'
+    }
+    return 'DEEPSEEK_API_KEY not set and Vitest report not found: live paid real-model eval and offline unit assertions skipped; latest committed docs/real-model-eval-report.json included for baseline visibility.'
+  }
+  if (offlineExecuted) return undefined
+  if (hasVitestReport) {
+    return 'Offline unit test suite (tests/real-model-eval.test.js) missing or produced no active assertions.'
+  }
+  return 'Vitest report not found: offline unit assertions skipped; latest docs/real-model-eval-report.json included.'
+}
+
 function buildSnapshot() {
   if (collect) runCollectors()
 
@@ -366,6 +392,7 @@ function buildSnapshot() {
   const cliPassRate = suitePassRate(vitest, 'tests/cli.test.js')
   const compatPassRate = suitePassRate(vitest, 'tests/compat.test.js')
   const evalUnitPassRate = suitePassRate(vitest, 'tests/real-model-eval.test.js')
+  const heldoutSplitDefined = HELDOUT_IDS.size > 0 && API_SCENARIOS.every(s => s.split === 'dev' || s.split === 'heldout')
 
   const vitestSummary = vitest
     ? {
@@ -441,10 +468,16 @@ function buildSnapshot() {
       },
     },
     'genai-quality-routing': {
-      status: hasApiKey ? 'pass' : 'skipped',
-      reason: hasApiKey
-        ? undefined
-        : 'DEEPSEEK_API_KEY not set: live paid real-model eval skipped; offline unit assertions executed and latest committed docs/real-model-eval-report.json included for baseline visibility.',
+      status: computeGenAiLoopStatus({
+        evalOfflineUnitPassRate: evalUnitPassRate,
+        heldoutSplitDefined,
+        hasVitestReport: Boolean(vitest),
+      }),
+      reason: computeGenAiLoopReason({
+        hasApiKey,
+        hasVitestReport: Boolean(vitest),
+        evalOfflineUnitPassRate: evalUnitPassRate,
+      }),
       metrics: {
         apiPassRate: realEval?.layers?.api?.summary?.successRate ?? null,
         firstAttemptValidRate,
@@ -452,7 +485,7 @@ function buildSnapshot() {
         routingNeedsUiMissRate: realNeedsUi?.total ? Number((1 - realNeedsUi.successRate).toFixed(4)) : null,
         browserPassRate: realEval?.layers?.browser?.summary?.successRate ?? null,
         evalOfflineUnitPassRate: evalUnitPassRate,
-        heldoutSplitDefined: HELDOUT_IDS.size > 0 && API_SCENARIOS.every(s => s.split === 'dev' || s.split === 'heldout'),
+        heldoutSplitDefined,
         manualFalsePositiveRate: calibration.automatedPassedReviewed > 0 ? calibration.falsePositiveRate : null,
       },
       extra: {
@@ -593,12 +626,12 @@ function buildSnapshot() {
   return snapshot
 }
 
-function runReflect(snapshot, baseline) {
+export function runReflect(snapshot, baseline) {
   const results = {}
   let guardrailBreachedCount = 0
   for (const def of loopsCfg.loops) {
     const loopSnap = snapshot.loops[def.id]
-    if (!loopSnap || loopSnap.status === 'skipped') {
+    if (!loopSnap || (loopSnap.status === 'skipped' && def.id !== 'genai-quality-routing')) {
       results[def.id] = { verdict: 'skipped', reason: loopSnap?.reason || 'loop skipped', metrics: {} }
       continue
     }
@@ -622,7 +655,12 @@ function runReflect(snapshot, baseline) {
     else if (hasGuardrailBreach) { verdict = 'guardrail_breached'; guardrailBreachedCount++ }
     else if (hasRegressed) verdict = 'regressed'
     else if (hasImproved) verdict = 'improved'
-    results[def.id] = { priorityTier: def.priorityTier, verdict, metrics: metricDiffs }
+    results[def.id] = {
+      priorityTier: def.priorityTier,
+      verdict,
+      ...(loopSnap.status === 'skipped' && loopSnap.reason ? { reason: loopSnap.reason } : {}),
+      metrics: metricDiffs,
+    }
   }
   return {
     comparedAt: new Date().toISOString(),
@@ -725,4 +763,5 @@ function main() {
   }
 }
 
-main()
+const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+if (isMain) main()
