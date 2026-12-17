@@ -3,7 +3,7 @@ import { DEFAULTS, clientPolicy, resolveConfig } from '../src/config.js'
 import { guidanceText } from '../src/guidance.js'
 import { createRenderTool, RENDER_TOOL } from '../src/tools/render.js'
 import { createComposeTool } from '../src/tools/compose.js'
-import { createWidgetTool, validateWidget, WIDGET_FIELDS, WIDGET_TOOL } from '../src/tools/widget.js'
+import { createWidgetTool, validateWidget, widgetSize, WIDGET_FIELDS, WIDGET_TOOL } from '../src/tools/widget.js'
 import { uiPrompt } from '../src/commands.js'
 
 const config = resolveConfig({})
@@ -52,9 +52,23 @@ describe('ui_render_widget tool', () => {
   it('accepts a widget and rejects script tags, bad types and oversize payloads', async () => {
     expect((await tool.execute({ html: '<div id=x></div>', css: '#x{}', jsExpressions: ['1'] })).ok).toBe(true)
     expect(validateWidget({ html: '<script>alert(1)</script>' }, config).join()).toMatch(/must not contain <script>/)
+    expect(validateWidget({ html: '<script/src="https://example.com/a.js"></script>' }, config).join()).toMatch(/must not contain <script>/)
+    expect(validateWidget({ html: '<SCRIPT\tsrc="x"></SCRIPT>' }, config).join()).toMatch(/must not contain <script>/)
+    expect(validateWidget({ html: '<div>ok</div><script' }, config).join()).toMatch(/must not contain <script>/)
     expect(validateWidget({ html: 'x', jsExpressions: 'go()' }, config).join()).toMatch(/array of strings/)
     expect(validateWidget({ css: 'a{}' }, config).join()).toMatch(/html: required/)
     expect(validateWidget({ html: 'x'.repeat(DEFAULTS.maxWidgetBytes + 1) }, config).join()).toMatch(/limit is/)
+  })
+
+  it('counts title and placeholderMessages in widgetSize and against maxWidgetBytes', () => {
+    const tightConfig = resolveConfig({ maxWidgetBytes: 1000 })
+    const bigTitle = { title: 't'.repeat(200_000), html: '<div>ok</div>' }
+    expect(widgetSize(bigTitle)).toBe(200_000 + '<div>ok</div>'.length)
+    expect(validateWidget(bigTitle, tightConfig).join()).toMatch(/limit is 1000/)
+
+    const bigPlaceholders = { html: '<div>ok</div>', placeholderMessages: ['p'.repeat(200_000)] }
+    expect(widgetSize(bigPlaceholders)).toBe(200_000 + '<div>ok</div>'.length)
+    expect(validateWidget(bigPlaceholders, tightConfig).join()).toMatch(/limit is 1000/)
   })
 
   it('mentions the configured CDN and network policy to the model', () => {

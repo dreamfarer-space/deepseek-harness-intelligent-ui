@@ -7,6 +7,9 @@
  */
 import { RESOURCE_MODE } from '../resource-mode.js';
 import { clientPolicy } from '../config.js';
+import { validateWidget, widgetSize } from './widget-validation.js';
+
+export { validateWidget, widgetSize };
 
 export const WIDGET_TOOL = 'ui_render_widget';
 
@@ -86,38 +89,4 @@ export function createWidgetTool(config) {
       };
     },
   };
-}
-
-/**
- * @param {any} args
- * @param {ReturnType<import('../config.js').resolveConfig>} config
- * @returns {string[]}
- */
-export function validateWidget(args, config) {
-  const errors = [];
-  if (typeof args !== 'object' || args === null) return ['arguments: expected object'];
-  const str = (k, required) => {
-    const v = args[k];
-    if (v === undefined) { if (required) errors.push(`${k}: required`); return; }
-    if (typeof v !== 'string') errors.push(`${k}: expected string`);
-  };
-  str('title');
-  str('css');
-  str('html', true);
-  str('jsFunctions');
-  if (typeof args.html === 'string' && args.html.trim() === '') errors.push('html: must not be empty');
-  for (const k of ['placeholderMessages', 'jsExpressions']) {
-    const v = args[k];
-    if (v !== undefined && (!Array.isArray(v) || v.some(x => typeof x !== 'string'))) errors.push(`${k}: expected array of strings`);
-  }
-  if (args.initialHeight !== undefined && (typeof args.initialHeight !== 'number' || !Number.isFinite(args.initialHeight) || args.initialHeight <= 0)) {
-    errors.push('initialHeight: expected positive number');
-  }
-  if (typeof args.html === 'string' && /<script[\s>]/i.test(args.html)) {
-    errors.push('html: must not contain <script>; put code in jsFunctions/jsExpressions');
-  }
-  const size = ['css', 'html', 'jsFunctions'].reduce((n, k) => n + (typeof args[k] === 'string' ? args[k].length : 0), 0)
-    + (Array.isArray(args.jsExpressions) ? args.jsExpressions.join('').length : 0);
-  if (size > config.maxWidgetBytes) errors.push(`widget is ${size} characters; the limit is ${config.maxWidgetBytes}`);
-  return errors;
 }

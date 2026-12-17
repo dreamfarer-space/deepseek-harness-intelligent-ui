@@ -10,7 +10,7 @@
  * @module deepseek-harness-intelligent-ui/compose
  */
 import { HARMLESS_NOTES, validateTree } from '../catalog/catalog.js';
-import { validateWidget } from '../tools/widget.js';
+import { validateWidget, widgetSize } from '../tools/widget.js';
 import { COMPOSE_TOOL } from './constants.js';
 
 export { COMPOSE_TOOL };
@@ -253,8 +253,7 @@ export function validateComposition(args, config, capabilities = {}) {
       for (const key of BLOCK_FIELDS.widget) if (key !== 'type' && block[key] !== undefined) widgetArgs[key] = block[key];
       for (const error of validateWidget(widgetArgs, config)) errors.push(`${at}(${block.id}).${error}`);
       stats.widget++;
-      total += ['css', 'html', 'jsFunctions'].reduce((n, k) => n + (typeof block[k] === 'string' ? block[k].length : 0), 0)
-        + (Array.isArray(block.jsExpressions) ? block.jsExpressions.join('').length : 0);
+      total += widgetSize(block);
       for (const key of ['title', 'initialHeight', 'placeholderMessages', 'css', 'html', 'jsFunctions', 'jsExpressions']) {
         if (block[key] !== undefined) entry[key] = block[key];
       }
