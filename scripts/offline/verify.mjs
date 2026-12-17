@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 // Public extension SDK and the deliberately shipped example, in both package modes.
 const extensionAssets = new Set([
-  'client/client.d.ts', 'docs/component-extensions.md',
+  'client/client.d.ts', 'renderer/renderer.d.ts', 'docs/component-extensions.md',
   ...[
     'build-dsh-client.mjs', 'cordis.patch.yml', 'dsh-client.bundle.js', 'dsh-client.js',
     'host.mjs', 'index.html', 'manifest.js', 'package.template.json', 'renderers.js', 'serve.mjs',
