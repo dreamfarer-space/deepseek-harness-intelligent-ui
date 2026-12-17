@@ -5,6 +5,7 @@
 import { validateTree } from '../catalog/catalog.js';
 import { splitComposeUiId, validateComposition, compositionFieldKeys } from '../compose/compose.js';
 import { COMPOSE_TOOL } from '../compose/constants.js';
+import { validateWidget } from '../tools/widget.js';
 
 const MAX_ARGUMENT_CHARS = 480_000;
 const TOOLS = new Set(['ui_render', 'ui_patch', 'ui_render_widget', COMPOSE_TOOL]);
@@ -109,8 +110,9 @@ export function projectNativeUiEvents(events, { hostId, sessionId }) {
         definition: def, policy, turn, seq });
       continue;
     }
-    if (call.kind === 'ui_render_widget' && text(args.html)) {
+    if (call.kind === 'ui_render_widget') {
       if (latest.has(id)) continue;
+      if (validateWidget(args, { maxWidgetBytes: MAX_ARGUMENT_CHARS }).length > 0) continue;
       latest.set(id, { kind: 'widget', hostId, sessionId, uiId: id, version: 1,
         title: typeof args.title === 'string' ? args.title : undefined,
         definition: args, policy, turn, seq });
