@@ -1,6 +1,6 @@
 # RFC：A2UI Route A 架构演进与分阶段实施路线图
 
-- **文档状态**：草案（征求维护者共识，尚未进入代码实施）
+- **文档状态**：已采纳（维护者 `@dreamfarer-space` 已在 PR #135 确认采纳 Route A 路线图及 `PR-1` 至 `PR-5` 的取舍顺序，并确认该类 RFC 合入 `docs/`；后续按阶段独立发起代码 PR）
 - **关联记录**：已关闭 PR #134（`stitch/feat/a2ui-express-dsl-repair-jm1-66fd88f0-774e-4a40-a5a0-e131ff1c0978`，提交 `a09c16ba`）
 - **基线依据**：[`product.md`](../product.md)、[`.stitch/loops.json`](../.stitch/loops.json)、[`docs/component-roadmap.md`](./component-roadmap.md)、[`docs/stitch-loop.md`](./stitch-loop.md)、[`package.json`](../package.json)（当前版本 `0.2.18`）
 - **当前产物基线**：`client/client.js` = `584,000 B`（目标预算 `<= 600,000 B`，剩余空间 `16,000 B`）；`renderer/renderer.js` = `746,386 B`（目标预算 `<= 900,000 B`）；默认 npm tarball = `570,580 B`（`557.2 kB`，硬上限 `<= 1,000,000 B`）
@@ -22,7 +22,7 @@
 Route A 聚焦四个具体演进方向：
 1. **更稳健的无损容错**：在不改变既有安全/交互语义与 `lenientValidation` 契约的前提下，仅以极小、可逆的无损归一化减少模型偶发格式偏差导致的整树拒绝。
 2. **更平滑的流式首屏体验**：通过轻量级 `BlueprintFrame` 流式骨架/占位机制改善组件树生成阶段的视觉稳定性，严格守住 `streamingCls < 0.05` 与 `client/client.js <= 600,000 B` 预算。
-3. **Catalog Schema 与 Renderer 解耦**：将组件元数据/校验定义与 React 渲染实现清晰分层，降低双端（`client/client.js` 与 `renderer/renderer.js`）维护耦合，并为后续扩展与按需优化留出空间。
+3. **Catalog Schema 与 Renderer 解耦**：在 `src/catalog/catalog.js` 已独立于 React、`renderer-src/index.tsx` 已直接复用 `client-src/catalog/components.tsx` 的 `renderNode` 的基础上，进一步拆分单体目录定义/校验模块与宿主状态/桥接装配胶水，降低双端（`client/client.js` 与 `renderer/renderer.js`）维护耦合，并为后续扩展与按需优化留出空间。
 4. **以真实模型数据驱动的可选协议与预设演进**：仅在 `dev` 集真实模型评测显著优于现行 JSON 协议且不突破包体与安全红线的前提下，才评估是否立项 Express DSL、Macro 路由或设计系统预设。
 
 ### 1.3 严格外部依赖边界（Non-Goals）
@@ -45,7 +45,7 @@ Route A 聚焦四个具体演进方向：
 | **红线 3：零沙箱 / CSP / 断言放松** | Widget 始终保持 `<iframe sandbox="allow-scripts allow-forms">`（严禁添加 `allow-same-origin`、`allow-top-navigation`、`allow-popups`、`allow-downloads`），CSP 保持 `default-src 'none'`、`form-action 'none'`、`base-uri 'none'`，维持 document-bound `MessageChannel` 与 per-document token；Catalog 所有文本仅作为 React 文本渲染，绝不输出原始 HTML；严禁为让 CI 变绿而削弱安全检查或既有断言。 | `npm run e2e:security`（39/39+ 边界检查全过）、`tests/fuzz-data-dos.test.js`、`tests/widget-containment.client.test.tsx` |
 | **红线 4：本地优先与显式用户授权** | 表格排序/搜索/筛选/分页/导出、图表悬停与图例切换、`Plot`/`computed` 滑块、地图平移缩放、Tab/Accordion 切换等浏览器可计算交互必须在本地完成，**0 模型调用**。触发模型续聊（`sendPrompt`）、新开会话（`sessionTarget: "new"`）及受控宿主动作（`action`）必须经由显式且 `event.isTrusted === true` 的原生用户确认。 | `npm run e2e:controlled`、`npm run loop:frontend`（`localFirstExtraRequests === 0`） |
 | **红线 5：诚实度量与证据分层** | 严禁伪造、夸大或以启发式估算替代实测指标；当缺少 `DEEPSEEK_API_KEY`、Firefox/WebKit 引擎或本地 `dsh` 二进制时，报告必须如实标注 `status: "skipped"` 及原因。严格区分 **Mock E2E**、**Real-Model API**、**Real-Model Browser** 三层证据，任一层通过不可替代另一层。 | `npm run loop:reflect`、`npm run eval:real`（仅人工按需触发，严禁在 PR CI 自动调用付费模型） |
-| **红线 6：跨平台与 CI 门禁完整** | 所有脚本与测试必须在 Windows（PowerShell 5.1 / cmd）、Linux、macOS 与 Node `>= 22.13` 下无 POSIX 专属依赖正常运行；不得破坏 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 中的 12 项必过检查与 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 的 npm Trusted Publishing 流程；保持 [`src/compat.js`](../src/compat.js) 的 `SUPPORTED_DSH_RANGE`、`TESTED_DSH_VERSIONS` 与 `package.json` `peerDependencies` 严格同步。 | `npm test`、`npm run typecheck`、`npm run loop:docs`、`npm run release:check` |
+| **红线 6：跨平台与 CI 门禁完整** | 所有脚本与测试必须在 Windows（PowerShell 5.1 / cmd）、Linux、macOS 与 Node `>= 22.13` 下无 POSIX 专属依赖正常运行；不得破坏 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 中的 8 项必需检查（见 [`CONTRIBUTING.md`](../CONTRIBUTING.md) Required checks：5 项跨平台 `test` 与 3 项 `dsh` 兼容检查，对应 `main-required-ci` 规则集）与 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 的 npm Trusted Publishing 流程；保持 [`src/compat.js`](../src/compat.js) 的 `SUPPORTED_DSH_RANGE`、`TESTED_DSH_VERSIONS` 与 `package.json` `peerDependencies` 严格同步。 | `npm test`、`npm run typecheck`、`npm run loop:docs`、`npm run release:check` |
 
 > **跨 Loop 仲裁优先级**（见 [`.stitch/loops.json`](../.stitch/loops.json)）：安全与隐私（Tier 1） > 正确性与向后兼容（Tier 2） > 无障碍与基础可用性（Tier 3） > 性能与稳定性（Tier 4） > 视觉美学与包体优化（Tier 5） > 文档与体验增强（Tier 6）。低优先级 PR 绝不可突破高优先级 Guardrail。
 
@@ -85,13 +85,13 @@ Route A 聚焦四个具体演进方向：
   - 合法 JSON 回归：未对齐 [`src/catalog/catalog.js`](../src/catalog/catalog.js) 中的 `HARMLESS_NOTES` 与 `DECORATIVE_PROPS` 白名单，导致原本合法的 `Chart.series` 带 `note` 字段在修复阶段被整组删除。
   - 有损丢弃破坏交互与安全边界：丢弃非法 `Form.localOnly`（如 `localOnly: 1`）会将本地表单静默变为可提交表单；丢弃非法 `Form.prompt`、`Choice.multiple`/`minSelect` 会篡改交互契约；原型污染与字符串长度上限检查仅覆盖顶层对象，导致 `Plot.props.params` 嵌套 `__proto__` 或 50,000 字符 `label` 时被静默删除并返回 `ok: true`。
   - 回放分歧：[`src/catalog/patch.js`](../src/catalog/patch.js) 的 `collectUis()` 在回放历史消息时对曾被拒绝（正文 `UI not rendered:`、`meta.ok: false`）的调用重新执行修复，复活为可补丁 UI，与 [`src/portable/artifacts.js`](../src/portable/artifacts.js) 的 `projectNativeUiEvents` 产生跨端分歧。
-  - 数值字符串解析缺陷：正则缺少千分位后的小数分支，导致 `"$1,200.50"`、`"€1,200.50"` 解析返回 `undefined`，与 JSDoc 不符。
+  - 数值字符串解析与无损边界缺陷：正则缺少千分位后的小数分支，导致 JSDoc 宣称支持的 `"$1,200.50"`、`"€1,200.50"` 解析返回 `undefined`；更重要的是，在纯数值字段中剥离货币符号（`$`、`€` 等）会静默丢失币种单位，本身不符合无损原则。
 - **后续硬性规范**：
   1. **严格限定“无损（Lossless-Only）”**：服务端自动归一化**绝不允许静默丢弃任何可能影响安全边界或交互语义的属性**（包括但不限于 `Form.localOnly`、`Form.prompt`、`Form.sessionTarget`、`Choice.multiple`、`Choice.minSelect`/`maxSelect`、`Plot.props.params`、`Button.action`/`prompt`、`dataRef` 等）。遇到非法值必须原样拒绝（`ok: false`）。
   2. **单一白名单真相源**：所有校验与无损归一化必须直接复用 [`src/catalog/catalog.js`](../src/catalog/catalog.js) 中的 `HARMLESS_NOTES` 与 `DECORATIVE_PROPS`，禁止另起炉灶的平行白名单；必须以回归测试覆盖 `Chart.series[].note` 等既有合法用例。
   3. **递归深层安全校验优先**：原型污染（`__proto__`、`constructor`、`prototype`）与尺寸/长度/深度上限校验必须递归覆盖所有嵌套数组与对象，且发生在任何归一化之前，命中即直接拒绝。
   4. **回放与投影严格一致**：[`src/catalog/patch.js`](../src/catalog/patch.js) 的 `collectUis()` / `collectUisFromEvents()` 绝不得复活历史被拒（`UI not rendered:` 或 `meta.ok === false`）的调用，必须与 [`src/portable/artifacts.js`](../src/portable/artifacts.js) 的 `projectNativeUiEvents` 及 `tests/legacy-replay.test.js` Golden Session 回放 100% 一致。
-  5. **数值字符串解析精确完备**：若纳入严格数值字符串无损转换，正则与单测必须完整覆盖千分位整数与千分位小数（如 `"$1,200.50"`、`"€1,200.50"`、`"1,200.5"`、`"-3,450.25"`），同时拒绝歧义或非法格式，确保实现、注释与单测完全一致。
+  5. **纯数值字符串无损边界清晰**：若纳入严格数值字符串无损转换，**仅允许转换不含单位/币种的纯数字千分位整数与小数**（如 `"1,200"`、`"1,200.50"`、`"-3,450.25"`）；对于携带货币符号或单位的字符串（如 `"$1,200.50"`、`"€1,200.50"`、`"¥1,200"`），在数值字段中剥离符号会导致单位语义丢失，必须明确拒绝（不得静默剥离币种符号），同时拒绝其他歧义或非法格式，确保实现、注释与单测完全一致。
 
 ### 3.4 Express DSL 落地前置真实模型评测门禁
 
@@ -99,10 +99,10 @@ Route A 聚焦四个具体演进方向：
 - **后续硬性规范**：
   1. **严格 `dev` / `heldout` 隔离**：Express DSL 方案设计与提示词迭代**仅允许在 `dev` 评测集**（`npm run eval:real -- --stage api --split dev`）上进行，严禁在 `heldout` 集上调优（遵循 `.stitch/loops.json` `antiOverfitting.heldoutAllowedForTuning: false`）。
   2. **强制提供真实模型（Real-Model API）对照基准**：在提交 Express DSL 代码 PR 之前，必须在同等模型（如 `deepseek-flash`）与同等 `dev` 用例集上，对比现行 JSON 协议与 Express 候选方案的四项实测指标：
-     - **首次生成 Schema 通过率**（`firstAttemptValidRate`，目标 `>= 97%`，且不得低于现行基线）；
+     - **首次 UI 工具调用有效率**（`firstAttemptValidRate`，对应 [`scripts/eval/api-stage.mjs`](../scripts/eval/api-stage.mjs) 中首次 UI 工具执行结果 `ui[0].ok`，目标 `>= 97%`，且不得低于现行基线）；
      - **路由准确率**（Group F `no-ui` 误触发率 `<= 3%`、`needs-ui` 漏触发率 `<= 5%`，以及 Group H 多工具干扰不退化）；
      - **真实 API 计费 Token 消耗**（prompt token + completion token 均来自 API 响应 `usage` 字段，禁止以字符数除法冒充真实 Token）；
-     - **端到端首屏与完成延迟**（p50 / p95）。
+     - **分阶段延迟指标**（p50 / p95）：API 阶段以 [`scripts/eval/api-stage.mjs`](../scripts/eval/api-stage.mjs) 实测记录的 `apiMs` / `apiCallsMs` / `caseMs` 为准；首屏渲染延迟（Time-to-First-Render）须在浏览器阶段（Real-Model Browser / 真实 DSH Web）单独测量，不与 API 阶段混淆。
   3. **诚实汇报**：若因缺少 `DEEPSEEK_API_KEY` 暂无法实测，报告必须标注 `status: "skipped"`，且 Express DSL 提案不得越过此门禁进入合并流程。
 
 ### 3.5 前端独立 PR 体积、证据与视觉/无障碍规范
@@ -125,21 +125,21 @@ Route A 聚焦四个具体演进方向：
 
 | 阶段 / PR | 单一目标与改动边界 | 准入门禁（必须满足方可合入） | 必交实测证据 | 独立回滚策略 |
 | --- | --- | --- | --- | --- |
-| **PR-0（本 PR）**<br>RFC 立项与路线图对齐 | 仅新增 `docs/rfc-a2ui-route-a-roadmap.md`，对齐 Route A 边界、6 条红线、PR #134 整改规范与分阶段路线图；**0 代码改动**。 | 维护者就本 RFC 第 5 节决策点达成共识；`npm run loop:docs -- --strict` 与 `check-pack.mjs` 全过；产物与 tarball 均为 `0 B` 增量。 | `docs-i18n-check` 0 漂移/0 死链；`git diff` 仅含文档；`client.js` / `renderer.js` / tarball 增量均为 `0 B`。 | 直接 `git revert` 文档提交，零运行时影响。 |
-| **PR-1**<br>无损服务端小修复 | 仅在 `src/catalog/` 中引入极小、严格无损的归一化（例如：大小写不敏感枚举匹配、补齐千分位含小数的严格数值字符串转换），**绝不新增有损 `drop`**、不改 `src/tools/render.js` Schema、不改前端。 | 100% 复用 `HARMLESS_NOTES`/`DECORATIVE_PROPS`；深层原型污染/长度检查优先；`collectUis()` 不复活历史被拒调用；全量单测 + Golden Session 回放 + `fuzz-data-dos` 全过。 | 新增针对 `Chart.series[].note`、`Form.localOnly: 1`、`Plot.props.params` 嵌套 `__proto__`、`$1,200.50`/`€1,200.50` 与 `collectUis()` 不复活被拒调用的回归单测；`client.js` / `renderer.js` 字节增量披露（预期 `0 B` 或极小）。 | 单提交 `git revert`；且受 `lenientValidation` 配置项开关控制。 |
+| **PR-0（本 PR）**<br>RFC 立项与路线图对齐 | 仅新增 `docs/rfc-a2ui-route-a-roadmap.md`，对齐 Route A 边界、6 条红线、PR #134 整改规范与分阶段路线图；**0 代码改动**。 | 维护者确认采纳路线图顺序并合入 `docs/`（已在 PR #135 获 `@dreamfarer-space` 确认）；`npm run loop:docs -- --strict` 与 `check-pack.mjs` 全过；产物与 tarball 均为 `0 B` 增量。 | `docs-i18n-check` 0 漂移/0 死链；`git diff` 仅含文档；`client.js` / `renderer.js` / tarball 增量均为 `0 B`。 | 直接 `git revert` 文档提交，零运行时影响。 |
+| **PR-1**<br>无损服务端小修复 | 仅在 `src/catalog/` 中引入极小、严格无损的归一化（例如：大小写不敏感枚举匹配、纯数字千分位含小数的严格数值字符串转换，如 `"1,200.50"` / `"-3,450.25"`），**绝不新增有损 `drop`、绝不静默剥离 `$`/`€` 等货币符号**、不改 `src/tools/render.js` Schema、不改前端。 | 100% 复用 `HARMLESS_NOTES`/`DECORATIVE_PROPS`；深层原型污染/长度检查优先；`collectUis()` 不复活历史被拒调用；全量单测 + Golden Session 回放 + `fuzz-data-dos` 全过。 | 新增针对 `Chart.series[].note`、`Form.localOnly: 1`、`Plot.props.params` 嵌套 `__proto__`、纯数字 `"1,200.50"` 无损转换、带币种 `"$1,200.50"`/`"€1,200.50"` 拒绝（避免丢失单位），以及 `collectUis()` 不复活被拒调用的回归单测；`client.js` / `renderer.js` 字节增量披露（预期 `0 B` 或极小）。 | 单提交 `git revert`；且受 `lenientValidation` 配置项开关控制。 |
 | **PR-2**<br>前端流式占位 `BlueprintFrame` | 仅在 `client-src/`（及同步 `renderer-src/`）引入轻量级 `BlueprintFrame` 流式占位骨架，替代或平滑化流式阶段的布局跳动；不改 Host 协议与 Schema。 | `client/client.js <= 600,000 B`；`streamingCls < 0.05`；`axe-core` Critical/Serious = `0`；完整支持 `zh`/`en`、浅/深双主题、`44×44px` 触控目标与 `prefers-reduced-motion`。 | `client.js` & `renderer.js` 前后精确字节表；`npm run loop:frontend` 与 `npm run loop:perf` 报告；真实 DSH Web 录制/截图（修改前 vs 修改后对比，含浅/深色与 `360px` 视口）。 | 单提交 `git revert` 并重建 `client/client.js`、`renderer/renderer.js`，不影响历史会话数据。 |
-| **PR-3**<br>Catalog Schema 与 Renderer 解耦 | 将组件 Schema/元信息与 React 渲染实现做清晰模块分层，消除 `client-src/` 与 `renderer-src/` 之间的重复耦合，**不改变任何对外导出、组件行为或校验语义**。 | 公开导出（`package.json` `exports`）与 `.d.ts` 契约零破坏；Client vs Portable 共享 Fixture 100% 一致；`client/client.js` 体积持平或下降（必须 `<= 600,000 B`）。 | `client.js` & `renderer.js` 前后精确字节对比；`npm test`、`npm run typecheck`、`e2e:security`、`e2e:controlled`、`e2e:extensions`、`loop:frontend` 全过。 | 纯内部重构，单提交 `git revert` 即可无损恢复。 |
+| **PR-3**<br>Catalog Schema 与 Renderer 解耦 | 基于 `src/catalog/catalog.js` 已独立于 React 且 `renderer-src/index.tsx` 已直接复用 `client-src/catalog/components.tsx` 的 `renderNode` 这一现状，进一步拆分：`src/catalog/catalog.js` 中的组件 Schema 元信息与校验引擎分层；`client-src/catalog/components.tsx` 的节点分发/渲染器注册表与宿主状态/桥接胶水解耦；抽离 `client-src/` 与 `renderer-src/index.tsx` 重复的树索引（`treeNodes`）与宿主无关 Surface 装配逻辑。**不改变任何对外导出、组件行为或校验语义**。 | 公开导出（`package.json` `exports`）与 `.d.ts` 契约零破坏；Client vs Portable 共享 Fixture 100% 一致；`client/client.js` 体积持平或下降（必须 `<= 600,000 B`）。 | `client.js` & `renderer.js` 前后精确字节对比；`npm test`、`npm run typecheck`、`e2e:security`、`e2e:controlled`、`e2e:extensions`、`loop:frontend` 全过。 | 纯内部重构，单提交 `git revert` 即可无损恢复。 |
 | **PR-4（条件触发）**<br>Express DSL 独立立项与实现 | **前置门禁**：仅当基于 `dev` 集的真实模型 API 评测证明 Express DSL 在首试合法率、路由准确率、真实计费 Token 与延迟上具备明确净收益，且另行获批 Schema `anyOf`/`oneOf` 与体积方案后，才开启本阶段。 | 满足第 3.2 节全部 DSL 边界契约与第 3.4 节真实模型 `dev` 门禁；`client/client.js <= 600,000 B`；`ui_patch` / `ui_compose` / `projectNativeUiEvents` 全链路一致；不引入未使用的死代码。 | 真实模型 `dev` 集完整对比报告（API 实测 `usage` Token、首试通过率、路由准确率、p50/p95 延迟）；Fuzz/深度上限/词法 `<a2ui>`/流式 ID 一致性单测；`client.js` & `renderer.js` 字节对比与真实 DSH Web 流式录制。 | 通过独立配置开关默认关闭/灰度启用，或整 PR `git revert` 退回纯 JSON 协议，不影响历史 JSON 会话回放。 |
 | **PR-5（按需评估）**<br>Macro / 路由与设计系统预设 | 基于 PR-3 解耦后的目录结构，按需评估轻量化常用版式 Macro（纯声明式展开，无新依赖）、路由提示词微调（基于 `dev` 评测）与极简中性色设计系统预设。 | 路由改动仅在 `dev` 集验证且 `prompt+schema token delta <= +5%`、`no-ui <= 3%`、`needs-ui <= 5%`；设计预设保持 `styles.ts`/`theme.ts` 单一真相源与 `0` 死样式；`client.js <= 600,000 B`。 | `dev` 真实模型路由对比（若触及 `src/guidance.js`）；`loop:frontend` 39 组件全矩阵 0 溢出/0 对比度失败；修改前 vs 修改后双主题对比截图与字节变更表。 | 各子能力可拆为独立微 PR，任一预设或 Macro 均可单独 `git revert`。 |
 
 ---
 
-## 5. 待维护者确认的决策点清单
+## 5. 决策点与共识记录
 
-在启动 PR-1 及后续任何代码 PR 之前，恳请维护者 `@dreamfarer-space` 就以下 5 项决策点明确意见：
+以下记录维护者 `@dreamfarer-space` 在 PR #135 中的拍板结论及后续各独立子 PR 的执行口径：
 
-1. **路线图优先级与分阶段顺序**：是否认可按 `PR-0（本 RFC）→ PR-1（无损小修复）→ PR-2（BlueprintFrame）→ PR-3（Schema/Renderer 解耦）→ PR-4（Express DSL，真模型门禁驱动）→ PR-5（Macro/预设）` 推进，还是希望调整或裁撤其中某些阶段？
-2. **PR-1 无损修复的精确边界**：是否仅纳入「大小写不敏感枚举匹配」与「千分位含小数的严格数值字符串转换」两项无损归一化，并明确**不包含**任何必填属性别名映射（如 `content -> text`）或可选属性丢弃（`drop`）？
-3. **`client/client.js` 预算策略**：当前 `client/client.js` 为 `584,000 B`，距 `.stitch/loops.json` 的 `600,000 B` 目标仅剩 `16,000 B` 余量。在 PR-2 / PR-3 阶段，是否希望顺带通过解耦与去重为 `client/client.js` 腾出更多预算余量，然后再评估 PR-4？
-4. **Express DSL（PR-4）的立项门槛**：是否确认 Express DSL 必须先以独立的离线/真模型 `dev` 评测实验报告证明净收益（含真实 API 计费 Token、首试 Schema 通过率与延迟），并通过 `anyOf`/`oneOf` 工具 Schema 兼容性实测，才允许提交实现 PR？
-5. **文档索引位置**：为保证本 PR 对 npm tarball 体积增量为严格 `0 B`，本 PR 未修改打包范围内的 `README.md` / `README.zh-CN.md`。待 RFC 获批定稿后，是否需要在双语 README 的「文档」索引表中补充本 RFC 链接？
+1. **路线图优先级与分阶段顺序（已采纳）**：维护者已确认采纳 `PR-0（本 RFC）→ PR-1（无损小修复）→ PR-2（BlueprintFrame）→ PR-3（Schema/Renderer 解耦）→ PR-4（Express DSL，真模型门禁驱动）→ PR-5（Macro/预设）` 的推进与取舍顺序，并确认此类 RFC 文档合入 `docs/`。
+2. **PR-1 无损修复的精确边界**：仅纳入「大小写不敏感枚举匹配」与「纯数字千分位含小数的严格数值字符串转换」（如 `"1,200.50"`、`"-3,450.25"`），明确**不包含**任何必填属性别名映射（如 `content -> text`）、可选属性丢弃（`drop`）或静默剥离货币符号（如 `"$1,200.50"` / `"€1,200.50"`）。
+3. **`client/client.js` 预算策略**：当前 `client/client.js` 为 `584,000 B`，距 `.stitch/loops.json` 的 `600,000 B` 目标仅剩 `16,000 B` 余量。后续在 PR-2 / PR-3 阶段严格守住 `<= 600,000 B`，并优先通过 PR-3 的解耦与去重腾出预算余量，再评估 PR-4。
+4. **Express DSL（PR-4）的立项门槛**：必须先以独立的真实模型 `dev` 评测实验报告证明净收益（含真实 API 计费 Token、`firstAttemptValidRate`（`ui[0].ok`）、路由准确率、API 阶段 `apiMs`/`caseMs` 与浏览器阶段首屏延迟），并通过 `anyOf`/`oneOf` 工具 Schema 兼容性实测，方可提交实现 PR。
+5. **文档索引位置**：为保证本 PR 对 npm tarball 体积增量为严格 `0 B`，本 PR 未修改打包范围内的 `README.md` / `README.zh-CN.md`；如后续需要，可在单独文档索引 PR 中补充至双语 README 的「文档」索引表。
