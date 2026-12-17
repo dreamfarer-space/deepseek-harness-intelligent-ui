@@ -9,7 +9,11 @@ import { fileURLToPath } from 'node:url'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
 import { Config, DEFAULTS, clientPolicy, resolveConfig } from '../src/config.js'
-import { collectUis } from '../src/catalog/patch.js'
+import { collectUis, foldUiEvent } from '../src/catalog/patch.js'
+import { createComposeTool, COMPOSE_TOOL } from '../src/tools/compose.js'
+import { createPatchTool, PATCH_TOOL } from '../src/tools/patch.js'
+import { createRenderTool, RENDER_TOOL } from '../src/tools/render.js'
+import { createWidgetTool } from '../src/tools/widget.js'
 import { projectNativeUiEvents } from '../src/portable/artifacts.js'
 import { createControlledRuntime } from '../src/controlled/runtime.js'
 import { CATALOG_API_VERSION, extensionEntry, registerCatalogExtension } from '../src/catalog/extensions.js'
@@ -207,6 +211,260 @@ describe('15 config keys, volatile hot updates & /ui toggle matrix', () => {
     expect(collectUis(historicalRender, { render: 'ui_render', patch: 'ui_patch' }).size).toBe(1)
 
     await fork.dispose()
+  })
+
+  it('keeps settled ui_compose catalog blocks and lenient ui_render UIs patchable across kill-switches and tightened limits while excluding refused calls', async () => {
+    const relaxedCfg = resolveConfig({ enableCatalog: true, enableWidget: true, enableCompose: true, lenientValidation: true })
+    const largeWidgetHtml = `<div>${'x'.repeat(14_996)}</div>`
+    expect(largeWidgetHtml.length).toBe(15_007)
+
+    const composeArgs = {
+      title: 'Mixed report',
+      blocks: [
+        { id: 'intro', type: 'markdown', text: 'Overview.' },
+        { id: 'chart', type: 'catalog', title: 'Metrics', root: 'c', components: [{ id: 'c', type: 'Chart', props: { kind: 'bar', labels: ['Q1'], series: [{ name: 'Rev', values: [10] }] } }] },
+        { id: 'sim', type: 'widget', title: 'Simulator', html: largeWidgetHtml },
+      ],
+    }
+    const composeTool = createComposeTool(relaxedCfg)
+    const settledComposeRes = await composeTool.execute(composeArgs, { callId: 'comp-old' })
+    expect(settledComposeRes.ok).toBe(true)
+    const settledComposeMeta = composeTool.output.presentationMeta(composeArgs, settledComposeRes)
+    const settledComposeMessages = [
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'comp-old', name: COMPOSE_TOOL, arguments: JSON.stringify(composeArgs) }] },
+      { role: 'tool', toolCallId: 'comp-old', isError: false, content: composeTool.output.render(composeArgs, settledComposeRes) },
+    ]
+    const settledComposeEvents = [
+      { seq: 1, type: 'tool/call', data: { callId: 'comp-old', name: COMPOSE_TOOL, arguments: JSON.stringify(composeArgs) } },
+      { seq: 2, type: 'tool/result', data: { callId: 'comp-old', message: { content: composeTool.output.render(composeArgs, settledComposeRes) }, meta: settledComposeMeta } },
+    ]
+
+    const tightenedCases = [
+      ['enableWidget: false', resolveConfig({ enableCatalog: true, enableWidget: false, enableCompose: true })],
+      ['enableCompose: false', resolveConfig({ enableCatalog: true, enableWidget: true, enableCompose: false })],
+      ['maxWidgetBytes: 10000', resolveConfig({ enableCatalog: true, enableWidget: true, enableCompose: true, maxWidgetBytes: 10_000 })],
+    ]
+
+    for (const [label, tightCfg] of tightenedCases) {
+      const tools = { render: RENDER_TOOL, patch: PATCH_TOOL, compose: COMPOSE_TOOL, config: tightCfg }
+      // collectUis() retains the catalog block
+      const collected = collectUis(settledComposeMessages, tools)
+      expect(collected.get('comp-old#chart')?.version, `${label} collectUis`).toBe(1)
+
+      // foldUiEvent() retains the catalog block
+      let state = { pending: Object.create(null), uis: Object.create(null) }
+      for (const ev of settledComposeEvents) state = foldUiEvent(state, ev, tools)
+      expect(state.uis['comp-old#chart']?.version, `${label} foldUiEvent`).toBe(1)
+
+      // plugin-registered sessionProjection also retains the catalog block even when enableCompose is false
+      let registeredProjection
+      const fakeCtx = {
+        tools: { register: () => {} },
+        commands: { register: () => {} },
+        inject: (names, cb) => {
+          if (names.includes('sessionProjections')) {
+            cb({
+              sessionProjections: {
+                register: unit => { registeredProjection = unit; return { stateOf: () => undefined } },
+              },
+              effect: () => {},
+            })
+          }
+        },
+      }
+      plugin.apply(fakeCtx, {
+        enableCatalog: tightCfg.enableCatalog,
+        enableWidget: tightCfg.enableWidget,
+        enableCompose: tightCfg.enableCompose,
+        maxWidgetBytes: tightCfg.maxWidgetBytes,
+      })
+      let projState = registeredProjection.init()
+      for (const ev of settledComposeEvents) projState = registeredProjection.apply(projState, ev)
+      expect(projState.uis['comp-old#chart']?.version, `${label} plugin projection`).toBe(1)
+
+      // ui_patch.execute() succeeds and advances version to 2
+      const patchRes = await createPatchTool(tightCfg).execute(
+        { uiId: 'comp-old#chart', baseVersion: 1, ops: [{ op: 'setProps', id: 'c', props: { kind: 'line' } }] },
+        { callId: 'p-tight', agent: { session: { deriveMessages: () => settledComposeMessages } } },
+      )
+      expect(patchRes.ok, `${label} ui_patch`).toBe(true)
+      expect(patchRes.ui.version, `${label} ui_patch version`).toBe(2)
+      expect(patchRes.ui.components[0].props.kind).toBe('line')
+    }
+
+    // Live admission checks remain enforced for new disallowed calls
+    expect((await createComposeTool(resolveConfig({ enableWidget: false })).execute(composeArgs, { callId: 'c-new' })).ok).toBe(false)
+    expect((await createComposeTool(resolveConfig({ maxWidgetBytes: 10_000 })).execute(composeArgs, { callId: 'c-new' })).ok).toBe(false)
+    expect((await createWidgetTool(resolveConfig({ maxWidgetBytes: 10_000 })).execute({ html: largeWidgetHtml })).ok).toBe(false)
+
+    // Historical lenient ui_render stays replayable and patchable after lenientValidation: false
+    const lenientRenderArgs = {
+      title: 'Lenient note',
+      root: 't',
+      components: [{ id: 't', type: 'Text', text: 'Accepted leniently' }],
+    }
+    const lenientRenderTool = createRenderTool(relaxedCfg)
+    const settledLenientRes = await lenientRenderTool.execute(lenientRenderArgs, { callId: 'r-lenient' })
+    expect(settledLenientRes.ok).toBe(true)
+    expect(settledLenientRes.normalized).toBeDefined()
+    const settledLenientMeta = lenientRenderTool.output.presentationMeta(lenientRenderArgs, settledLenientRes)
+    const settledLenientMessages = [
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'r-lenient', name: RENDER_TOOL, arguments: JSON.stringify(lenientRenderArgs) }] },
+      { role: 'tool', toolCallId: 'r-lenient', isError: false, content: lenientRenderTool.output.render(lenientRenderArgs, settledLenientRes) },
+    ]
+    const strictCfg = resolveConfig({ enableCatalog: true, lenientValidation: false })
+    const strictTools = { render: RENDER_TOOL, patch: PATCH_TOOL, compose: COMPOSE_TOOL, config: strictCfg }
+
+    expect(collectUis(settledLenientMessages, strictTools).get('r-lenient')?.version).toBe(1)
+
+    // foldUiEvent with meta.normalized and without meta.normalized fallback
+    for (const meta of [settledLenientMeta, { ok: true }]) {
+      let s = { pending: Object.create(null), uis: Object.create(null) }
+      s = foldUiEvent(s, { seq: 1, type: 'tool/call', data: { callId: 'r-lenient', name: RENDER_TOOL, arguments: JSON.stringify(lenientRenderArgs) } }, strictTools)
+      s = foldUiEvent(s, { seq: 2, type: 'tool/result', data: { callId: 'r-lenient', message: { content: settledLenientMessages[1].content }, meta } }, strictTools)
+      expect(s.uis['r-lenient']?.version).toBe(1)
+    }
+
+    const strictPatchRes = await createPatchTool(strictCfg).execute(
+      { uiId: 'r-lenient', baseVersion: 1, ops: [{ op: 'setProps', id: 't', props: { text: 'Patched under strict' } }] },
+      { callId: 'p-strict', agent: { session: { deriveMessages: () => settledLenientMessages } } },
+    )
+    expect(strictPatchRes.ok).toBe(true)
+    expect(strictPatchRes.ui.version).toBe(2)
+
+    // Live strict ui_render still refuses lenient-only input
+    const refusedRenderRes = await createRenderTool(strictCfg).execute(lenientRenderArgs, { callId: 'r-refused' })
+    expect(refusedRenderRes.ok).toBe(false)
+    expect(refusedRenderRes.summary).toMatch(/^UI not rendered:/)
+
+    // Refused ui_compose and refused ui_render never enter replay under any config
+    const refusedComposeRes = await createComposeTool(resolveConfig({ enableWidget: false })).execute(composeArgs, { callId: 'comp-refused' })
+    expect(refusedComposeRes.ok).toBe(false)
+    const refusedComposeMessages = [
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'comp-refused', name: COMPOSE_TOOL, arguments: JSON.stringify(composeArgs) }] },
+      { role: 'tool', toolCallId: 'comp-refused', isError: false, content: composeTool.output.render(composeArgs, refusedComposeRes) },
+    ]
+    const refusedRenderMessages = [
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'r-refused', name: RENDER_TOOL, arguments: JSON.stringify(lenientRenderArgs) }] },
+      { role: 'tool', toolCallId: 'r-refused', isError: false, content: createRenderTool(strictCfg).output.render(lenientRenderArgs, refusedRenderRes) },
+    ]
+
+    for (const cfg of [relaxedCfg, strictCfg]) {
+      const tools = { render: RENDER_TOOL, patch: PATCH_TOOL, compose: COMPOSE_TOOL, config: cfg }
+      expect(collectUis(refusedComposeMessages, tools).size).toBe(0)
+      expect(collectUis(refusedRenderMessages, tools).size).toBe(0)
+
+      let sCompose = { pending: Object.create(null), uis: Object.create(null) }
+      sCompose = foldUiEvent(sCompose, { seq: 1, type: 'tool/call', data: { callId: 'comp-refused', name: COMPOSE_TOOL, arguments: JSON.stringify(composeArgs) } }, tools)
+      sCompose = foldUiEvent(sCompose, { seq: 2, type: 'tool/result', data: { callId: 'comp-refused', message: { content: refusedComposeMessages[1].content }, meta: { ok: false } } }, tools)
+      expect(Object.keys(sCompose.uis)).toEqual([])
+
+      let sRender = { pending: Object.create(null), uis: Object.create(null) }
+      sRender = foldUiEvent(sRender, { seq: 1, type: 'tool/call', data: { callId: 'r-refused', name: RENDER_TOOL, arguments: JSON.stringify(lenientRenderArgs) } }, tools)
+      sRender = foldUiEvent(sRender, { seq: 2, type: 'tool/result', data: { callId: 'r-refused', message: { content: refusedRenderMessages[1].content }, meta: { ok: false } } }, tools)
+      expect(Object.keys(sRender.uis)).toEqual([])
+
+      const patchRefusedCompose = await createPatchTool(cfg).execute(
+        { uiId: 'comp-refused#chart', baseVersion: 1, ops: [{ op: 'setProps', id: 'c', props: { kind: 'line' } }] },
+        { callId: 'p-ref1', agent: { session: { deriveMessages: () => refusedComposeMessages } } },
+      )
+      expect(patchRefusedCompose).toMatchObject({ ok: false, code: 'unknown' })
+
+      const patchRefusedRender = await createPatchTool(cfg).execute(
+        { uiId: 'r-refused', baseVersion: 1, ops: [{ op: 'setProps', id: 't', props: { text: 'Nope' } }] },
+        { callId: 'p-ref2', agent: { session: { deriveMessages: () => refusedRenderMessages } } },
+      )
+      expect(patchRefusedRender).toMatchObject({ ok: false, code: 'unknown' })
+    }
+  })
+
+  it('does not resurrect historically refused ui_patch calls during deriveMessages replay or projection merge', async () => {
+    const relaxedCfg = resolveConfig({ enableCatalog: true, enableWidget: true, enableCompose: true })
+    const noWidgetCfg = resolveConfig({ enableCatalog: true, enableWidget: false, enableCompose: true })
+
+    const composeArgs = {
+      title: 'Upgrade regression',
+      blocks: [
+        { id: 'chart', type: 'catalog', title: 'Metrics', root: 'c', components: [{ id: 'c', type: 'Chart', props: { kind: 'bar', labels: ['Q1'], series: [{ name: 'Rev', values: [10] }] } }] },
+        { id: 'w', type: 'widget', title: 'Widget', html: '<p>ok</p>' },
+      ],
+    }
+    const composeTool = createComposeTool(relaxedCfg)
+    const settledComposeRes = await composeTool.execute(composeArgs, { callId: 'comp-1' })
+    expect(settledComposeRes.ok).toBe(true)
+    const settledComposeMeta = composeTool.output.presentationMeta(composeArgs, settledComposeRes)
+
+    const refusedPatchArgs = {
+      uiId: 'comp-1#chart',
+      baseVersion: 1,
+      ops: [{ op: 'setProps', id: 'c', props: { kind: 'line' } }],
+    }
+    // Simulate a historically refused patch (e.g. from pre-upgrade main under enableWidget: false):
+    // isError is false, meta.ok is false, and text starts with "UI not changed:".
+    const patchTool = createPatchTool(noWidgetCfg)
+    const refusedPatchRes = await patchTool.execute(
+      refusedPatchArgs,
+      { callId: 'p1', agent: { session: { deriveMessages: () => [] } } },
+    )
+    expect(refusedPatchRes).toMatchObject({ ok: false, code: 'unknown' })
+    expect(refusedPatchRes.summary).toMatch(/^UI not changed:/)
+    const refusedPatchContent = patchTool.output.render(refusedPatchArgs, refusedPatchRes)
+    const refusedPatchMeta = patchTool.output.presentationMeta(refusedPatchArgs, refusedPatchRes)
+    expect(refusedPatchMeta).toMatchObject({ ok: false, code: 'unknown' })
+
+    const messagesWithRefusedPatch = [
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'comp-1', name: COMPOSE_TOOL, arguments: JSON.stringify(composeArgs) }] },
+      { role: 'tool', toolCallId: 'comp-1', isError: false, content: composeTool.output.render(composeArgs, settledComposeRes) },
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'p1', name: PATCH_TOOL, arguments: JSON.stringify(refusedPatchArgs) }] },
+      { role: 'tool', toolCallId: 'p1', isError: false, content: refusedPatchContent },
+    ]
+
+    const tools = { render: RENDER_TOOL, patch: PATCH_TOOL, compose: COMPOSE_TOOL, config: noWidgetCfg }
+    const replayed = collectUis(messagesWithRefusedPatch, tools)
+    expect(replayed.get('comp-1#chart')?.version).toBe(1)
+    expect(replayed.get('comp-1#chart')?.components[0].props.kind).toBe('bar')
+
+    // foldUiEvent keeps v1 both when meta.ok === false and when meta is omitted but content starts with "UI not changed:".
+    for (const meta of [refusedPatchMeta, undefined]) {
+      let state = { pending: Object.create(null), uis: Object.create(null) }
+      state = foldUiEvent(state, { seq: 1, type: 'tool/call', data: { callId: 'comp-1', name: COMPOSE_TOOL, arguments: JSON.stringify(composeArgs) } }, tools)
+      state = foldUiEvent(state, { seq: 2, type: 'tool/result', data: { callId: 'comp-1', message: { content: messagesWithRefusedPatch[1].content }, meta: settledComposeMeta } }, tools)
+      state = foldUiEvent(state, { seq: 3, type: 'tool/call', data: { callId: 'p1', name: PATCH_TOOL, arguments: JSON.stringify(refusedPatchArgs) } }, tools)
+      state = foldUiEvent(state, { seq: 4, type: 'tool/result', data: { callId: 'p1', message: { content: refusedPatchContent }, ...(meta ? { meta } : {}) } }, tools)
+      expect(state.uis['comp-1#chart']?.version).toBe(1)
+      expect(state.uis['comp-1#chart']?.components[0].props.kind).toBe('bar')
+    }
+
+    // Next valid baseVersion: 1 patch succeeds via deriveMessages() alone (not rejected as stale v2).
+    const nextPatchArgs = {
+      uiId: 'comp-1#chart',
+      baseVersion: 1,
+      ops: [{ op: 'setProps', id: 'c', props: { kind: 'area' } }],
+    }
+    const derivedOnlyRes = await createPatchTool(noWidgetCfg).execute(
+      nextPatchArgs,
+      { callId: 'p2', agent: { session: { deriveMessages: () => messagesWithRefusedPatch } } },
+    )
+    expect(derivedOnlyRes.ok).toBe(true)
+    expect(derivedOnlyRes.ui.version).toBe(2)
+    expect(derivedOnlyRes.ui.components[0].props.kind).toBe('area')
+
+    // Merging sessionProjections (v1) with deriveMessages() (containing refused p1) preserves v1 and allows baseVersion: 1 patch.
+    let projState = { pending: Object.create(null), uis: Object.create(null) }
+    projState = foldUiEvent(projState, { seq: 1, type: 'tool/call', data: { callId: 'comp-1', name: COMPOSE_TOOL, arguments: JSON.stringify(composeArgs) } }, tools)
+    projState = foldUiEvent(projState, { seq: 2, type: 'tool/result', data: { callId: 'comp-1', message: { content: messagesWithRefusedPatch[1].content }, meta: settledComposeMeta } }, tools)
+    projState = foldUiEvent(projState, { seq: 3, type: 'tool/call', data: { callId: 'p1', name: PATCH_TOOL, arguments: JSON.stringify(refusedPatchArgs) } }, tools)
+    projState = foldUiEvent(projState, { seq: 4, type: 'tool/result', data: { callId: 'p1', message: { content: refusedPatchContent }, meta: refusedPatchMeta } }, tools)
+    expect(projState.uis['comp-1#chart']?.version).toBe(1)
+
+    const mergedPatchTool = createPatchTool(noWidgetCfg, () => ({ stateOf: () => projState }))
+    const mergedRes = await mergedPatchTool.execute(
+      nextPatchArgs,
+      { callId: 'p3', agent: { session: { deriveMessages: () => messagesWithRefusedPatch } } },
+    )
+    expect(mergedRes.ok).toBe(true)
+    expect(mergedRes.ui.version).toBe(2)
+    expect(mergedRes.ui.components[0].props.kind).toBe('area')
   })
 })
 

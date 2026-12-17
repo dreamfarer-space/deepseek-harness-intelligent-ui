@@ -166,7 +166,10 @@ describe('ui_patch over composition blocks', () => {
     expect((await createPatchTool(disabled).execute(patchArgs, exec)).ok).toBe(false)
     // Enabling widgets later cannot turn the earlier refusal into a success.
     expect((await createPatchTool(config).execute(patchArgs, exec)).ok).toBe(false)
-    expect(collectUis(messages(), { render: RENDER_TOOL, patch: PATCH_TOOL, compose: COMPOSE_TOOL, config: disabled }).size).toBe(0)
+    expect(collectUis(declined, { render: RENDER_TOOL, patch: PATCH_TOOL, compose: COMPOSE_TOOL, config: disabled }).size).toBe(0)
+    // Conversely, disabling widgets later must not drop a previously settled composition's catalog blocks.
+    const settledUnderDisabled = collectUis(messages(), { render: RENDER_TOOL, patch: PATCH_TOOL, compose: COMPOSE_TOOL, config: disabled })
+    expect([...settledUnderDisabled.keys()]).toEqual(['comp-1#chart'])
   })
 
   it('patches one block in place and reports the next version', async () => {
