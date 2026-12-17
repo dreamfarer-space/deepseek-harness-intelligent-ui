@@ -4,19 +4,22 @@
  * Strategy:
  * 1. Trim trailing unfinished streaming tokens (unclosed `<...` tag or
  *    unterminated HTML entity at the tail).
- * 2. Parse the prefix using the browser's native inert HTML document parser
- *    (`new DOMParser().parseFromString(trimmed, 'text/html')`, falling back to
- *    `document.implementation.createHTMLDocument('')`), and sanitize/serialize
- *    only `doc.body.innerHTML`. This discards `doc.head` directly, matches the
- *    preview frame's `in body` insertion mode (so `<col>` does not swallow
- *    subsequent elements), and faithfully handles HTML5 tree building, foreign
+ * 2. Parse the prefix using an inert HTML document's `body.innerHTML`
+ *    (`document.implementation.createHTMLDocument('')`, falling back to
+ *    `new DOMParser().parseFromString(trimmed, 'text/html')`), and sanitize/
+ *    serialize only `doc.body.innerHTML`. Parsing directly in `in body`
+ *    fragment mode matches the preview container (so `<col>` does not swallow
+ *    subsequent elements, leading `<noscript>` fallback content does not leak
+ *    out of `in head noscript`, and leading `<frameset>` does not replace
+ *    `doc.body`) while faithfully handling HTML5 tree building, foreign
  *    namespaces (`<svg>`, `<math>`), HTML integration points, self-closing
  *    foreign tags (`<svg><title/>`), RCDATA/RAWTEXT states, abrupt comment
  *    terminators (`<!-->`, `<!--->`, `--!>`), and closing-tag quirks.
  * 3. Walk the resulting `doc.body` tree with DOM-clobbering-safe prototype
  *    accessors, removing all comments, forbidden elements across all namespaces
  *    (`script`, `style`, `head`, `base`, `link`, `meta`, `iframe`, `xmp`,
- *    `noembed`, `noframes`, `noscript`), malformed tag names, and all `on*`
+ *    `noembed`, `noframes`, `noscript`), HTML-namespace `title` (preserving
+ *    `<svg><title>` and `<math><title>`), malformed tag names, and all `on*`
  *    event handler attributes, recursively sanitizing nested `<template>`
  *    contents, and compensating for HTML5's leading-newline stripping in
  *    `<textarea>`, `<pre>`, and `<listing>` across re-parses.
@@ -65,12 +68,12 @@ function trimTrailingPartialToken(html: string): string {
 
 function sanitizeWithDom(trimmed: string): string {
   let body: HTMLElement | null = null
-  if (typeof DOMParser === 'function') {
-    const doc = new DOMParser().parseFromString(trimmed, 'text/html')
-    body = doc.body
-  } else if (typeof document !== 'undefined' && typeof document.implementation?.createHTMLDocument === 'function') {
+  if (typeof document !== 'undefined' && typeof document.implementation?.createHTMLDocument === 'function') {
     const doc = document.implementation.createHTMLDocument('')
     doc.body.innerHTML = trimmed
+    body = doc.body
+  } else if (typeof DOMParser === 'function') {
+    const doc = new DOMParser().parseFromString(trimmed, 'text/html')
     body = doc.body
   } else {
     return sanitizeWithoutDom(trimmed)
@@ -115,8 +118,9 @@ function sanitizeWithDom(trimmed: string): string {
 
       const el = node as Element
       const localName = (localNameGet ? (localNameGet.call(el) as string) : el.localName).toLowerCase()
+      const ns = namespaceUriGet ? (namespaceUriGet.call(el) as string | null) : el.namespaceURI
 
-      if (FORBIDDEN_ELEMENTS.has(localName)) {
+      if (FORBIDDEN_ELEMENTS.has(localName) || (localName === 'title' && ns === XHTML_NS)) {
         removeChildFn.call(root, el)
         continue
       }
@@ -142,7 +146,6 @@ function sanitizeWithDom(trimmed: string): string {
         }
       }
 
-      const ns = namespaceUriGet ? (namespaceUriGet.call(el) as string | null) : el.namespaceURI
       if (localName === 'template' && ns === XHTML_NS) {
         const content = templateContentGet
           ? (templateContentGet.call(el) as DocumentFragment)
@@ -248,8 +251,8 @@ export function processPartialHtml(html: string): string {
   const trimmed = trimTrailingPartialToken(html)
   if (!trimmed) return ''
   if (
-    typeof DOMParser === 'function' ||
-    (typeof document !== 'undefined' && typeof document.implementation?.createHTMLDocument === 'function')
+    (typeof document !== 'undefined' && typeof document.implementation?.createHTMLDocument === 'function') ||
+    typeof DOMParser === 'function'
   ) {
     return sanitizeWithDom(trimmed)
   }

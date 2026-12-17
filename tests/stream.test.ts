@@ -238,16 +238,32 @@ describe('processPartialHtml', () => {
     expect(processPartialHtml('<div>ok</div/x>')).toBe('<div>ok</div>')
   })
 
-  it('discards <head> metadata (link/meta/base) and does not let <col> swallow subsequent content', () => {
+  it('discards <head> metadata (link/meta/base/title), strips leading <noscript>, and ignores leading <frameset>', () => {
     const headOut = assertCleanReparse(
-      '<head><link rel="stylesheet" href="/theme.css"><meta http-equiv="refresh" content="0"><base href="https://evil.test/"></head><p>Ready</p>',
+      '<head><title>Widget Title</title><link rel="stylesheet" href="/theme.css"><meta http-equiv="refresh" content="0"><base href="https://evil.test/"></head><p>Ready</p>',
     )
     expect(headOut).toBe('<p>Ready</p>')
 
     const bodyHeadOut = assertCleanReparse(
-      '<p>a</p><head><link rel="stylesheet" href="/theme.css"><meta http-equiv="refresh" content="0"><base href="https://evil.test/"></head><p>b</p>',
+      '<p>a</p><head><title>T</title><link rel="stylesheet" href="/theme.css"><meta http-equiv="refresh" content="0"><base href="https://evil.test/"></head><p>b</p>',
     )
     expect(bodyHeadOut).toBe('<p>a</p><p>b</p>')
+
+    // Preserve foreign <svg><title> while stripping HTML <title>.
+    const svgTitleOut = assertCleanReparse('<head><title>Doc</title></head><svg><title>Chart</title><circle r="4"/></svg>')
+    expect(svgTitleOut).toBe('<svg><title>Chart</title><circle r="4"></circle></svg>')
+
+    // Leading <noscript> fallback content must not leak into the visible preview.
+    expect(assertCleanReparse('<noscript><p>Enable JavaScript</p></noscript><main>Ready</main>'))
+      .toBe('<main>Ready</main>')
+    expect(
+      assertCleanReparse(
+        '<noscript><img src="https://example.com/a.png" onerror="alert(1)"></noscript><main>Ready</main>',
+      ),
+    ).toBe('<main>Ready</main>')
+
+    // Leading <frameset> must not wipe out subsequent body content.
+    expect(assertCleanReparse('<frameset></frameset><p>Ready</p>')).toBe('<p>Ready</p>')
 
     const colOut = assertCleanReparse('<col><p>Ready</p>')
     expect(colOut).toContain('<p>Ready</p>')
