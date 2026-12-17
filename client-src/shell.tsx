@@ -77,23 +77,6 @@ export function Problem(props: { message: string; detail?: string; t: Translate 
   )
 }
 
-/** Skeleton with rotating status lines (widget placeholderMessages). */
-export function Placeholder(props: { messages: readonly string[]; fallback: string; height?: number }) {
-  const lines = props.messages.length ? props.messages : [props.fallback]
-  const [i, setI] = useState(0)
-  useEffect(() => {
-    if (lines.length < 2) return
-    const timer = setInterval(() => setI(n => n + 1), 1800)
-    return () => clearInterval(timer)
-  }, [lines.length])
-  return (
-    <div className="diui-placeholder" aria-live="polite" style={props.height ? { minHeight: Math.min(props.height, 480) } : undefined}>
-      <div className="diui-skeleton" />
-      <div className="diui-placeholder-text">{lines[i % lines.length]}</div>
-    </div>
-  )
-}
-
 /** Small text button used in shell headers. */
 export function HeadButton(props: { label: string; onClick: () => void; disabled?: boolean; title?: string }) {
   return (

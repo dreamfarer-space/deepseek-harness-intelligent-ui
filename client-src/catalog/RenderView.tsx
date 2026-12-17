@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { BridgeGuard } from '../bridge.ts'
 import { CLOSED_POLICY, PENDING_POLICY, policyFromMeta } from '../policy.ts'
-import { HeadButton, Placeholder, Problem, Shell, useThrottled } from '../shell.tsx'
+import { BlueprintFrame } from '../blueprint.tsx'
+import { HeadButton, Problem, Shell, useThrottled } from '../shell.tsx'
 import { parseArgs, scanPartialObject } from '../stream/partial-json.ts'
 import { useStashOnDrop } from '../interrupted.ts'
 import { argsRawOf, interrupted, refused, resultText, type ToolViewProps } from '../types/dsh.ts'
@@ -134,6 +135,7 @@ export function RenderView(props: ToolViewProps) {
     try { await props.sendPrompt(t('prompt.regenerateUi', { title })) } catch { /* the composer shows failures */ } finally { setSending(false) }
   }
   const content = tree?.root !== undefined ? <div className="diui-render">{renderNode(tree.root, env)}</div> : null
+  const readyCount = tree?.nodes.size ?? 0
   return (
     <Shell
       kind="render"
@@ -154,12 +156,18 @@ export function RenderView(props: ToolViewProps) {
               send={env.send}
               sendNewSession={env.sendNewSession}
             >
-              {content}
+              <BlueprintFrame
+                kind="render"
+                active={!settled && !stopped}
+                label={readyCount > 0 ? t('blueprint.assembling', { ready: readyCount }) : t('render.generating')}
+              >
+                {content}
+              </BlueprintFrame>
             </ChoiceGroup>
           )
         : stopped
           ? <Problem t={t} message={t('render.nothingToShow')} detail={block ? resultText(block) : undefined} />
-          : <Placeholder messages={[]} fallback={t('render.generating')} />}
+          : <BlueprintFrame kind="render" active fallback={t('render.generating')} />}
     </Shell>
   )
 }

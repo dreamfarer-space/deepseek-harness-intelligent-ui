@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { CLOSED_POLICY, PENDING_POLICY, policyFromMeta } from '../policy.ts'
-import { HeadButton, Placeholder, Problem, Shell, useFlash, useThrottled } from '../shell.tsx'
+import { BlueprintFrame } from '../blueprint.tsx'
+import { HeadButton, Problem, Shell, useFlash, useThrottled } from '../shell.tsx'
 import { parseArgs, scanPartialObject } from '../stream/partial-json.ts'
 import { useStashOnDrop } from '../interrupted.ts'
 import { argsRawOf, interrupted, refused, resultText, type ToolViewProps } from '../types/dsh.ts'
@@ -134,7 +135,7 @@ export function WidgetView(props: ToolViewProps) {
           )
         : stopped
           ? <Problem t={t} message={t('widget.nothingToShow')} detail={block ? resultText(block) : undefined} />
-          : <Placeholder messages={args?.placeholderMessages ?? []} fallback={t('widget.generating')} height={args?.initialHeight} />}
+          : <BlueprintFrame kind="widget" active messages={args?.placeholderMessages ?? []} fallback={t('widget.generating')} height={args?.initialHeight} />}
     </Shell>
   )
 }

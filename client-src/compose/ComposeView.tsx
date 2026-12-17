@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { BridgeGuard } from '../bridge.ts'
 import { CLOSED_POLICY, PENDING_POLICY, policyFromMeta } from '../policy.ts'
-import { HeadButton, Placeholder, Problem, Shell, useThrottled } from '../shell.tsx'
+import { BlueprintFrame } from '../blueprint.tsx'
+import { HeadButton, Problem, Shell, useThrottled } from '../shell.tsx'
 import { usePartialArguments } from '../stream/args.ts'
 import { useStashOnDrop } from '../interrupted.ts'
 import { argsRawOf, interrupted, refused, resultText, type ToolViewProps } from '../types/dsh.ts'
@@ -37,7 +38,7 @@ function WidgetBlock(props: { block: ComposeBlock; env: RenderEnv; settled: bool
   const html = typeof block.html === 'string' ? block.html : ''
   const complete = props.settled && html !== ''
   if (html === '' && typeof block.css !== 'string') {
-    return <Placeholder messages={block.placeholderMessages ?? []} fallback={env.t('widget.generating')} height={block.initialHeight} />
+    return <BlueprintFrame kind="widget" active messages={block.placeholderMessages ?? []} fallback={env.t('widget.generating')} height={block.initialHeight} />
   }
   return (
     <div className="diui-compose-widget">
@@ -234,7 +235,7 @@ export function ComposeView(props: ToolViewProps) {
       plain={settled}
     >
       {blocks.length === 0
-        ? <Placeholder messages={[]} fallback={t('compose.generating')} />
+        ? <BlueprintFrame kind="compose" active fallback={t('compose.generating')} />
         : (
             <ChoiceGroup
               scope="surface"
@@ -246,13 +247,15 @@ export function ComposeView(props: ToolViewProps) {
               send={env.send}
               sendNewSession={sendGroupNewSession}
             >
-              <div className="diui-compose">
-                {blocks.map((entry, index) => (
-                  <BlockItem key={`${entry.id}:${index}`} block={entry} env={env} settled={settled} policy={policy}
-                    nodes={nodesByBlock.get(entry.id) ?? EMPTY_NODES}
-                    sendNewSessionPrompt={sendNewSessionPrompt} />
-                ))}
-              </div>
+              <BlueprintFrame kind="compose" active={streaming} label={t('blueprint.composing')}>
+                <div className="diui-compose">
+                  {blocks.map((entry, index) => (
+                    <BlockItem key={`${entry.id}:${index}`} block={entry} env={env} settled={settled} policy={policy}
+                      nodes={nodesByBlock.get(entry.id) ?? EMPTY_NODES}
+                      sendNewSessionPrompt={sendNewSessionPrompt} />
+                  ))}
+                </div>
+              </BlueprintFrame>
             </ChoiceGroup>
           )}
     </Shell>
