@@ -91,9 +91,11 @@ export function summarizeCalibration(manualReview = [], cases = []) {
 }
 
 function extractReportBySplit(api) {
+  const cases = (api?.cases ?? []).filter(c => !c.infrastructure)
   const summaryBySplit = api?.summary?.bySplit
   if (summaryBySplit && Object.keys(summaryBySplit).length > 0) {
     const out = {}
+    let summaryTotal = 0
     for (const [sp, s] of Object.entries(summaryBySplit)) {
       if (s && typeof s.total === 'number' && s.total > 0) {
         out[sp] = {
@@ -101,11 +103,13 @@ function extractReportBySplit(api) {
           passed: s.passed,
           successRate: s.successRate ?? +(s.passed / s.total).toFixed(3),
         }
+        summaryTotal += s.total
       }
     }
-    if (Object.keys(out).length > 0) return out
+    if (Object.keys(out).length > 0 && (cases.length === 0 || summaryTotal === cases.length)) {
+      return out
+    }
   }
-  const cases = (api?.cases ?? []).filter(c => !c.infrastructure)
   const out = {}
   for (const c of cases) {
     const sp = getCaseSplit(c)
@@ -119,13 +123,17 @@ function extractReportBySplit(api) {
 }
 
 function inferReportSplit(report, bySplit) {
-  if (report?.split) return report.split
-  const derived = deriveSplitFromCases(report?.layers?.api?.cases ?? [])
-  if (derived) return derived
-  const keys = Object.keys(bySplit)
-  if (keys.length === 1) return keys[0]
-  if (keys.length > 1) return 'all'
-  return null
+  const declared = report?.split ?? null
+  const cases = (report?.layers?.api?.cases ?? []).filter(c => !c.infrastructure)
+  const derived = deriveSplitFromCases(cases)
+  const bySplitKeys = Object.keys(bySplit)
+  const bySplitDerived = bySplitKeys.length === 1 ? bySplitKeys[0] : (bySplitKeys.length > 1 ? 'all' : null)
+  const actual = derived ?? bySplitDerived
+  if (declared && actual && declared !== 'all' && actual !== declared) {
+    throw new Error(`Report for "${report?.model?.requested ?? 'unknown'}" has corrupted split metadata (declared "${declared}" vs actual "${actual}").`)
+  }
+  if (declared) return declared
+  return actual
 }
 
 /**
@@ -161,9 +169,17 @@ export function compareModelReports(reports = [], { allowMixedSplits = false } =
   })
 
   const splits = [...new Set(rows.map(r => r.split ?? 'unknown'))]
-  const splitMismatch = splits.length > 1
+  const hasAnyBySplit = rows.some(r => Object.keys(r.bySplit ?? {}).length > 0)
+  const coverageSets = hasAnyBySplit
+    ? [...new Set(rows.map(r => Object.keys(r.bySplit ?? {}).sort().join(',') || 'none'))]
+    : []
+  const splitCoverageMismatch = coverageSets.length > 1
+  const splitMismatch = splits.length > 1 || splitCoverageMismatch
   if (splitMismatch && !allowMixedSplits) {
-    throw new Error(`Cannot compare model reports across mismatched splits (${splits.join(' vs ')}). Compare reports from the same split or pass { allowMixedSplits: true } to flag without throwing.`)
+    const detail = splits.length > 1
+      ? `mismatched splits (${splits.join(' vs ')})`
+      : `mismatched split coverage (${coverageSets.join(' vs ')})`
+    throw new Error(`Cannot compare model reports across ${detail}. Compare reports covering the same split(s) or pass { allowMixedSplits: true } to flag without throwing.`)
   }
 
   const splitDrift = {}
@@ -242,11 +258,12 @@ export function toMarkdown(report) {
         const sc = l.summary.schema
         lines.push(`Schema first-attempt validity: **${sc.firstAttemptPassed}/${sc.uiCases}** (${pct(sc.firstAttemptRate)}) · recovered after retry: ${sc.recovered} · total schema retries: ${sc.totalRetries}`, '')
       }
-      if (l.summary?.bySplit && Object.keys(l.summary.bySplit).length > 0) {
-        const splitKeys = ['dev', 'heldout', ...Object.keys(l.summary.bySplit).filter(k => k !== 'dev' && k !== 'heldout')]
+      const apiBySplit = extractReportBySplit(l)
+      if (Object.keys(apiBySplit).length > 0) {
+        const splitKeys = ['dev', 'heldout', ...Object.keys(apiBySplit).filter(k => k !== 'dev' && k !== 'heldout')]
         lines.push('| Split | Passed | Rate |', '| --- | --- | --- |')
         for (const sp of splitKeys) {
-          const s = l.summary.bySplit[sp]
+          const s = apiBySplit[sp]
           if (s) lines.push(`| ${sp} | ${s.passed}/${s.total} | ${pct(s.successRate)} |`)
         }
         lines.push('')

@@ -1344,4 +1344,265 @@ describe('extended real-model eval groups (G/H/I), dev/heldout split & calibrati
       expect(line).not.toContain('${{ inputs.')
     }
   })
+
+  it('allows non-API stages with --keep-other-layers when --split is omitted, and enforces symmetric heldout --only guard', async () => {
+    // Symmetric heldout guard: dev ID under --split heldout fails fast before model call
+    const neverCalled = vi.fn(async () => { throw new Error('must not be called') })
+    await expect(runApiStage({ chat: neverCalled, tools: pluginTools, split: 'heldout', ids: ['A1'], log: () => {} }))
+      .rejects.toThrow(/dev.*A1.*--split dev/i)
+    expect(neverCalled).not.toHaveBeenCalled()
+
+    const suite = fileURLToPath(new URL('../scripts/run-real-model-suite.mjs', import.meta.url))
+    const dir = mkdtempSync(path.join(tmpdir(), 'ui-eval-nonapi-split-'))
+    const reportPath = path.join(dir, 'report.json')
+    try {
+      // CLI symmetric guard: --split heldout --only A1 fails before API key check
+      const heldoutDevBlocked = spawnSync(process.execPath, [suite, 'A', '--split', 'heldout', '--only', 'A1', '--report', reportPath], {
+        cwd: dir, env: { ...process.env, DEEPSEEK_API_KEY: '' }, encoding: 'utf8',
+      })
+      expect(heldoutDevBlocked.status).toBe(1)
+      expect(heldoutDevBlocked.stderr).toMatch(/dev.*A1.*--split dev/i)
+
+      // Existing 'all' report: browser stage with --keep-other-layers and NO --split must NOT be blocked by split mismatch
+      writeFileSync(reportPath, JSON.stringify({
+        reportVersion: 3,
+        split: 'all',
+        versions: { assertions: ASSERTION_VERSION, prompt: PROMPT_VERSION },
+        layers: {
+          api: {
+            testedAt: '2026-10-15T00:00:00Z',
+            cases: [
+              { id: 'A1', run: 1, split: 'dev', passed: true },
+              { id: 'A4', run: 1, split: 'heldout', passed: true },
+            ],
+          },
+        },
+      }, null, 2))
+
+      for (const args of [
+        ['all', '--stage', 'browser', '--record', '--keep-other-layers'],
+        ['all', '--stage', 'browser', '--only', 'R-three', '--keep-other-layers'],
+      ]) {
+        const res = spawnSync(process.execPath, [suite, ...args, '--report', reportPath], {
+          cwd: dir, env: { ...process.env, DEEPSEEK_API_KEY: '' }, encoding: 'utf8',
+        })
+        expect(res.status, args.join(' ')).toBe(1)
+        expect(res.stderr, args.join(' ')).toMatch(/Set DEEPSEEK_API_KEY/)
+        expect(res.stderr, args.join(' ')).not.toMatch(/Split mismatch/i)
+      }
+
+      // Explicitly passing --split dev on --stage browser --keep-other-layers still enforces split consistency
+      const explicitMismatch = spawnSync(process.execPath, [suite, 'all', '--stage', 'browser', '--split', 'dev', '--keep-other-layers', '--report', reportPath], {
+        cwd: dir, env: { ...process.env, DEEPSEEK_API_KEY: '' }, encoding: 'utf8',
+      })
+      expect(explicitMismatch.status).toBe(1)
+      expect(explicitMismatch.stderr).toMatch(/Split mismatch/i)
+
+      // --append alone (without --keep-other-layers) does not trigger cross-split merge error
+      const appendAlone = spawnSync(process.execPath, [suite, 'A', '--only', 'A1', '--append', '--report', reportPath], {
+        cwd: dir, env: { ...process.env, DEEPSEEK_API_KEY: '' }, encoding: 'utf8',
+      })
+      expect(appendAlone.status).toBe(1)
+      expect(appendAlone.stderr).toMatch(/Set DEEPSEEK_API_KEY/)
+      expect(appendAlone.stderr).not.toMatch(/Split mismatch/i)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('backfills split on kept legacy API cases during partial reruns and recovers full split stats on half-migrated reports', () => {
+    const suite = fileURLToPath(new URL('../scripts/run-real-model-suite.mjs', import.meta.url))
+    const dir = mkdtempSync(path.join(tmpdir(), 'ui-eval-legacy-rerun-'))
+    const preload = path.join(dir, 'mock-api.mjs')
+    writeFileSync(preload, `
+      import https from 'node:https';
+      import { EventEmitter } from 'node:events';
+      https.request = (_url, _options, cb) => {
+        const req = new EventEmitter(); req.write = () => {}; req.setTimeout = () => {};
+        req.end = () => queueMicrotask(() => {
+          const res = new EventEmitter(); res.statusCode = 200;
+          cb(res); req.emit('response', res);
+          res.emit('data', JSON.stringify({ model: 'deepseek-flash', system_fingerprint: 'fp_leg', choices: [{ message: { role: 'assistant', content: 'A sufficiently long plain text answer for an offline rerun test.' } }] }));
+          res.emit('end');
+        });
+        return req;
+      };
+    `)
+    const reportPath = path.join(dir, 'report.json')
+    try {
+      // Legacy report: no c.split and no summary.bySplit; A1/A3 fail, A2/A4 pass
+      writeFileSync(reportPath, JSON.stringify({
+        reportVersion: 3,
+        versions: { assertions: ASSERTION_VERSION, prompt: PROMPT_VERSION },
+        layers: {
+          api: {
+            testedAt: '2026-10-15T00:00:00Z',
+            cases: [
+              { id: 'A1', run: 1, category: 'text', title: 'Plain', passed: false, schema: { firstAttemptValid: false }, timing: { apiMs: 10 } },
+              { id: 'A2', run: 1, category: 'text', title: 'Plain', passed: true, schema: { firstAttemptValid: null }, timing: { apiMs: 10 } },
+              { id: 'A3', run: 1, category: 'text', title: 'Plain', passed: false, schema: { firstAttemptValid: false }, timing: { apiMs: 10 } },
+              { id: 'A4', run: 1, category: 'text', title: 'Plain', passed: true, schema: { firstAttemptValid: null }, timing: { apiMs: 10 } },
+            ],
+          },
+        },
+      }, null, 2))
+
+      const res = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, suite, 'A', '--only', 'A2', '--split', 'all', '--keep-other-layers', '--report', reportPath, '--out', path.join(dir, 'out')], {
+        cwd: dir, env: { ...process.env, DEEPSEEK_API_KEY: 'offline-test-key' }, encoding: 'utf8',
+      })
+      // A1 and A3 are still failed in the merged layer, so exit code is 1
+      expect(res.status).toBe(1)
+      const saved = JSON.parse(readFileSync(reportPath, 'utf8'))
+      expect(saved.split).toBe('all')
+      expect(saved.layers.api.cases.map(c => `${c.id}:${c.split}`)).toEqual(['A1:dev', 'A2:dev', 'A3:dev', 'A4:heldout'])
+      expect(saved.layers.api.summary.bySplit).toEqual({
+        dev: { total: 3, passed: 1, successRate: 0.333 },
+        heldout: { total: 1, passed: 1, successRate: 1 },
+      })
+      const md = readFileSync(reportPath.replace(/\.json$/, '.md'), 'utf8')
+      expect(md).toContain('| dev | 1/3 | 33% |')
+      expect(md).toContain('| heldout | 1/1 | 100% |')
+
+      // Synthetic half-migrated report (summary.bySplit only counted 1 of 4 cases):
+      // extractApiSplitMetrics, compareModelReports, and toMarkdown must all recompute from cases
+      const halfMigrated = {
+        split: 'all',
+        command: 'node scripts/run-real-model-suite.mjs A --split all',
+        generatedAt: '2026-12-16T00:00:00Z',
+        model: { requested: 'deepseek-flash', reported: ['deepseek-flash'] },
+        versions: { assertions: ASSERTION_VERSION, prompt: PROMPT_VERSION },
+        environment: {},
+        layers: {
+          api: {
+            summary: {
+              total: 4,
+              passed: 2,
+              failed: 2,
+              successRate: 0.5,
+              byCategory: { text: { total: 4, passed: 2, successRate: 0.5 } },
+              bySplit: { dev: { total: 1, passed: 1, successRate: 1 } },
+            },
+            cases: [
+              { id: 'A1', category: 'text', title: 'Plain', passed: false, schema: { firstAttemptValid: false } },
+              { id: 'A2', split: 'dev', category: 'text', title: 'Plain', passed: true, schema: { firstAttemptValid: null } },
+              { id: 'A3', category: 'text', title: 'Plain', passed: false, schema: { firstAttemptValid: false } },
+              { id: 'A4', category: 'text', title: 'Plain', passed: true, schema: { firstAttemptValid: null } },
+            ],
+          },
+        },
+        history: [],
+      }
+      expect(extractApiSplitMetrics(halfMigrated)).toMatchObject({
+        apiDevPassRate: 0.3333,
+        apiHeldoutPassRate: 1,
+        devFirstAttemptValidRate: 0,
+        splitCounts: { dev: 3, heldout: 1 },
+      })
+      const halfCmp = compareModelReports([halfMigrated])
+      expect(halfCmp.models[0].bySplit).toEqual({
+        dev: { total: 3, passed: 1, successRate: 0.333 },
+        heldout: { total: 1, passed: 1, successRate: 1 },
+      })
+      const halfMd = toMarkdown(halfMigrated)
+      expect(halfMd).toContain('| dev | 1/3 | 33% |')
+      expect(halfMd).toContain('| heldout | 1/1 | 100% |')
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('supports incremental --split all --only builds without deadlock and validates split integrity in compareModelReports', () => {
+    const suite = fileURLToPath(new URL('../scripts/run-real-model-suite.mjs', import.meta.url))
+    const dir = mkdtempSync(path.join(tmpdir(), 'ui-eval-all-incremental-'))
+    const preload = path.join(dir, 'mock-api.mjs')
+    writeFileSync(preload, `
+      import https from 'node:https';
+      import { EventEmitter } from 'node:events';
+      https.request = (_url, _options, cb) => {
+        const req = new EventEmitter(); req.write = () => {}; req.setTimeout = () => {};
+        req.end = () => queueMicrotask(() => {
+          const res = new EventEmitter(); res.statusCode = 200;
+          cb(res); req.emit('response', res);
+          res.emit('data', JSON.stringify({ model: 'deepseek-flash', system_fingerprint: 'fp_inc', choices: [{ message: { role: 'assistant', content: 'A sufficiently long plain text answer for incremental split test.' } }] }));
+          res.emit('end');
+        });
+        return req;
+      };
+    `)
+    const reportPath = path.join(dir, 'report.json')
+    const runSuite = (args) => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, suite, ...args, '--report', reportPath, '--out', path.join(dir, 'out')], {
+      cwd: dir, env: { ...process.env, DEEPSEEK_API_KEY: 'offline-test-key' }, encoding: 'utf8',
+    })
+    try {
+      // Step 1: --split all --only A1 preserves report.split = 'all'
+      const first = runSuite(['A', '--split', 'all', '--only', 'A1'])
+      expect(first.status, first.stderr).toBe(0)
+      const afterFirst = JSON.parse(readFileSync(reportPath, 'utf8'))
+      expect(afterFirst.split).toBe('all')
+      expect(afterFirst.layers.api.cases.map(c => c.id)).toEqual(['A1'])
+
+      // Step 2: --split dev / --split heldout against that 'all' report are still rejected
+      expect(runSuite(['A', '--split', 'dev', '--only', 'A2', '--keep-other-layers']).status).toBe(1)
+      expect(runSuite(['A', '--split', 'heldout', '--only', 'A4', '--keep-other-layers']).status).toBe(1)
+
+      // Step 3: --split all --only A4 --keep-other-layers succeeds (no deadlock) and merges A1 + A4
+      const second = runSuite(['A', '--split', 'all', '--only', 'A4', '--keep-other-layers'])
+      expect(second.status, second.stderr).toBe(0)
+      const afterSecond = JSON.parse(readFileSync(reportPath, 'utf8'))
+      expect(afterSecond.split).toBe('all')
+      expect(afterSecond.layers.api.cases.map(c => c.id)).toEqual(['A1', 'A4'])
+      expect(afterSecond.layers.api.summary.bySplit).toEqual({
+        dev: { total: 1, passed: 1, successRate: 1 },
+        heldout: { total: 1, passed: 1, successRate: 1 },
+      })
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+
+    // compareModelReports: reject report claiming split='dev' whose cases actually contain heldout A4
+    const cleanDev = {
+      split: 'dev',
+      model: { requested: 'model-a' },
+      versions: { prompt: 'p1' },
+      layers: { api: { summary: { total: 1, successRate: 1 }, cases: [{ id: 'A1', split: 'dev', passed: true }] } },
+    }
+    const corruptedDev = {
+      split: 'dev',
+      model: { requested: 'model-b' },
+      versions: { prompt: 'p1' },
+      layers: { api: { summary: { total: 2, successRate: 1 }, cases: [{ id: 'A1', split: 'dev', passed: true }, { id: 'A4', split: 'heldout', passed: true }] } },
+    }
+    expect(() => compareModelReports([cleanDev, corruptedDev])).toThrow(/corrupted split metadata/i)
+
+    // compareModelReports: two 'all' reports where one is missing heldout coverage
+    const fullAll = {
+      split: 'all',
+      model: { requested: 'model-a' },
+      versions: { prompt: 'p1' },
+      layers: {
+        api: {
+          summary: {
+            total: 2,
+            successRate: 1,
+            bySplit: { dev: { total: 1, passed: 1, successRate: 1 }, heldout: { total: 1, passed: 1, successRate: 1 } },
+          },
+          cases: [],
+        },
+      },
+    }
+    const partialAll = {
+      split: 'all',
+      model: { requested: 'model-b' },
+      versions: { prompt: 'p1' },
+      layers: {
+        api: {
+          summary: {
+            total: 1,
+            successRate: 1,
+            bySplit: { dev: { total: 1, passed: 1, successRate: 1 } },
+          },
+          cases: [],
+        },
+      },
+    }
+    expect(() => compareModelReports([fullAll, partialAll])).toThrow(/mismatched split coverage/i)
+    const flaggedPartial = compareModelReports([fullAll, partialAll], { allowMixedSplits: true })
+    expect(flaggedPartial.splitMismatch).toBe(true)
+    expect(flaggedPartial.withinDriftBudget).toBe(false)
+    expect(flaggedPartial.split).toBe('mixed')
+  })
 })

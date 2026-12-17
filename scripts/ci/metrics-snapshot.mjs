@@ -366,10 +366,13 @@ export function extractApiSplitMetrics(realEval) {
   const api = realEval?.layers?.api
   const cases = (api?.cases ?? []).filter(c => !c.infrastructure)
   const bySplitSummary = api?.summary?.bySplit ?? {}
+  const summarySplitTotal = Object.values(bySplitSummary)
+    .reduce((sum, entry) => sum + (typeof entry?.total === 'number' && entry.total > 0 ? entry.total : 0), 0)
+  const useSummaryBySplit = cases.length === 0 || (summarySplitTotal > 0 && summarySplitTotal === cases.length)
 
   const computeSplit = sp => {
     const spCases = cases.filter(c => getCaseSplit(c) === sp)
-    const sumEntry = bySplitSummary[sp]
+    const sumEntry = useSummaryBySplit ? bySplitSummary[sp] : undefined
     const total = sumEntry?.total ?? spCases.length
     const passRate = sumEntry && typeof sumEntry.successRate === 'number' && sumEntry.total > 0
       ? sumEntry.successRate

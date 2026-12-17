@@ -198,10 +198,18 @@ export function assertAllowedSplitSelection(split, ids) {
   if (!API_SPLITS.includes(split)) {
     throw new Error(`--split must be one of ${API_SPLITS.join(', ')}`)
   }
-  if (split === 'dev' && Array.isArray(ids) && ids.length > 0) {
-    const blocked = ids.filter(id => HELDOUT_IDS.has(id))
-    if (blocked.length > 0) {
-      throw new Error(`Refusing to run heldout scenario(s) [${blocked.join(', ')}] under split "dev". Pass --split heldout or --split all explicitly.`)
+  if (Array.isArray(ids) && ids.length > 0) {
+    if (split === 'dev') {
+      const blocked = ids.filter(id => HELDOUT_IDS.has(id))
+      if (blocked.length > 0) {
+        throw new Error(`Refusing to run heldout scenario(s) [${blocked.join(', ')}] under split "dev". Pass --split heldout or --split all explicitly.`)
+      }
+    } else if (split === 'heldout') {
+      const knownIds = new Set(API_SCENARIOS.map(s => s.id))
+      const blocked = ids.filter(id => knownIds.has(id) && !HELDOUT_IDS.has(id))
+      if (blocked.length > 0) {
+        throw new Error(`Refusing to run dev scenario(s) [${blocked.join(', ')}] under split "heldout". Pass --split dev or --split all explicitly.`)
+      }
     }
   }
 }

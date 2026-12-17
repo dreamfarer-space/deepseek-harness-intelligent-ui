@@ -4,8 +4,8 @@
 //   api      real DeepSeek model + the plugin's real tools, no browser (scripts/eval/api-stage.mjs)
 //   browser  real DeepSeek model inside real DSH Web + Chrome (scripts/eval/browser-stage.mjs)
 //
-// Usage: node scripts/run-real-model-suite.mjs [all|A|B|C|D|E|F] [--stage all|mock,api,browser]
-//          [--only B3,D2,R-chart] [--repeat N] [--record] [--out dir] [--report file.json]
+// Usage: node scripts/run-real-model-suite.mjs [all|A|B|C|D|E|F|G|H|I] [--stage all|mock,api,browser]
+//          [--split dev|heldout|all] [--only B3,D2,R-chart] [--repeat N] [--record] [--out dir] [--report file.json]
 //   A category letter selects API cases and implies --stage api (the old behaviour).
 //   --rescore re-judges the last API run from its saved transcripts (<out>/api) with the
 //   current assertions, without calling the model; implies --stage api --keep-other-layers.
@@ -37,6 +37,7 @@ function options() {
   const stageArg = argv.includes('--rescore') ? 'api' : arg('--stage', category === 'all' ? 'all' : 'api')
   const stages = stageArg === 'all' ? STAGES : stageArg.split(',')
   if (!stages.length || stages.some(s => !STAGES.includes(s))) throw new Error(`--stage must be all or a comma list of ${STAGES.join(', ')}`)
+  const splitExplicit = argv.includes('--split')
   const split = arg('--split', 'dev')
   if (!API_SPLITS.includes(split)) throw new Error(`--split must be one of ${API_SPLITS.join(', ')}`)
   const only = arg('--only')?.split(',').map(s => s.trim()).filter(Boolean)
@@ -45,7 +46,7 @@ function options() {
   if (!Number.isInteger(repeat) || repeat < 1 || repeat > 20) throw new Error('--repeat must be an integer from 1 to 20')
   const reportPath = path.resolve(arg('--report', 'docs/real-model-eval-report.json'))
   return {
-    stages, split, repeat, reportPath,
+    stages, split, splitExplicit, repeat, reportPath,
     groups: category === 'all' ? API_GROUPS : [category],
     only,
     record: argv.includes('--record'),
@@ -64,12 +65,11 @@ function assertCompatiblePriorSplit(previous, requestedSplit, mode) {
   if (declaredSplit && derivedSplit && declaredSplit !== 'all' && derivedSplit !== declaredSplit) {
     throw new Error(`Existing report at ${mode} has corrupted split metadata (declared "${declaredSplit}" vs actual cases "${derivedSplit}"). Refusing to merge.`)
   }
-  const effectivePriorSplit = derivedSplit ?? declaredSplit
   if (declaredSplit && declaredSplit !== requestedSplit) {
     throw new Error(`Split mismatch for ${mode}: existing report has split "${declaredSplit}", but this run requested "--split ${requestedSplit}". Refusing to mix splits.`)
   }
-  if (effectivePriorSplit && effectivePriorSplit !== requestedSplit) {
-    throw new Error(`Split mismatch for ${mode}: existing report API cases belong to split "${effectivePriorSplit}", but this run requested "--split ${requestedSplit}". Refusing to mix splits.`)
+  if (!declaredSplit && derivedSplit && derivedSplit !== requestedSplit) {
+    throw new Error(`Split mismatch for ${mode}: existing report API cases belong to split "${derivedSplit}", but this run requested "--split ${requestedSplit}". Refusing to mix splits.`)
   }
   if (requestedSplit !== 'all') {
     const mismatched = priorCases
@@ -115,9 +115,10 @@ async function main() {
       throw new Error('--rescore needs a report with an API layer from the same prompt version')
     }
     assertCompatiblePriorSplit(previous, opts.split, '--rescore')
-  } else if ((keepOtherLayers || appendFlag) && previous.versions?.prompt === PROMPT_VERSION && previous.layers?.api?.cases?.length) {
-    const inheritsApiCases = !opts.stages.includes('api') || Boolean(opts.only) || appendFlag
-    if (inheritsApiCases) {
+  } else if (keepOtherLayers && previous.versions?.prompt === PROMPT_VERSION && previous.layers?.api?.cases?.length) {
+    const inheritsApiCases = !opts.stages.includes('api') || Boolean(opts.only)
+    const shouldValidateSplit = opts.stages.includes('api') || opts.splitExplicit
+    if (inheritsApiCases && shouldValidateSplit) {
       const mode = appendFlag ? '--append' : '--keep-other-layers'
       assertCompatiblePriorSplit(previous, opts.split, mode)
     }
@@ -190,12 +191,18 @@ async function main() {
         const append = appendFlag
         const rerun = new Set(layers[stage].cases.map(c => c.id))
         const runs = id => Math.max(0, ...before.cases.filter(c => c.id === id).map(c => c.run ?? 1))
-        const kept = before.cases.filter(c => append || !rerun.has(c.id)).map(c => ({ ...c, run: c.run ?? 1, testedAt: c.testedAt ?? before.testedAt }))
+        const kept = before.cases.filter(c => append || !rerun.has(c.id)).map(c => ({
+          ...c,
+          ...(stage === 'api' && !c.split ? { split: getCaseSplit(c) } : {}),
+          run: c.run ?? 1,
+          testedAt: c.testedAt ?? before.testedAt,
+        }))
         const added = layers[stage].cases.map(c => ({ ...c, run: append ? runs(c.id) + (c.run ?? 1) : c.run ?? 1, testedAt: layers[stage].testedAt }))
         const cases = [...kept, ...added]
         const order = new Map(before.cases.map((c, i) => [`${c.id}-${c.run ?? 1}`, i]))
         const ids = [...new Set(before.cases.map(c => c.id))]
-        cases.sort((a, b) => (ids.indexOf(a.id) - ids.indexOf(b.id)) || (a.run - b.run) || ((order.get(`${a.id}-${a.run}`) ?? 0) - (order.get(`${b.id}-${b.run}`) ?? 0)))
+        const rank = id => { const i = ids.indexOf(id); return i >= 0 ? i : ids.length }
+        cases.sort((a, b) => (rank(a.id) - rank(b.id)) || (a.run - b.run) || ((order.get(`${a.id}-${a.run}`) ?? 0) - (order.get(`${b.id}-${b.run}`) ?? 0)))
         layers[stage] = { ...layers[stage], testedAt: before.testedAt, partialRerunAt: layers[stage].testedAt, summary: summarize(cases), timing: stageTiming(stage, cases), cases }
       }
     }
@@ -203,10 +210,14 @@ async function main() {
     if (!opts.stages.includes('browser') && previous.environment) Object.assign(environment, { dsh: previous.environment.dsh, browser: previous.environment.browser })
   }
   const actualApiSplit = layers.api?.cases?.length ? deriveSplitFromCases(layers.api.cases) : null
-  if (actualApiSplit && opts.split !== 'all' && actualApiSplit !== opts.split) {
+  const enforceSplit = opts.stages.includes('api') || opts.splitExplicit
+  if (enforceSplit && actualApiSplit && opts.split !== 'all' && actualApiSplit !== opts.split) {
     throw new Error(`Refusing to write mislabeled report: actual API cases belong to split "${actualApiSplit}", which conflicts with "--split ${opts.split}".`)
   }
-  const reportSplit = actualApiSplit ?? opts.split
+  const carriedApi = Boolean(layers.api?.carriedOver)
+  const reportSplit = enforceSplit
+    ? (opts.split === 'all' ? 'all' : (actualApiSplit ?? opts.split))
+    : (carriedApi ? (previous.split ?? actualApiSplit ?? opts.split) : opts.split)
   // Every invocation that contributed to this report, oldest first.
   const carried = Object.values(layers).some(l => l?.carriedOver) || (rescore || keepOtherLayers) && previous.versions?.prompt === PROMPT_VERSION
   const provenance = [...(carried ? previous.provenance ?? (previous.command ? [{ command: previous.command, at: previous.generatedAt }] : []) : []), { command, at: started.toISOString() }]
