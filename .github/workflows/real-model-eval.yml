@@ -10,6 +10,14 @@ on:
         description: 'Layers to run: all, or a comma list of mock, api, browser'
         type: string
         default: all
+      split:
+        description: 'API eval split (dev prevents overfitting; heldout for release gate)'
+        type: choice
+        default: dev
+        options:
+          - dev
+          - heldout
+          - all
       repeat:
         description: 'Runs per API case (for success rates and p50/p95)'
         type: number
@@ -48,8 +56,9 @@ jobs:
       - name: Evaluate
         env:
           EVAL_STAGE: ${{ inputs.stage }}
+          EVAL_SPLIT: ${{ inputs.split }}
           EVAL_REPEAT: ${{ inputs.repeat }}
-        run: node scripts/run-real-model-suite.mjs all --stage "$EVAL_STAGE" --repeat "$EVAL_REPEAT" --out e2e-shots/real-model
+        run: node scripts/run-real-model-suite.mjs all --stage "$EVAL_STAGE" --split "$EVAL_SPLIT" --repeat "$EVAL_REPEAT" --out e2e-shots/real-model
       - name: Upload report and screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

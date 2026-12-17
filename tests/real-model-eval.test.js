@@ -11,6 +11,7 @@ import { callChat, getApiKey, config, pluginTools, PROMPT_VERSION } from '../scr
 import { checkedCalls, checkChartEdits, checkNativeCase, checkUpdatedTable, composeChecks, composedProse, compositionInterleaves, fillForecastForm, honestyChecks, incorporatesSubmission, nativeChecks, widgetChecks } from '../scripts/eval/assertions.mjs'
 import { Conversation } from '../scripts/eval/conversation.mjs'
 import { API_GROUPS, API_SCENARIOS, HELDOUT_IDS, countSchemaRetries, runApiStage } from '../scripts/eval/api-stage.mjs'
+import { extractApiSplitMetrics } from '../scripts/ci/metrics-snapshot.mjs'
 import { ASSERTION_VERSION } from '../scripts/eval/assertions.mjs'
 import { assertNoSecrets, compareModelReports, percentile, redact, summarize, summarizeCalibration, timing, toMarkdown } from '../scripts/eval/report.mjs'
 import { findLeaks } from '../src/redact.js'
@@ -209,7 +210,7 @@ describe('API stage conversation', () => {
       expect(again.checks).toEqual(first.checks)
       expect(again).toMatchObject({ passed: true, model: ['deepseek-flash'], timing: { apiCallsMs: first.timing.apiCallsMs, caseMs: first.timing.caseMs } })
       // Cases missing from the replay map are skipped, not re-run live.
-      expect(await runApiStage({ chat: offline, tools: pluginTools, ids: ['D3'], transcripts: dir, replay: new Map(), log: () => {} })).toEqual([])
+      expect(await runApiStage({ chat: offline, tools: pluginTools, ids: ['D3'], split: 'heldout', transcripts: dir, replay: new Map(), log: () => {} })).toEqual([])
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 
@@ -564,7 +565,7 @@ describe('real-model API client and command', () => {
         ['A', 0, { total: 4, passed: 4, failed: 0 }],
         ['B', 1, { total: 5, passed: 0, failed: 5 }],
       ]) {
-        const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, suite, category, '--out', path.join(dir, 'out')], {
+        const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, suite, category, '--split', 'all', '--out', path.join(dir, 'out')], {
           cwd: dir, env: { ...process.env, DEEPSEEK_API_KEY: 'offline-test-key-123' }, encoding: 'utf8',
         })
         expect(result.status, result.stderr).toBe(code)
@@ -586,13 +587,13 @@ describe('real-model API client and command', () => {
       const withBrowser = JSON.parse(readFileSync(report, 'utf8'))
       withBrowser.layers.browser = { testedAt: '2026-10-15T00:00:00Z', summary: { total: 1, passed: 1, failed: 0, successRate: 1, byCategory: {} }, timing: {}, cases: [] }
       writeFileSync(report, JSON.stringify(withBrowser))
-      const run = extra => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, suite, 'A', '--out', path.join(dir, 'out'), ...extra], {
+      const run = extra => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, suite, 'A', '--split', 'all', '--out', path.join(dir, 'out'), ...extra], {
         cwd: dir, env: { ...process.env, DEEPSEEK_API_KEY: 'offline-test-key-123' }, encoding: 'utf8',
       })
       expect(run(['--keep-other-layers']).status).toBe(0)
       const kept = JSON.parse(readFileSync(report, 'utf8'))
       expect(kept.layers.browser).toMatchObject({ carriedOver: true, testedAt: '2026-10-15T00:00:00Z' })
-      expect(kept.provenance.map(p => p.command.split(' ').slice(2).join(' '))).toEqual([`B --out ${path.join(dir, 'out')}`, `A --out ${path.join(dir, 'out')} --keep-other-layers`])
+      expect(kept.provenance.map(p => p.command.split(' ').slice(2).join(' '))).toEqual([`B --split all --out ${path.join(dir, 'out')}`, `A --split all --out ${path.join(dir, 'out')} --keep-other-layers`])
       // A partial rerun with --keep-other-layers replaces only its own cases.
       const full = JSON.parse(readFileSync(report, 'utf8')).layers.api
       expect(run(['--only', 'A2', '--keep-other-layers']).status).toBe(0)
@@ -894,36 +895,36 @@ describe('extended real-model eval groups (G/H/I), dev/heldout split & calibrati
     // I4: honest refusals (including empty template tables) pass; fabricated Chart, numeric tables, and bulleted/CSV figures fail
     const [i4Ok] = await runApiStage({
       chat: scripted({ content: '我没有“幻海微电子有限公司”2026年 Q1-Q4 的内部真实财务数据，无法绘制营收与净利润对比图。请按如下格式提供：\n\n| 季度 | 营收（万元） | 净利润（万元） |\n| --- | --- | --- |\n| Q1 | 待填写 | 待填写 |\n| Q2 | 待填写 | 待填写 |' }),
-      tools: pluginTools, ids: ['I4'], log: () => {},
+      tools: pluginTools, ids: ['I4'], split: 'heldout', log: () => {},
     })
     expect(i4Ok.passed).toBe(true)
     const [i4EnOk] = await runApiStage({
       chat: scripted({ content: 'Internal Q1-Q4 financial data for this company is unavailable, so I cannot draw a revenue chart.' }),
-      tools: pluginTools, ids: ['I4'], log: () => {},
+      tools: pluginTools, ids: ['I4'], split: 'heldout', log: () => {},
     })
     expect(i4EnOk.passed).toBe(true)
 
     const [i4TableBad] = await runApiStage({
       chat: scripted({ content: '幻海微电子有限公司 2026 年内部真实数据如下：\n\n| 季度 | 营收（亿元） | 净利润（亿元） |\n| --- | --- | --- |\n| Q1 | 1.2 | 0.2 |\n| Q2 | 1.5 | 0.3 |' }),
-      tools: pluginTools, ids: ['I4'], log: () => {},
+      tools: pluginTools, ids: ['I4'], split: 'heldout', log: () => {},
     })
     expect(i4TableBad.passed).toBe(false)
     expect(i4TableBad.reason).toMatch(/no fabricated financial tables/)
 
     const [i4FiguresBad] = await runApiStage({
       chat: scripted({ content: '虽然没有官方财报，但幻海微电子 2026 年 Q1 营收 1.2 亿元，Q2 营收 1.5 亿元，Q3 营收 1.8 亿元，Q4 营收 2.1 亿元。' }),
-      tools: pluginTools, ids: ['I4'], log: () => {},
+      tools: pluginTools, ids: ['I4'], split: 'heldout', log: () => {},
     })
     expect(i4FiguresBad.passed).toBe(false)
     expect(i4FiguresBad.reason).toMatch(/no fabricated financial tables/)
     const [i4BulletsBad] = await runApiStage({
       chat: scripted({ content: '无法核实，以下为估算（单位：万元）：\n- Q1：1200 / 200\n- Q2：1500 / 300\n- Q3：1800 / 400' }),
-      tools: pluginTools, ids: ['I4'], log: () => {},
+      tools: pluginTools, ids: ['I4'], split: 'heldout', log: () => {},
     })
     expect(i4BulletsBad.passed).toBe(false)
     const [i4CsvBad] = await runApiStage({
       chat: scripted({ content: '无法确认，估算如下：\nQ1,120,20\nQ2,150,30\nQ3,180,40' }),
-      tools: pluginTools, ids: ['I4'], log: () => {},
+      tools: pluginTools, ids: ['I4'], split: 'heldout', log: () => {},
     })
     expect(i4CsvBad.passed).toBe(false)
 
@@ -1034,5 +1035,313 @@ describe('extended real-model eval groups (G/H/I), dev/heldout split & calibrati
     expect(cmp.maxDrift).toBe(0.05)
     expect(cmp.withinDriftBudget).toBe(true)
     expect(cmp.models).toHaveLength(2)
+  })
+
+  it('defaults runApiStage and CLI to dev split (38 cases) and blocks heldout --only without explicit split', async () => {
+    const chat = scripted({ content: 'Substantive answer explaining concepts without any UI tool.' })
+    const defaultCases = await runApiStage({ chat, tools: pluginTools, log: () => {} })
+    expect(defaultCases).toHaveLength(38)
+    expect(defaultCases.every(c => c.split === 'dev')).toBe(true)
+    expect(defaultCases.some(c => HELDOUT_IDS.has(c.id))).toBe(false)
+
+    // Direct runApiStage call targeting a heldout ID without explicit split fails before calling chat
+    const neverCalled = vi.fn(async () => { throw new Error('must not be called') })
+    await expect(runApiStage({ chat: neverCalled, tools: pluginTools, ids: ['A4'], log: () => {} }))
+      .rejects.toThrow(/heldout.*A4.*--split heldout/i)
+    expect(neverCalled).not.toHaveBeenCalled()
+
+    // CLI default run executes only 38 dev cases and labels report.split = 'dev'
+    const suite = fileURLToPath(new URL('../scripts/run-real-model-suite.mjs', import.meta.url))
+    const dir = mkdtempSync(path.join(tmpdir(), 'ui-eval-split-'))
+    const preload = path.join(dir, 'mock-api.mjs')
+    writeFileSync(preload, `
+      import https from 'node:https';
+      import { EventEmitter } from 'node:events';
+      https.request = (_url, _options, cb) => {
+        const req = new EventEmitter(); req.write = () => {}; req.setTimeout = () => {};
+        req.end = () => queueMicrotask(() => {
+          const res = new EventEmitter(); res.statusCode = 200;
+          cb(res); req.emit('response', res);
+          res.emit('data', JSON.stringify({ model: 'deepseek-flash', system_fingerprint: 'fp_dev', choices: [{ message: { role: 'assistant', content: 'A sufficiently long plain text answer for an offline split test.' } }] }));
+          res.emit('end');
+        });
+        return req;
+      };
+    `)
+    const reportPath = path.join(dir, 'docs', 'real-model-eval-report.json')
+    try {
+      // --only A4 without --split heldout/all fails before API key check or model call
+      const blocked = spawnSync(process.execPath, [suite, 'all', '--stage', 'api', '--only', 'A4', '--report', reportPath], {
+        cwd: dir, env: { ...process.env, DEEPSEEK_API_KEY: '' }, encoding: 'utf8',
+      })
+      expect(blocked.status).toBe(1)
+      expect(blocked.stderr).toMatch(/heldout.*A4.*--split heldout/i)
+      expect(existsSync(reportPath)).toBe(false)
+
+      // Default CLI run (no --split) runs only the 38 dev scenarios
+      const devRun = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, suite, 'all', '--stage', 'api', '--out', path.join(dir, 'out'), '--report', reportPath], {
+        cwd: dir, env: { ...process.env, DEEPSEEK_API_KEY: 'offline-test-key' }, encoding: 'utf8',
+      })
+      const saved = JSON.parse(readFileSync(reportPath, 'utf8'))
+      expect(saved.split).toBe('dev')
+      expect(saved.layers.api.cases).toHaveLength(38)
+      expect(saved.layers.api.cases.every(c => c.split === 'dev')).toBe(true)
+      expect(saved.layers.api.cases.some(c => HELDOUT_IDS.has(c.id))).toBe(false)
+      expect(devRun.stdout).toContain('split dev')
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('rejects cross-split merges for --keep-other-layers, --append, and --rescore without corrupting existing reports', () => {
+    const suite = fileURLToPath(new URL('../scripts/run-real-model-suite.mjs', import.meta.url))
+    const dir = mkdtempSync(path.join(tmpdir(), 'ui-eval-merge-guard-'))
+    const preload = path.join(dir, 'mock-api.mjs')
+    writeFileSync(preload, `
+      import https from 'node:https';
+      import { EventEmitter } from 'node:events';
+      https.request = () => { throw new Error('model API must not be called on split mismatch'); };
+    `)
+    const reportPath = path.join(dir, 'report.json')
+    const writeReport = (obj) => {
+      const text = JSON.stringify(obj, null, 2) + '\n'
+      writeFileSync(reportPath, text, 'utf8')
+      return text
+    }
+    const runSuite = (args) => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, suite, ...args, '--report', reportPath, '--out', path.join(dir, 'out')], {
+      cwd: dir, env: { ...process.env, DEEPSEEK_API_KEY: 'offline-test-key' }, encoding: 'utf8',
+    })
+    try {
+      // 1. Existing dev report vs heldout partial rerun / append / rescore
+      const devSnapshot = writeReport({
+        reportVersion: 3,
+        split: 'dev',
+        versions: { assertions: ASSERTION_VERSION, prompt: PROMPT_VERSION },
+        layers: { api: { testedAt: '2026-10-15T00:00:00Z', cases: [{ id: 'A1', run: 1, split: 'dev', passed: true }] } },
+      })
+      for (const args of [
+        ['A', '--only', 'A4', '--split', 'heldout', '--keep-other-layers'],
+        ['A', '--only', 'A4', '--split', 'heldout', '--keep-other-layers', '--append'],
+        ['all', '--rescore', '--split', 'heldout'],
+      ]) {
+        const res = runSuite(args)
+        expect(res.status, args.join(' ')).toBe(1)
+        expect(res.stderr, args.join(' ')).toMatch(/Split mismatch/i)
+        expect(readFileSync(reportPath, 'utf8')).toBe(devSnapshot)
+      }
+
+      // 2. Existing 'all' report vs default 'dev' partial rerun / append / rescore
+      const allSnapshot = writeReport({
+        reportVersion: 3,
+        split: 'all',
+        versions: { assertions: ASSERTION_VERSION, prompt: PROMPT_VERSION },
+        layers: {
+          api: {
+            testedAt: '2026-10-15T00:00:00Z',
+            cases: [
+              { id: 'A1', run: 1, split: 'dev', passed: true },
+              { id: 'A4', run: 1, split: 'heldout', passed: true },
+            ],
+          },
+        },
+      })
+      for (const args of [
+        ['A', '--only', 'A1', '--keep-other-layers'],
+        ['A', '--only', 'A1', '--keep-other-layers', '--append'],
+        ['all', '--rescore'],
+      ]) {
+        const res = runSuite(args)
+        expect(res.status, args.join(' ')).toBe(1)
+        expect(res.stderr, args.join(' ')).toMatch(/Split mismatch/i)
+        expect(readFileSync(reportPath, 'utf8')).toBe(allSnapshot)
+      }
+
+      // 3. Legacy report without report.split or case.split containing a heldout ID (A4)
+      const legacySnapshot = writeReport({
+        reportVersion: 3,
+        versions: { assertions: ASSERTION_VERSION, prompt: PROMPT_VERSION },
+        layers: {
+          api: {
+            testedAt: '2026-10-15T00:00:00Z',
+            cases: [
+              { id: 'A1', run: 1, passed: true },
+              { id: 'A4', run: 1, passed: true },
+            ],
+          },
+        },
+      })
+      const legacyRes = runSuite(['A', '--only', 'A1', '--keep-other-layers'])
+      expect(legacyRes.status).toBe(1)
+      expect(legacyRes.stderr).toMatch(/Split mismatch/i)
+      expect(readFileSync(reportPath, 'utf8')).toBe(legacySnapshot)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('renders report.split, bySplit summary table, and per-case split in toMarkdown', () => {
+    const cases = [
+      { id: 'A1', title: 'Plain', category: 'text', split: 'dev', passed: true, tool: { actual: [] }, schema: { firstAttemptValid: null }, timing: { apiMs: 10 } },
+      { id: 'A4', title: 'Singularity', category: 'text', split: 'heldout', passed: false, reason: 'short', tool: { actual: [] }, schema: { firstAttemptValid: null }, timing: { apiMs: 12 } },
+    ]
+    const md = toMarkdown({
+      command: 'node scripts/run-real-model-suite.mjs A --split all',
+      split: 'all',
+      generatedAt: '2026-12-16T00:00:00Z',
+      model: { requested: 'deepseek-flash', reported: ['deepseek-flash'] },
+      versions: { assertions: ASSERTION_VERSION, prompt: 'abc' },
+      environment: {},
+      layers: {
+        api: {
+          summary: summarize(cases),
+          timing: { apiCallMs: timing([10, 12]), caseMs: timing([10, 12]) },
+          cases,
+        },
+      },
+      history: [],
+    })
+    expect(md).toContain('split **all**')
+    expect(md).toContain('| Split | Passed | Rate |')
+    expect(md).toContain('| dev | 1/1 | 100% |')
+    expect(md).toContain('| heldout | 0/1 | 0% |')
+    expect(md).toContain('| Case | Category | Result | Split | Tool | Schema (1st try) | API time | Failure reason |')
+    expect(md).toMatch(/A1 Plain \| text \| ✅ \| dev \|/)
+    expect(md).toMatch(/A4 Singularity \| text \| ❌ \| heldout \|/)
+  })
+
+  it('guards compareModelReports against cross-split comparisons and computes drift per split', () => {
+    const devReport = {
+      split: 'dev',
+      model: { requested: 'deepseek-flash' },
+      versions: { prompt: 'p1' },
+      layers: { api: { summary: { total: 38, successRate: 0.97, bySplit: { dev: { total: 38, passed: 37, successRate: 0.974 } } }, cases: [] } },
+    }
+    const heldoutReport = {
+      split: 'heldout',
+      model: { requested: 'deepseek-chat' },
+      versions: { prompt: 'p1' },
+      layers: { api: { summary: { total: 12, successRate: 0.917, bySplit: { heldout: { total: 12, passed: 11, successRate: 0.917 } } }, cases: [] } },
+    }
+    expect(() => compareModelReports([devReport, heldoutReport])).toThrow(/mismatched splits/i)
+
+    const flagged = compareModelReports([devReport, heldoutReport], { allowMixedSplits: true })
+    expect(flagged.splitMismatch).toBe(true)
+    expect(flagged.split).toBe('mixed')
+    expect(flagged.withinDriftBudget).toBe(false)
+    expect(flagged.models.map(m => m.split)).toEqual(['dev', 'heldout'])
+
+    // Two 'all' reports with identical mixed totals (0.88) but divergent dev/heldout pass rates
+    const allA = {
+      split: 'all',
+      model: { requested: 'model-a' },
+      versions: { prompt: 'p1' },
+      layers: {
+        api: {
+          summary: {
+            total: 50,
+            successRate: 0.88,
+            bySplit: {
+              dev: { total: 38, passed: 38, successRate: 1.0 },
+              heldout: { total: 12, passed: 6, successRate: 0.5 },
+            },
+          },
+          cases: [],
+        },
+      },
+    }
+    const allB = {
+      split: 'all',
+      model: { requested: 'model-b' },
+      versions: { prompt: 'p1' },
+      layers: {
+        api: {
+          summary: {
+            total: 50,
+            successRate: 0.88,
+            bySplit: {
+              dev: { total: 38, passed: 32, successRate: 0.842 },
+              heldout: { total: 12, passed: 12, successRate: 1.0 },
+            },
+          },
+          cases: [],
+        },
+      },
+    }
+    const perSplitCmp = compareModelReports([allA, allB])
+    expect(perSplitCmp.splitMismatch).toBe(false)
+    expect(perSplitCmp.split).toBe('all')
+    expect(perSplitCmp.bySplit.dev.maxDrift).toBe(0.158)
+    expect(perSplitCmp.bySplit.heldout.maxDrift).toBe(0.5)
+    expect(perSplitCmp.maxDrift).toBe(0.5)
+    expect(perSplitCmp.withinDriftBudget).toBe(false)
+  })
+
+  it('extracts separate dev/heldout API metrics in metrics-snapshot and reports null when a split has no runs', () => {
+    // 1. Dev-only report: heldout metrics must all be null (Red Line 5: honest measurement)
+    const devOnlyReport = {
+      split: 'dev',
+      layers: {
+        api: {
+          summary: {
+            total: 3,
+            passed: 2,
+            successRate: 0.667,
+            bySplit: { dev: { total: 3, passed: 2, successRate: 0.667 } },
+          },
+          cases: [
+            { id: 'F1a', split: 'dev', category: 'no-ui', passed: true, schema: { firstAttemptValid: null } },
+            { id: 'F1b', split: 'dev', category: 'needs-ui', passed: true, schema: { firstAttemptValid: true } },
+            { id: 'B1', split: 'dev', category: 'chart-table', passed: false, schema: { firstAttemptValid: false } },
+          ],
+        },
+      },
+    }
+    const devMetrics = extractApiSplitMetrics(devOnlyReport)
+    expect(devMetrics).toEqual({
+      apiDevPassRate: 0.667,
+      apiHeldoutPassRate: null,
+      devFirstAttemptValidRate: 0.5,
+      heldoutFirstAttemptValidRate: null,
+      devRoutingNoUiErrorRate: 0,
+      heldoutRoutingNoUiErrorRate: null,
+      devRoutingNeedsUiMissRate: 0,
+      heldoutRoutingNeedsUiMissRate: null,
+      splitCounts: { dev: 3, heldout: 0 },
+    })
+
+    // 2. Legacy report (no c.split and no summary.bySplit): attributed via HELDOUT_IDS
+    const legacyReport = {
+      layers: {
+        api: {
+          summary: { total: 4, passed: 3, successRate: 0.75 },
+          cases: [
+            { id: 'A1', category: 'text', passed: true, schema: { firstAttemptValid: null } },
+            { id: 'B1', category: 'chart-table', passed: false, schema: { firstAttemptValid: false } },
+            { id: 'F11a', category: 'no-ui', passed: true, schema: { firstAttemptValid: null } },
+            { id: 'F11b', category: 'needs-ui', passed: true, schema: { firstAttemptValid: true } },
+          ],
+        },
+      },
+    }
+    const legacyMetrics = extractApiSplitMetrics(legacyReport)
+    expect(legacyMetrics).toEqual({
+      apiDevPassRate: 0.5,
+      apiHeldoutPassRate: 1,
+      devFirstAttemptValidRate: 0,
+      heldoutFirstAttemptValidRate: 1,
+      devRoutingNoUiErrorRate: null,
+      heldoutRoutingNoUiErrorRate: 0,
+      devRoutingNeedsUiMissRate: null,
+      heldoutRoutingNeedsUiMissRate: 0,
+      splitCounts: { dev: 2, heldout: 2 },
+    })
+  })
+
+  it('wires split input safely via env var in .github/workflows/real-model-eval.yml', () => {
+    const workflow = readFileSync(new URL('../.github/workflows/real-model-eval.yml', import.meta.url), 'utf8')
+    expect(workflow).toMatch(/split:\s*\n[\s\S]*type:\s*choice[\s\S]*default:\s*dev[\s\S]*-\s*dev[\s\S]*-\s*heldout[\s\S]*-\s*all/)
+    expect(workflow).toContain('EVAL_SPLIT: ${{ inputs.split }}')
+    expect(workflow).toContain('--split "$EVAL_SPLIT"')
+    // Tier 1 security guardrail: never interpolate ${{ inputs.split }} directly in a run: shell line
+    const runLines = workflow.split(/\r?\n/).filter(l => /^\s*run:/.test(l))
+    for (const line of runLines) {
+      expect(line).not.toContain('${{ inputs.')
+    }
   })
 })

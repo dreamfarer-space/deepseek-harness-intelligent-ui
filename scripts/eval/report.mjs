@@ -1,6 +1,7 @@
 // Report assembly for the real-model evaluation: statistics, redaction and a
 // Markdown rendering. Nothing here talks to the network.
 import { assertNoSecrets, redact } from '../../src/redact.js'
+import { deriveSplitFromCases, getCaseSplit } from './api-stage.mjs'
 
 export { assertNoSecrets, redact }
 
@@ -89,14 +90,57 @@ export function summarizeCalibration(manualReview = [], cases = []) {
   }
 }
 
+function extractReportBySplit(api) {
+  const summaryBySplit = api?.summary?.bySplit
+  if (summaryBySplit && Object.keys(summaryBySplit).length > 0) {
+    const out = {}
+    for (const [sp, s] of Object.entries(summaryBySplit)) {
+      if (s && typeof s.total === 'number' && s.total > 0) {
+        out[sp] = {
+          total: s.total,
+          passed: s.passed,
+          successRate: s.successRate ?? +(s.passed / s.total).toFixed(3),
+        }
+      }
+    }
+    if (Object.keys(out).length > 0) return out
+  }
+  const cases = (api?.cases ?? []).filter(c => !c.infrastructure)
+  const out = {}
+  for (const c of cases) {
+    const sp = getCaseSplit(c)
+    if (!sp) continue
+    const entry = (out[sp] ??= { total: 0, passed: 0 })
+    entry.total++
+    if (c.passed) entry.passed++
+  }
+  for (const s of Object.values(out)) s.successRate = s.total ? +(s.passed / s.total).toFixed(3) : 0
+  return out
+}
+
+function inferReportSplit(report, bySplit) {
+  if (report?.split) return report.split
+  const derived = deriveSplitFromCases(report?.layers?.api?.cases ?? [])
+  if (derived) return derived
+  const keys = Object.keys(bySplit)
+  if (keys.length === 1) return keys[0]
+  if (keys.length > 1) return 'all'
+  return null
+}
+
 /**
  * Aggregate multi-model evaluation reports to track cross-model drift (target <= 8%).
+ * Rejects cross-split comparisons by default unless `allowMixedSplits: true` is passed,
+ * and computes drift per split rather than across mixed totals.
  * @param {readonly any[]} reports
+ * @param {{ allowMixedSplits?: boolean }} [options]
  */
-export function compareModelReports(reports = []) {
+export function compareModelReports(reports = [], { allowMixedSplits = false } = {}) {
   const rows = reports.map(r => {
     const api = r?.layers?.api
     const cases = (api?.cases ?? []).filter(c => !c.infrastructure)
+    const bySplit = extractReportBySplit(api)
+    const split = inferReportSplit(r, bySplit)
     const firstAttempt = cases.filter(c => c.schema?.firstAttemptValid !== null && c.schema?.firstAttemptValid !== undefined)
     const firstAttemptValidRate = firstAttempt.length
       ? +(firstAttempt.filter(c => c.schema.firstAttemptValid === true).length / firstAttempt.length).toFixed(3)
@@ -106,19 +150,53 @@ export function compareModelReports(reports = []) {
     return {
       model: r?.model?.requested ?? 'unknown',
       promptVersion: r?.versions?.prompt ?? null,
+      split,
       total: api?.summary?.total ?? 0,
       successRate: api?.summary?.successRate ?? null,
+      ...(Object.keys(bySplit).length ? { bySplit } : {}),
       firstAttemptValidRate,
       routingNoUiErrorRate: noUi?.total ? +(1 - noUi.successRate).toFixed(3) : null,
       routingNeedsUiMissRate: needsUi?.total ? +(1 - needsUi.successRate).toFixed(3) : null,
     }
   })
-  const rates = rows.map(r => r.successRate).filter(Number.isFinite)
-  const maxDrift = rates.length >= 2 ? +(Math.max(...rates) - Math.min(...rates)).toFixed(3) : 0
+
+  const splits = [...new Set(rows.map(r => r.split ?? 'unknown'))]
+  const splitMismatch = splits.length > 1
+  if (splitMismatch && !allowMixedSplits) {
+    throw new Error(`Cannot compare model reports across mismatched splits (${splits.join(' vs ')}). Compare reports from the same split or pass { allowMixedSplits: true } to flag without throwing.`)
+  }
+
+  const splitDrift = {}
+  const splitNames = [...new Set(rows.flatMap(r => Object.keys(r.bySplit ?? {})))]
+  const orderedSplits = ['dev', 'heldout', ...splitNames.filter(s => s !== 'dev' && s !== 'heldout')]
+  for (const sp of orderedSplits) {
+    const spRates = rows.map(r => r.bySplit?.[sp]?.successRate).filter(Number.isFinite)
+    if (!spRates.length) continue
+    const drift = spRates.length >= 2 ? +(Math.max(...spRates) - Math.min(...spRates)).toFixed(3) : 0
+    splitDrift[sp] = {
+      models: spRates.length,
+      maxDrift: drift,
+      withinDriftBudget: drift <= 0.08,
+    }
+  }
+
+  const perSplitDrifts = Object.values(splitDrift).map(s => s.maxDrift)
+  let maxDrift
+  if (perSplitDrifts.length > 0) {
+    maxDrift = Math.max(...perSplitDrifts)
+  } else {
+    const rates = rows.map(r => r.successRate).filter(Number.isFinite)
+    maxDrift = rates.length >= 2 ? +(Math.max(...rates) - Math.min(...rates)).toFixed(3) : 0
+  }
+
   return {
+    split: splitMismatch ? 'mixed' : (rows[0]?.split ?? null),
+    splits: rows.length ? splits : [],
+    splitMismatch,
     models: rows,
+    bySplit: splitDrift,
     maxDrift,
-    withinDriftBudget: maxDrift <= 0.08,
+    withinDriftBudget: !splitMismatch && maxDrift <= 0.08,
   }
 }
 
@@ -129,11 +207,13 @@ const cell = s => String(s ?? '').replace(/\|/g, '\\|').replace(/\n/g, ' ')
 /** Human-readable companion to the JSON report. */
 export function toMarkdown(report) {
   const { layers } = report
+  const reportSplit = report.split ?? deriveSplitFromCases(layers.api?.cases ?? [])
   const lines = [
     '# Real-model Generative UI evaluation',
     '',
     `> ${report.provenance?.length > 1 ? 'Last updated' : 'Generated'} by \`${report.command}\` on **${report.generatedAt.slice(0, 10)}** · model **${report.model.requested}**` +
-      `${report.model.reported?.length ? ` (API reports ${report.model.reported.join(', ')})` : ''} · assertions v${report.versions.assertions} · prompt ${report.versions.prompt}` +
+      `${report.model.reported?.length ? ` (API reports ${report.model.reported.join(', ')})` : ''}` +
+      `${reportSplit ? ` · split **${reportSplit}**` : ''} · assertions v${report.versions.assertions} · prompt ${report.versions.prompt}` +
       `${report.environment.dsh ? ` · DSH ${report.environment.dsh}` : ''}`,
     '',
     ...(report.provenance?.length > 1 ? ['Built from these invocations (oldest first):', '', ...report.provenance.map(p => `- \`${p.command}\` · ${p.at.slice(0, 16).replace('T', ' ')} UTC${p.note ? ` — ${p.note}` : ''}`), ''] : []),
@@ -162,14 +242,23 @@ export function toMarkdown(report) {
         const sc = l.summary.schema
         lines.push(`Schema first-attempt validity: **${sc.firstAttemptPassed}/${sc.uiCases}** (${pct(sc.firstAttemptRate)}) · recovered after retry: ${sc.recovered} · total schema retries: ${sc.totalRetries}`, '')
       }
+      if (l.summary?.bySplit && Object.keys(l.summary.bySplit).length > 0) {
+        const splitKeys = ['dev', 'heldout', ...Object.keys(l.summary.bySplit).filter(k => k !== 'dev' && k !== 'heldout')]
+        lines.push('| Split | Passed | Rate |', '| --- | --- | --- |')
+        for (const sp of splitKeys) {
+          const s = l.summary.bySplit[sp]
+          if (s) lines.push(`| ${sp} | ${s.passed}/${s.total} | ${pct(s.successRate)} |`)
+        }
+        lines.push('')
+      }
     }
     else lines.push(`First visible preview: p50 ${ms(t.firstPreviewMs?.p50)} · p95 ${ms(t.firstPreviewMs?.p95)} · complete generation: p50 ${ms(t.generationMs?.p50)} · p95 ${ms(t.generationMs?.p95)} · browser execution after the stream: p50 ${ms(t.browserExecMs?.p50)} · p95 ${ms(t.browserExecMs?.p95)}`, '')
     lines.push('| Category | Passed | Rate |', '| --- | --- | --- |')
     for (const [cat, s] of Object.entries(l.summary.byCategory)) lines.push(`| ${cat} | ${s.passed}/${s.total} | ${pct(s.successRate)} |`)
     lines.push('', key === 'api'
-      ? '| Case | Category | Result | Tool | Schema (1st try) | API time | Failure reason |'
+      ? '| Case | Category | Result | Split | Tool | Schema (1st try) | API time | Failure reason |'
       : '| Case | Category | Result | First preview | Generated | Browser exec | Console errors | Failure reason / notes |')
-    lines.push(key === 'api' ? '| --- | --- | --- | --- | --- | --- | --- |' : '| --- | --- | --- | --- | --- | --- | --- | --- |')
+    lines.push(key === 'api' ? '| --- | --- | --- | --- | --- | --- | --- | --- |' : '| --- | --- | --- | --- | --- | --- | --- | --- |')
     for (const c of l.cases) {
       const id = `${c.id}${c.run > 1 ? ` #${c.run}` : ''} ${cell(c.title)}`
       if (key === 'api') {
@@ -177,7 +266,8 @@ export function toMarkdown(report) {
         const schemaCell = c.schema?.firstAttemptValid === false
           ? `❌${retries ? ` (${retries} retry${c.schema.recovered ? ', recovered' : ''})` : c.schema.recovered ? ' (recovered)' : ''}`
           : '✅'
-        lines.push(`| ${id} | ${c.category} | ${c.passed ? '✅' : '❌'} | ${cell(c.tool?.actual?.join(' → ') || 'none')} | ${schemaCell} | ${ms(c.timing?.apiMs)} | ${cell(c.reason)} |`)
+        const caseSplit = getCaseSplit(c) ?? '–'
+        lines.push(`| ${id} | ${c.category} | ${c.passed ? '✅' : '❌'} | ${cell(caseSplit)} | ${cell(c.tool?.actual?.join(' → ') || 'none')} | ${schemaCell} | ${ms(c.timing?.apiMs)} | ${cell(c.reason)} |`)
       }
       else lines.push(`| ${id} | ${c.category} | ${c.passed ? '✅' : '❌'} | ${ms(c.timing?.firstPreviewMs)} | ${ms(c.timing?.generationMs)} | ${ms(c.timing?.browserExecMs)} | ${c.consoleErrors?.length ?? 0} | ${cell([c.reason, c.clarifications?.length ? `model asked first: “${c.clarifications[0]}” (answered: use sample data)` : '', c.subagents ? `agent used ${c.subagents} sub-agent(s) to research first` : '', ...(c.notes || [])].filter(Boolean).join(' · '))} |`)
     }
@@ -191,9 +281,14 @@ export function toMarkdown(report) {
     lines.push('')
   }
   if (report.multiModelSummary?.models?.length) {
-    lines.push('## Multi-model comparison', '', `Cross-model drift: **${(report.multiModelSummary.maxDrift * 100).toFixed(1)}%** (target <=8%).`, '', '| Model | Total | Pass rate | 1st-try schema | no-ui err | needs-ui miss |', '| --- | ---: | ---: | ---: | ---: | ---: |')
-    for (const m of report.multiModelSummary.models) {
-      lines.push(`| ${cell(m.model)} | ${m.total} | ${m.successRate === null ? '–' : pct(m.successRate)} | ${m.firstAttemptValidRate === null ? '–' : pct(m.firstAttemptValidRate)} | ${m.routingNoUiErrorRate === null ? '–' : pct(m.routingNoUiErrorRate)} | ${m.routingNeedsUiMissRate === null ? '–' : pct(m.routingNeedsUiMissRate)} |`)
+    const mm = report.multiModelSummary
+    const splitWarn = mm.splitMismatch ? ` · **⚠️ Cross-split mismatch (${(mm.splits || []).join(' vs ')})**` : (mm.split ? ` · split **${mm.split}**` : '')
+    const perSplitNote = mm.bySplit && Object.keys(mm.bySplit).length
+      ? ` (${Object.entries(mm.bySplit).map(([sp, s]) => `${sp}: ${(s.maxDrift * 100).toFixed(1)}%`).join(', ')})`
+      : ''
+    lines.push('## Multi-model comparison', '', `Cross-model drift: **${(mm.maxDrift * 100).toFixed(1)}%**${perSplitNote} (target <=8%)${splitWarn}.`, '', '| Model | Split | Total | Pass rate | 1st-try schema | no-ui err | needs-ui miss |', '| --- | --- | ---: | ---: | ---: | ---: | ---: |')
+    for (const m of mm.models) {
+      lines.push(`| ${cell(m.model)} | ${cell(m.split ?? '–')} | ${m.total} | ${m.successRate === null ? '–' : pct(m.successRate)} | ${m.firstAttemptValidRate === null ? '–' : pct(m.firstAttemptValidRate)} | ${m.routingNoUiErrorRate === null ? '–' : pct(m.routingNoUiErrorRate)} | ${m.routingNeedsUiMissRate === null ? '–' : pct(m.routingNeedsUiMissRate)} |`)
     }
     lines.push('')
   }
