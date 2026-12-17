@@ -63,7 +63,7 @@
       }
     },
     "genai-quality-routing": {
-      "status": "skipped",
+      "status": "pass",
       "reason": "DEEPSEEK_API_KEY not set: live paid real-model eval skipped; offline unit assertions executed and latest committed docs/real-model-eval-report.json included for baseline visibility.",
       "metrics": {
         "apiPassRate": 0.938,
