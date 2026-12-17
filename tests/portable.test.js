@@ -137,4 +137,27 @@ describe('native portable artifact contract', () => {
     expect(snapshot[1].definition).toEqual(normCompose);
     expect(snapshot[2].definition).toEqual(tree);
   });
+
+  it('validates ui_render_widget events and drops invalid or tampered widget payloads', () => {
+    const validWidget = { title: 'Valid', initialHeight: 240, html: '<div id="ok">hi</div>', css: '#ok{}', jsExpressions: ['1'] };
+    const list = [
+      call(1, 'w-ok', 'ui_render_widget', validWidget),
+      result(2, 'w-ok', { ok: true }),
+      call(3, 'w-script', 'ui_render_widget', { html: '<script>alert(1)</script>' }),
+      result(4, 'w-script', { ok: true }),
+      call(5, 'w-slash-script', 'ui_render_widget', { html: '<script/src="https://example.com/a.js"></script>' }),
+      result(6, 'w-slash-script', { ok: true }),
+      call(7, 'w-bad-js', 'ui_render_widget', { html: '<div>ok</div>', jsExpressions: [123] }),
+      result(8, 'w-bad-js', { ok: true }),
+      call(9, 'w-bad-height', 'ui_render_widget', { html: '<div>ok</div>', initialHeight: 0 }),
+      result(10, 'w-bad-height', { ok: true }),
+      call(11, 'w-neg-height', 'ui_render_widget', { html: '<div>ok</div>', initialHeight: -50 }),
+      result(12, 'w-neg-height', { ok: true }),
+      call(13, 'w-blank-html', 'ui_render_widget', { html: '   ' }),
+      result(14, 'w-blank-html', { ok: true }),
+    ];
+    const snapshot = projectNativeUiEvents(list, { hostId: 'h1', sessionId: 's1' });
+    expect(snapshot).toHaveLength(1);
+    expect(snapshot[0]).toMatchObject({ kind: 'widget', uiId: 'w-ok', title: 'Valid', definition: validWidget });
+  });
 });

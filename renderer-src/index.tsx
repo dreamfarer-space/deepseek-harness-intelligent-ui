@@ -7,6 +7,7 @@ import { useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { catalogRevision, subscribeCatalog } from '../src/catalog/extensions.js'
 import { validateTree } from '../src/catalog/catalog.js'
+import { validateWidget } from '../src/tools/widget-validation.js'
 import { BridgeGuard } from '../client-src/bridge.ts'
 import { DEFAULT_POLICY, policyFromMeta } from '../client-src/policy.ts'
 import { STYLES } from '../client-src/styles.ts'
@@ -44,6 +45,7 @@ export interface MountedRenderer {
   dispose(): void
 }
 
+const MAX_WIDGET_BYTES = 480_000
 const baseCss = [
   'html,body{margin:0;padding:0}',
   '.diui-remote{padding:8px;background:var(--ui-bg);color:var(--ui-text);font-size:14px;line-height:1.5;font-family:var(--ui-font);overflow-wrap:anywhere}',
@@ -88,15 +90,22 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
     void catalogVersion
     return artifact.kind === 'declarative' && definition ? validateTree(definition) : undefined
   }, [artifact.kind, definition, catalogVersion])
+  const widgetErrors = useMemo(
+    () => artifact.kind === 'widget' && definition ? validateWidget(definition, { maxWidgetBytes: MAX_WIDGET_BYTES }) : [],
+    [artifact.kind, definition],
+  )
   const invalid = !definition || (artifact.kind === 'declarative' && !treeValidation?.ok)
+    || (artifact.kind === 'widget' && widgetErrors.length > 0)
     || (artifact.kind === 'composition' && !Array.isArray(definition.blocks))
   const invalidMessage = !definition
     ? 'Unsupported or invalid UI definition: missing definition'
     : (treeValidation && !treeValidation.ok)
       ? `Unsupported or invalid UI definition: ${treeValidation.errors.join('; ')}`
-      : (artifact.kind === 'composition' && !Array.isArray(definition.blocks))
-        ? 'Unsupported or invalid UI definition: composition blocks must be an array'
-        : 'Unsupported or invalid UI definition'
+      : (artifact.kind === 'widget' && widgetErrors.length > 0)
+        ? `Unsupported or invalid UI definition: ${widgetErrors.join('; ')}`
+        : (artifact.kind === 'composition' && !Array.isArray(definition.blocks))
+          ? 'Unsupported or invalid UI definition: composition blocks must be an array'
+          : 'Unsupported or invalid UI definition'
   const nodes = useMemo(() => new Map<string, UiNode>(
     Array.isArray(definition?.components)
       ? definition.components.filter((node): node is UiNode =>
@@ -185,7 +194,11 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
                       const blockId = String(block.id)
                       return <div className="diui-render" key={i}>{renderNode(String(block.root), blockEnvs.get(blockId) ?? env)}</div>
                     }
-                    if (block.type !== 'widget' || typeof block.html !== 'string' || block.html === '') return null
+                    if (block.type !== 'widget') return null
+                    const blockErrors = validateWidget(block, { maxWidgetBytes: MAX_WIDGET_BYTES })
+                    if (blockErrors.length > 0) {
+                      return <div className="diui-remote-error" key={i}>{`Unsupported or invalid UI definition: ${blockErrors.join('; ')}`}</div>
+                    }
                     return (
                       <div className="diui-remote-widget" key={i}>
                         <WidgetWithErrors
@@ -197,7 +210,7 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
                           mode="final"
                           persist={false}
                           css={typeof block.css === 'string' ? block.css : ''}
-                          html={block.html}
+                          html={String(block.html)}
                           jsFunctions={typeof block.jsFunctions === 'string' ? block.jsFunctions : ''}
                           jsExpressions={Array.isArray(block.jsExpressions) ? block.jsExpressions.filter((s: unknown): s is string => typeof s === 'string') : []}
                           initialHeight={typeof block.initialHeight === 'number' ? block.initialHeight : undefined}

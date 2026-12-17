@@ -87,6 +87,38 @@ describe('portable renderer without a DSH Web session', () => {
     expect(document.documentElement.style.colorScheme).toBe('dark')
   })
 
+  it('defensively rejects invalid standalone and composition widget definitions without mounting an iframe', () => {
+    act(() => renderer.render({
+      kind: 'widget', uiId: 'bad-widget-1', version: 1,
+      definition: { html: '<script/src="https://example.com/a.js"></script>' },
+    }))
+    expect(host.querySelector('iframe')).toBeNull()
+    expect(host.textContent).toContain('Unsupported or invalid UI definition')
+    expect(host.textContent).toContain('must not contain <script>')
+
+    act(() => renderer.render({
+      kind: 'widget', uiId: 'bad-widget-2', version: 1,
+      definition: { html: '<div>ok</div>', jsExpressions: [42], initialHeight: 0 },
+    }))
+    expect(host.querySelector('iframe')).toBeNull()
+    expect(host.textContent).toContain('Unsupported or invalid UI definition')
+    expect(host.textContent).toContain('jsExpressions: expected array of strings')
+    expect(host.textContent).toContain('initialHeight: expected positive number')
+
+    act(() => renderer.render({
+      kind: 'composition', uiId: 'bad-comp-widget', version: 1,
+      definition: {
+        blocks: [
+          { id: 'intro', type: 'markdown', text: 'Safe prose.' },
+          { id: 'w', type: 'widget', html: '<script>alert(1)</script>' },
+        ],
+      },
+    }))
+    expect(host.textContent).toContain('Safe prose.')
+    expect(host.querySelector('iframe')).toBeNull()
+    expect(host.querySelector('.diui-remote-error')?.textContent).toContain('must not contain <script>')
+  })
+
   it('renders Choice and sends a selected prompt only after confirmation', async () => {
     const send = vi.fn(async () => {})
     act(() => renderer.dispose())

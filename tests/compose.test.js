@@ -64,6 +64,29 @@ describe('ui_compose validation', () => {
     expect(validateComposition({ blocks: [{ id: 'w', type: 'widget', ...widget, html: 'x'.repeat(400001) }] }, config).errors.join()).toMatch(/limit is/)
   })
 
+  it('rejects slash-delimited script tags and counts widget title and placeholderMessages toward limits', () => {
+    const slashScript = validateComposition({
+      blocks: [{ id: 'w', type: 'widget', html: '<script/src="https://example.com/a.js"></script>' }],
+    }, config)
+    expect(slashScript.ok).toBe(false)
+    expect(slashScript.errors.join()).toMatch(/must not contain <script>/)
+
+    const tightConfig = resolveConfig({ maxWidgetBytes: 1000 })
+    const bigTitle = validateComposition({
+      blocks: [{ id: 'w', type: 'widget', title: 't'.repeat(200_000), html: '<div>ok</div>' }],
+    }, tightConfig)
+    expect(bigTitle.ok).toBe(false)
+    expect(bigTitle.errors.join('\n')).toMatch(/limit is 1000/)
+    expect(bigTitle.errors.join('\n')).toMatch(new RegExp(`limit is ${COMPOSE_LIMITS.totalChars}`))
+
+    const bigPlaceholders = validateComposition({
+      blocks: [{ id: 'w', type: 'widget', placeholderMessages: ['p'.repeat(200_000)], html: '<div>ok</div>' }],
+    }, tightConfig)
+    expect(bigPlaceholders.ok).toBe(false)
+    expect(bigPlaceholders.errors.join('\n')).toMatch(/limit is 1000/)
+    expect(bigPlaceholders.errors.join('\n')).toMatch(new RegExp(`limit is ${COMPOSE_LIMITS.totalChars}`))
+  })
+
   it('keeps block identities stable and derived from the call', () => {
     expect(composeUiId('call-1', 'chart')).toBe('call-1#chart')
     expect(splitComposeUiId('call-1#chart')).toEqual(['call-1', 'chart'])
