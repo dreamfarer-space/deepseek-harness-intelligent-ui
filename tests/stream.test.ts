@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { JSDOM } from 'jsdom'
 import { decodeStringPrefix, parseArgs, scanPartialObject } from '../client-src/stream/partial-json.ts'
@@ -71,110 +72,159 @@ describe('decodeStringPrefix', () => {
   })
 })
 
+function assertCleanReparse(raw: string): string {
+  const sanitized = processPartialHtml(raw)
+  const checkTree = (root: ParentNode) => {
+    expect(root.querySelectorAll('script, style, iframe, xmp, noembed, noframes, noscript').length).toBe(0)
+    for (const el of root.querySelectorAll('*')) {
+      for (const attr of Array.from(el.attributes)) {
+        expect(attr.name.toLowerCase().startsWith('on')).toBe(false)
+      }
+      if (el.localName.toLowerCase() === 'template' && 'content' in el) {
+        checkTree((el as HTMLTemplateElement).content)
+      }
+    }
+  }
+  for (const scriptingEnabled of [false, true]) {
+    const dom = new JSDOM(
+      `<div id="ui-root">${sanitized}</div>`,
+      scriptingEnabled ? { runScripts: 'outside-only' } : undefined,
+    )
+    const root = dom.window.document.getElementById('ui-root')!
+    checkTree(root)
+  }
+  return sanitized
+}
+
 describe('processPartialHtml', () => {
   it('drops an unfinished tag, entity, and comment', () => {
-    expect(processPartialHtml('<div><span cla')).toBe('<div>')
-    expect(processPartialHtml('<p>a &am')).toBe('<p>a ')
+    expect(processPartialHtml('<div><span cla')).toBe('<div></div>')
+    expect(processPartialHtml('<p>a &am')).toBe('<p>a </p>')
     expect(processPartialHtml('<p>a</p><!-- note')).toBe('<p>a</p>')
   })
 
   it('strips script/style/head blocks, even unterminated, and inline handlers', () => {
     expect(processPartialHtml('<p>a</p><script>alert(1)</script><b>b</b>')).toBe('<p>a</p><b>b</b>')
     expect(processPartialHtml('<p>a</p><style>p{color:red')).toBe('<p>a</p>')
-    expect(processPartialHtml('<button onclick="x()" class=y>go</button>')).toBe('<button class=y>go</button>')
+    expect(processPartialHtml('<button onclick="x()" class=y>go</button>')).toBe('<button class="y">go</button>')
   })
 
   it('prevents nested tag reconstruction of script, style, and head blocks', () => {
-    const nestedScript = processPartialHtml('<scr<script></script>ipt>alert(1)</script>')
+    const nestedScript = assertCleanReparse('<scr<script></script>ipt>alert(1)</script>')
     expect(nestedScript.toLowerCase()).not.toContain('<script')
     expect(nestedScript.toLowerCase()).not.toContain('</script')
 
-    const doubleOpen = processPartialHtml('<<script></script>script>alert(1)</script>')
+    const doubleOpen = assertCleanReparse('<<script></script>script>alert(1)</script>')
     expect(doubleOpen.toLowerCase()).not.toContain('<script')
 
-    const nestedStyle = processPartialHtml('<st<style></style>yle>body{display:none}</style>')
+    const nestedStyle = assertCleanReparse('<st<style></style>yle>body{display:none}</style>')
     expect(nestedStyle.toLowerCase()).not.toContain('<style')
 
-    const nestedHead = processPartialHtml('<he<head></head>ad><meta http-equiv="refresh"></head><p>ok</p>')
+    const nestedHead = assertCleanReparse('<he<head></head>ad><meta http-equiv="refresh"></head><p>ok</p>')
     expect(nestedHead.toLowerCase()).not.toContain('<head')
     expect(nestedHead).toContain('<p>ok</p>')
 
-    const slashScript = processPartialHtml('<script/src="https://example.com/a.js"></script><p>ok</p>')
+    const slashScript = assertCleanReparse('<script/src="https://example.com/a.js"></script><p>ok</p>')
     expect(slashScript).toBe('<p>ok</p>')
   })
 
   it('strips inline on* event handlers regardless of delimiter or casing', () => {
-    expect(processPartialHtml('<img/onerror=alert(1) src=x>')).toBe('<img src=x>')
+    expect(processPartialHtml('<img/onerror=alert(1) src=x>')).toBe('<img src="x">')
     expect(processPartialHtml('<img src="x"onload=alert(1)>')).toBe('<img src="x">')
-    expect(processPartialHtml("<img src='x'ONERROR='alert(1)' alt='ok'>")).toBe("<img src='x' alt='ok'>")
+    expect(processPartialHtml("<img src='x'ONERROR='alert(1)' alt='ok'>")).toBe('<img src="x" alt="ok">')
     expect(processPartialHtml('<div/onclick="a()" /onmouseover=b() data-id="1" aria-label="box">hi</div>'))
       .toBe('<div data-id="1" aria-label="box">hi</div>')
-    expect(processPartialHtml('<button disabled onclick>go</button>')).toBe('<button disabled>go</button>')
+    expect(processPartialHtml('<button disabled onclick>go</button>')).toBe('<button disabled="">go</button>')
   })
 
   it('preserves valid widget HTML, SVG, and data-*/aria-* attributes while dropping unterminated tails', () => {
     const svg = '<svg viewBox="0 0 100 100" aria-label="chart"><path d="M0 0 L10 10" data-series="a"/></svg>'
-    expect(processPartialHtml(svg)).toBe(svg)
+    const sanitizedSvg = processPartialHtml(svg)
+    const dom = new JSDOM(`<div id="ui-root">${sanitizedSvg}</div>`)
+    const svgEl = dom.window.document.querySelector('svg')!
+    const pathEl = dom.window.document.querySelector('path')!
+    expect(svgEl.getAttribute('viewBox')).toBe('0 0 100 100')
+    expect(svgEl.getAttribute('aria-label')).toBe('chart')
+    expect(pathEl.getAttribute('d')).toBe('M0 0 L10 10')
+    expect(pathEl.getAttribute('data-series')).toBe('a')
+
     expect(processPartialHtml('<div data-x="1">ok</div><img src="unterminated')).toBe('<div data-x="1">ok</div>')
-    expect(processPartialHtml('<p>price &amp; tax &#x1f')).toBe('<p>price &amp; tax ')
+    expect(processPartialHtml('<p>price &amp; tax &#x1f')).toBe('<p>price &amp; tax </p>')
   })
 
   it('drops HTML5 comments including abrupt empty and bang terminators without bypassing sanitization', () => {
-    const assertCleanDom = (raw: string) => {
-      const sanitized = processPartialHtml(raw)
-      const dom = new JSDOM(`<div id="ui-root">${sanitized}</div>`)
-      const root = dom.window.document.getElementById('ui-root')!
-      expect(root.querySelectorAll('script').length).toBe(0)
-      for (const el of root.querySelectorAll('*')) {
-        for (const attr of Array.from(el.attributes)) {
-          expect(attr.name.toLowerCase().startsWith('on')).toBe(false)
-        }
-      }
-      return sanitized
-    }
-
-    assertCleanDom('<!--><script>alert(1)</script>-->')
-    assertCleanDom('<!---><img src=x onerror=alert(1)>-->')
-    assertCleanDom('<!-- x --!><img src=x onerror=alert(1)>-->')
-    assertCleanDom('<!----!><img src=x onerror=alert(1)>-->')
+    assertCleanReparse('<!--><script>alert(1)</script>-->')
+    assertCleanReparse('<!---><img src=x onerror=alert(1)>-->')
+    assertCleanReparse('<!-- x --!><img src=x onerror=alert(1)>-->')
+    assertCleanReparse('<!----!><img src=x onerror=alert(1)>-->')
     expect(processPartialHtml('<!-- normal comment --><p>ok</p>')).toBe('<p>ok</p>')
     expect(processPartialHtml('<p>a</p><!---')).toBe('<p>a</p>')
     expect(processPartialHtml('<p>a</p><!---!>')).toBe('<p>a</p>')
   })
 
-  it('preserves RCDATA and RAWTEXT element bodies verbatim until closing tag and prevents breakout', () => {
-    const assertCleanDom = (raw: string, scriptingEnabled = false) => {
-      const sanitized = processPartialHtml(raw)
-      const dom = new JSDOM(
-        `<div id="ui-root">${sanitized}</div>`,
-        scriptingEnabled ? { runScripts: 'outside-only' } : undefined,
-      )
-      const root = dom.window.document.getElementById('ui-root')!
-      expect(root.querySelectorAll('script').length).toBe(0)
-      for (const el of root.querySelectorAll('*')) {
-        for (const attr of Array.from(el.attributes)) {
-          expect(attr.name.toLowerCase().startsWith('on')).toBe(false)
-        }
-      }
-      return sanitized
-    }
+  it('handles RCDATA/RAWTEXT elements, closing-tag attributes, and preserves textarea text without breakout', () => {
+    assertCleanReparse('<textarea><!--</textarea><img src=x onerror=alert(1)>-->')
+    assertCleanReparse('<textarea><a title="</textarea><script>alert(1)</script>"></a></textarea>')
+    assertCleanReparse('<title><a title="</title><script>alert(1)</script>"></title>')
+    assertCleanReparse('<noscript><a title="</noscript><img src=x onerror=alert(1)>"></noscript>')
+    assertCleanReparse('<xmp><a title="</xmp><img src=x onerror=alert(1)>"></xmp>')
+    assertCleanReparse('<iframe onload="alert(1)"><a title="</iframe><script>alert(1)</script>"></iframe>')
+    assertCleanReparse('<noembed><a title="</noembed><img src=x onerror=alert(1)>"></noembed>')
+    assertCleanReparse('<noframes><a title="</noframes><img src=x onerror=alert(1)>"></noframes>')
 
-    assertCleanDom('<textarea><!--</textarea><img src=x onerror=alert(1)>-->')
-    assertCleanDom('<textarea><a title="</textarea><script>alert(1)</script>"></a></textarea>')
-    assertCleanDom('<title><a title="</title><script>alert(1)</script>"></title>')
-    assertCleanDom('<noscript><a title="</noscript><img src=x onerror=alert(1)>"></noscript>', true)
-    assertCleanDom('<xmp><a title="</xmp><img src=x onerror=alert(1)>"></xmp>')
-    assertCleanDom('<iframe onload="alert(1)"><a title="</iframe><script>alert(1)</script>"></iframe>')
-    assertCleanDom('<noembed><a title="</noembed><img src=x onerror=alert(1)>"></noembed>')
-    assertCleanDom('<noframes><a title="</noframes><img src=x onerror=alert(1)>"></noframes>')
+    // Normal content inside RCDATA must preserve exact text value when parsed in DOM.
+    const textareaOut = processPartialHtml('<textarea><b class = "example">draft</b></textarea>')
+    const dom = new JSDOM(`<div id="ui-root">${textareaOut}</div>`)
+    expect(dom.window.document.querySelector('textarea')?.value).toBe('<b class = "example">draft</b>')
 
-    // Normal content inside RCDATA must be preserved verbatim without attribute rewriting.
-    expect(processPartialHtml('<textarea><b class = "example">draft</b></textarea>'))
-      .toBe('<textarea><b class = "example">draft</b></textarea>')
+    // Closing tag containing `>` inside a quoted attribute must not emit stray `">`.
+    expect(processPartialHtml('<textarea>draft</textarea data-x=">"><p>ready</p>'))
+      .toBe('<textarea>draft</textarea><p>ready</p>')
 
-    // Unterminated RCDATA/RAWTEXT at the streaming tail is dropped cleanly.
-    expect(processPartialHtml('<p>hi</p><textarea>draft text')).toBe('<p>hi</p>')
+    // Unterminated forbidden RAWTEXT at the streaming tail is removed cleanly.
     expect(processPartialHtml('<p>hi</p><noscript>fallback')).toBe('<p>hi</p>')
+  })
+
+  it('sanitizes foreign namespaces (<svg> and <math>) and preserves self-closing foreign <title/>', () => {
+    assertCleanReparse('<svg><title><img src=x onerror=alert(1)></title></svg>')
+    assertCleanReparse('<svg><title><script>alert(1)</script></title></svg>')
+    assertCleanReparse('<svg><title><style>body{color:red}</style></title></svg>')
+    assertCleanReparse('<svg><textarea><img src=x onerror=alert(1)></textarea></svg>')
+    assertCleanReparse('<svg><xmp><img src=x onerror=alert(1)></xmp></svg>')
+    assertCleanReparse('<svg><noscript><img src=x onerror=alert(1)></noscript></svg>')
+    assertCleanReparse('<math><title><img src=x onerror=alert(1)></title></math>')
+    assertCleanReparse('<svg><script>alert(1)</script></svg>')
+    assertCleanReparse('<svg><style>body{color:red}</style></svg>')
+
+    // Self-closing <title/> inside <svg> and <math> must not truncate subsequent content.
+    const svgOut = assertCleanReparse('<svg><title/><circle r="5"/></svg><p>ready</p>')
+    const svgDom = new JSDOM(`<div id="ui-root">${svgOut}</div>`)
+    expect(svgDom.window.document.querySelector('svg circle')?.getAttribute('r')).toBe('5')
+    expect(svgDom.window.document.querySelector('p')?.textContent).toBe('ready')
+
+    const mathOut = assertCleanReparse('<math><title/><mi>x</mi></math><p>ready</p>')
+    const mathDom = new JSDOM(`<div id="ui-root">${mathOut}</div>`)
+    expect(mathDom.window.document.querySelector('math mi')?.textContent).toBe('x')
+    expect(mathDom.window.document.querySelector('p')?.textContent).toBe('ready')
+  })
+
+  it('removes <iframe srcdoc>, sanitizes nested <template>, resists DOM clobbering and mXSS', () => {
+    const iframeOut = assertCleanReparse(
+      '<iframe srcdoc="<script>alert(1)</script><img src=x onerror=alert(1)>"></iframe><p>safe</p>',
+    )
+    expect(iframeOut).toBe('<p>safe</p>')
+
+    assertCleanReparse('<template><script>alert(1)</script><img src=x onerror=alert(1)></template>')
+    assertCleanReparse(
+      '<form onclick="alert(1)"><input name="attributes"><input name="remove"><input name="childNodes"><input name="localName"><img src=x onerror=alert(1)></form>',
+    )
+    assertCleanReparse(
+      '<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;img src=1 onerror=alert(1)&gt;">',
+    )
+    assertCleanReparse(
+      '<form><math><mtext></form><form><mglyph><style></math><img src onerror=alert(1)>',
+    )
+    assertCleanReparse('<svg><desc><![CDATA[</desc><script>alert(1)</script>]]></svg>')
   })
 
   it('treats slash as a tag name delimiter in closing tags', () => {
