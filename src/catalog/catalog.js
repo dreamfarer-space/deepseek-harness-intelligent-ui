@@ -555,7 +555,7 @@ export const CATALOG = Object.freeze({
           type: 'object',
           props: {
             name: { type: 'string', required: true },
-            label: { type: 'string' },
+            label: { type: 'string', max: 200 },
             min: { type: 'number', required: true },
             max: { type: 'number', required: true },
             step: { type: 'number', min: 0 },
@@ -783,9 +783,164 @@ function describe(v) {
 }
 
 const PROTOTYPE_KEYS = new Set([
-  '__proto__', 'constructor', 'toString', 'hasOwnProperty',
+  '__proto__', 'constructor', 'prototype', 'toString', 'hasOwnProperty',
   'valueOf', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString',
 ]);
+
+const PURE_NUMERIC_STRING = /^[+-]?(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d+)?$/;
+const MAX_DEEP_DEPTH = LIMITS.jsonDepth + 8;
+const MAX_DEEP_NODES = 100_000;
+const MAX_DEEP_CHARS = 512_000;
+const MAX_DEEP_STRING_CHARS = 32_768;
+
+/**
+ * Losslessly parse a pure numeric string (optional sign, optional standard
+ * thousands grouping, optional decimal fraction) into a finite JS number.
+ * Strictly rejects currency/unit symbols, malformed grouping, and non-finite values.
+ * @param {string} value
+ * @returns {number | undefined}
+ */
+function parseLosslessNumericString(value) {
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 128) return undefined;
+  if (!PURE_NUMERIC_STRING.test(trimmed)) return undefined;
+  const num = Number(trimmed.includes(',') ? trimmed.replaceAll(',', '') : trimmed);
+  if (!Number.isFinite(num)) return undefined;
+  return num === 0 ? 0 : num;
+}
+
+/**
+ * Match an enum input case-insensitively (ignoring surrounding whitespace) only
+ * when it uniquely matches one declared string enum value.
+ * @param {string} value
+ * @param {readonly unknown[]} values
+ * @returns {string | undefined}
+ */
+function matchEnumCaseInsensitive(value, values) {
+  const needle = value.trim().toLowerCase();
+  if (!needle) return undefined;
+  let match;
+  for (const candidate of values) {
+    if (typeof candidate === 'string' && candidate.toLowerCase() === needle) {
+      if (match !== undefined) return undefined;
+      match = candidate;
+    }
+  }
+  return match;
+}
+
+/**
+ * Recursive deep security pre-check executed BEFORE any normalization or cloning.
+ * Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`),
+ * cyclic structures, excessive nesting depth, excessive string lengths, and
+ * excessive aggregate payload volume across all nested arrays and plain objects.
+ * Uses positional arguments and lazy path formatting to keep happy-path overhead minimal.
+ * @param {unknown} value
+ * @param {string} rootPath
+ * @param {string[]} errors
+ * @param {string} [rootComponentType]
+ */
+function checkDeepSecurity(value, rootPath, errors, rootComponentType) {
+  const seen = new Set();
+  const pathStack = rootPath ? [rootPath] : [];
+  let nodes = 0;
+  let chars = 0;
+
+  const formatPath = (extraKey) => {
+    let out = '';
+    for (let i = 0; i < pathStack.length; i++) {
+      const seg = pathStack[i];
+      if (!seg) continue;
+      if (out && !seg.startsWith('[')) out += '.';
+      out += seg;
+    }
+    if (extraKey !== undefined) {
+      out = out ? `${out}.${extraKey}` : extraKey;
+    }
+    return out || 'arguments';
+  };
+
+  const walk = (v, depth, maxStr, compType, inProps, inCodeDiffFile) => {
+    if (errors.length >= 40) return;
+    nodes += 1;
+    if (nodes > MAX_DEEP_NODES) {
+      errors.push(`${formatPath()}: payload exceeds maximum complexity (${MAX_DEEP_NODES} values)`);
+      return;
+    }
+
+    if (typeof v === 'string') {
+      if (v.length > maxStr) {
+        errors.push(`${formatPath()}: longer than ${maxStr} characters`);
+      }
+      chars += v.length;
+      if (chars > MAX_DEEP_CHARS) {
+        errors.push(`${formatPath()}: total text volume exceeds ${MAX_DEEP_CHARS} characters`);
+      }
+      return;
+    }
+
+    if (v === null || typeof v !== 'object') return;
+    if (depth > MAX_DEEP_DEPTH) {
+      errors.push(`${formatPath()}: nested deeper than ${MAX_DEEP_DEPTH} levels`);
+      return;
+    }
+    if (seen.has(v)) {
+      errors.push(`${formatPath()}: cyclic object reference is not allowed`);
+      return;
+    }
+
+    seen.add(v);
+    if (Array.isArray(v)) {
+      const isComponentsList = pathStack.length === 1 && pathStack[0] === 'components';
+      const isCodeDiffFiles = compType === 'CodeDiff' && inProps && pathStack[pathStack.length - 1] === 'files';
+      for (let i = 0; i < v.length; i++) {
+        const item = v[i];
+        let seg = `[${i}]`;
+        let itemType = compType;
+        if (isComponentsList && isPlainObject(item)) {
+          if (typeof item.id === 'string' && item.id) seg = `[${i}](${item.id})`;
+          if (typeof item.type === 'string') itemType = item.type;
+        }
+        pathStack.push(seg);
+        walk(item, depth + 1, maxStr, itemType, inProps, isCodeDiffFiles);
+        pathStack.pop();
+        if (errors.length >= 40) break;
+      }
+    } else {
+      for (const key in v) {
+        if (!Object.hasOwn(v, key)) continue;
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+          errors.push(`${formatPath(key)}: unknown prop (forbidden prototype key)`);
+          if (errors.length >= 40) break;
+          continue;
+        }
+        const childVal = v[key];
+        let nextMax = maxStr;
+        const nextInProps = inProps || key === 'props';
+        if (compType === 'JsonView' && inProps && key === 'data') {
+          nextMax = LIMITS.jsonChars;
+        } else if (inCodeDiffFile && (key === 'before' || key === 'after' || key === 'patch')) {
+          nextMax = LIMITS.diffChars;
+        }
+        if (childVal !== null && (typeof childVal === 'object' || typeof childVal === 'string')) {
+          pathStack.push(key);
+          walk(childVal, depth + 1, nextMax, compType, nextInProps, false);
+          pathStack.pop();
+        } else {
+          nodes += 1;
+          if (nodes > MAX_DEEP_NODES) {
+            errors.push(`${formatPath(key)}: payload exceeds maximum complexity (${MAX_DEEP_NODES} values)`);
+            break;
+          }
+        }
+        if (errors.length >= 40) break;
+      }
+    }
+    seen.delete(v);
+  };
+
+  walk(value, 0, MAX_DEEP_STRING_CHARS, rootComponentType, rootPath === 'props' || rootPath.endsWith('.props'), false);
+}
 
 /**
  * Harmless decorative layout/style props frequently emitted by models migrating
@@ -906,7 +1061,7 @@ function propHint(type, path, key, specs) {
  * @param {string[]} errors - collected messages (mutated).
  * @param {{ type?: string, warnings?: string[], lenient?: boolean }} [ctx]
  */
-function checkValue(value, spec, path, errors, ctx) {
+function checkValue(value, spec, path, errors, ctx, writeBack) {
   switch (spec.type) {
     case 'any':
       return;
@@ -917,11 +1072,27 @@ function checkValue(value, spec, path, errors, ctx) {
         errors.push(`${path}: ${spec.expect ?? `must match ${spec.pattern}`}, got ${JSON.stringify(value)}`);
       }
       return;
-    case 'number':
-      if (typeof value !== 'number' || !Number.isFinite(value)) { errors.push(`${path}: expected finite number, got ${describe(value)}`); return; }
-      if (spec.min !== undefined && value < spec.min) errors.push(`${path}: must be >= ${spec.min}`);
-      if (spec.max !== undefined && value > spec.max) errors.push(`${path}: must be <= ${spec.max}`);
+    case 'number': {
+      let num = value;
+      let coerced = false;
+      if (typeof num === 'string' && ctx?.lenient) {
+        const parsed = parseLosslessNumericString(num);
+        if (parsed !== undefined) {
+          num = parsed;
+          coerced = true;
+        }
+      }
+      if (typeof num !== 'number' || !Number.isFinite(num)) { errors.push(`${path}: expected finite number, got ${describe(value)}`); return; }
+      const beforeErrors = errors.length;
+      if (spec.min !== undefined && num < spec.min) errors.push(`${path}: must be >= ${spec.min}`);
+      if (spec.max !== undefined && num > spec.max) errors.push(`${path}: must be <= ${spec.max}`);
+      if (coerced && errors.length === beforeErrors) {
+        if (writeBack) writeBack(num);
+        ctx.normalized = true;
+        ctx.warnings?.push(`${path}: normalized numeric string ${JSON.stringify(value)} to ${num}`);
+      }
       return;
+    }
     case 'boolean':
       if (typeof value !== 'boolean') errors.push(`${path}: expected boolean, got ${describe(value)}`);
       return;
@@ -931,12 +1102,27 @@ function checkValue(value, spec, path, errors, ctx) {
       }
       return;
     case 'enum':
-      if (!spec.values.includes(value)) errors.push(`${path}: expected one of ${spec.values.join(' | ')}, got ${JSON.stringify(value)}`);
+      if (!spec.values.includes(value)) {
+        if (ctx?.lenient && typeof value === 'string') {
+          const matched = matchEnumCaseInsensitive(value, spec.values);
+          if (matched !== undefined) {
+            if (writeBack) writeBack(matched);
+            ctx.normalized = true;
+            ctx.warnings?.push(`${path}: normalized enum ${JSON.stringify(value)} to ${JSON.stringify(matched)}`);
+            return;
+          }
+        }
+        errors.push(`${path}: expected one of ${spec.values.join(' | ')}, got ${JSON.stringify(value)}`);
+      }
       return;
     case 'array':
       if (!Array.isArray(value)) { errors.push(`${path}: expected array, got ${describe(value)}`); return; }
       if (spec.max !== undefined && value.length > spec.max) { errors.push(`${path}: more than ${spec.max} items`); return; }
-      if (spec.items) value.forEach((item, i) => checkValue(item, spec.items, `${path}[${i}]`, errors, ctx));
+      if (spec.items) {
+        value.forEach((item, i) => checkValue(item, spec.items, `${path}[${i}]`, errors, ctx, (next) => {
+          if (!Object.isFrozen(value)) value[i] = next;
+        }));
+      }
       return;
     case 'object':
       if (!isPlainObject(value)) { errors.push(`${path}: expected object, got ${describe(value)}`); return; }
@@ -945,8 +1131,20 @@ function checkValue(value, spec, path, errors, ctx) {
     case 'union': {
       for (const sub of spec.anyOf ?? []) {
         const subErrors = [];
-        checkValue(value, sub, path, subErrors, ctx);
-        if (subErrors.length === 0) return;
+        const subWarnings = ctx?.warnings ? [] : undefined;
+        const subCtx = ctx ? { ...ctx, warnings: subWarnings, normalized: false } : undefined;
+        let pendingValue;
+        let hasPending = false;
+        checkValue(value, sub, path, subErrors, subCtx, (next) => {
+          pendingValue = next;
+          hasPending = true;
+        });
+        if (subErrors.length === 0) {
+          if (hasPending && writeBack) writeBack(pendingValue);
+          if (subCtx?.normalized && ctx) ctx.normalized = true;
+          if (subWarnings?.length && ctx?.warnings) ctx.warnings.push(...subWarnings);
+          return;
+        }
       }
       if (isPlainObject(value) && Object.hasOwn(value, '$computed') && typeof value.$computed !== 'string') {
         errors.push(`${path}.$computed: expected the id of a computed entry (letters, digits, "_")`);
@@ -980,7 +1178,9 @@ function checkProps(props, specs, path, errors, ctx, isTopLevelProps = false) {
       }
       continue;
     }
-    checkValue(v, spec, `${path}.${key}`, errors, ctx);
+    checkValue(v, spec, `${path}.${key}`, errors, ctx, (next) => {
+      if (!Object.isFrozen(props)) props[key] = next;
+    });
   }
   for (const key of Object.keys(props)) {
     // Own properties only: `key in specs` would accept `__proto__`,
@@ -1636,6 +1836,10 @@ export function validateProps(type, props, path = 'props', options) {
   const p = props === undefined ? {} : props;
   if (!isPlainObject(p)) return [`${path}: expected object, got ${describe(p)}`];
   const errors = [];
+  if (!options?._skipDeepSecurity) {
+    checkDeepSecurity(p, path, errors, type);
+    if (errors.length > 0) return errors;
+  }
   if (entry.propsSchema) {
     try { validateSchema(entry.propsSchema, p); } catch (error) { errors.push(`${path}: ${error.message}`); }
     return errors;
@@ -1881,6 +2085,9 @@ export function validateTree(args, options) {
   const lenient = Boolean(options?.lenient);
   let normalized = false;
   if (!isPlainObject(args)) return { ok: false, errors: ['arguments: expected object'], warnings, fixes, types, count: 0 };
+  // Deep recursive security check runs BEFORE any cloning or lenient normalization.
+  checkDeepSecurity(args, '', errors);
+  if (errors.length > 0) return { ok: false, errors, warnings, fixes, types, count: 0 };
   const { root } = args;
   let components = args.components;
   if (args.title !== undefined && typeof args.title !== 'string') errors.push('title: expected string');
@@ -1982,6 +2189,7 @@ export function validateTree(args, options) {
       warnings,
       lenient,
       onNormalized: () => { normalized = true; },
+      _skipDeepSecurity: true,
     }));
     errors.push(...validateComponentVersion(node.type, node.componentVersion).map(e => `${at}(${node.id}).${e}`));
     if (node.children !== undefined) {
