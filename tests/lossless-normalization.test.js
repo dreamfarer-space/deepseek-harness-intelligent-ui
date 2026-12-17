@@ -11,6 +11,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { validateProps, validateTree } from '../src/catalog/catalog.js'
+import { CATALOG_API_VERSION, registerCatalogExtension } from '../src/catalog/extensions.js'
 import { collectUis, collectUisFromEvents } from '../src/catalog/patch.js'
 import { projectNativeUiEvents } from '../src/portable/artifacts.js'
 import { createRenderTool, RENDER_TOOL } from '../src/tools/render.js'
@@ -217,6 +218,39 @@ describe('Route A PR-1: lossless pure-numeric & thousands-grouped string convers
     ]), { lenient: true })
     expect(nonInt.ok).toBe(false)
     expect(nonInt.errors.join('\n')).toMatch(/pageSize: expected integer/)
+  })
+
+  it.each([
+    '9,007,199,254,740,993',
+    '9007199254740992',
+    '-9,007,199,254,740,993',
+    '9,007,199,254,740,992.0',
+    '9,007,199,254,740,993.5',
+    '0.1234567890123456789',
+    '1.0000000000000000001',
+  ])('rejects unsafe integers and over-precision decimals (%j) without silent rounding', (bad) => {
+    const progRes = validateTree(tree([
+      { id: 'root', type: 'Progress', props: { value: bad } },
+    ]), { lenient: true })
+    expect(progRes.ok).toBe(false)
+    expect(progRes.errors.join('\n')).toMatch(/expected finite number/)
+
+    const chartRes = validateTree(tree([
+      { id: 'root', type: 'Chart', props: { kind: 'bar', labels: ['A'], series: [{ name: 'S', values: [bad] }] } },
+    ]), { lenient: true })
+    expect(chartRes.ok).toBe(false)
+  })
+
+  it('accepts MAX_SAFE_INTEGER and exact-roundtrip small decimals in lenient mode', () => {
+    const payload = tree([
+      { id: 'root', type: 'Stack', children: ['p1', 'p2'] },
+      { id: 'p1', type: 'Progress', props: { value: '9,007,199,254,740,991' } },
+      { id: 'p2', type: 'Progress', props: { value: '0.0000001' } },
+    ])
+    const res = validateTree(payload, { lenient: true })
+    expect(res.ok).toBe(true)
+    expect(payload.components[1].props.value).toBe(Number.MAX_SAFE_INTEGER)
+    expect(payload.components[2].props.value).toBe(0.0000001)
   })
 })
 
@@ -445,5 +479,139 @@ describe('Route A PR-1: hard boundaries & regression protection', () => {
     expect(acceptedFromEvents.get('call-accepted')?.components[0].props.series[0].values).toEqual([1200.5])
     expect(projectedAccepted[0].definition.components[0].props.kind).toBe('bar')
     expect(projectedAccepted[0].definition.components[0].props.series[0].values).toEqual([1200.5])
+  })
+})
+
+describe('Route A PR-1: compatibility with existing catalog contracts, extensions, and frozen inputs', () => {
+  it('accepts flat CodeDiff and JsonView with large payloads in lenient mode and collectUis replay', () => {
+    const flatCodeDiffBefore = tree([
+      { id: 'd', type: 'CodeDiff', files: [{ path: 'a.js', before: 'x'.repeat(33_000), after: 'y' }] },
+    ], 'd')
+    expect(validateTree(structuredClone(flatCodeDiffBefore), { lenient: true }).ok).toBe(true)
+
+    const flatCodeDiffPatch = tree([
+      { id: 'd', type: 'CodeDiff', files: [{ path: 'a.js', patch: 'x'.repeat(50_000) }] },
+    ], 'd')
+    expect(validateTree(structuredClone(flatCodeDiffPatch), { lenient: true }).ok).toBe(true)
+
+    // Replay through collectUis() (deriveMessages path without meta.normalized)
+    const messages = [
+      {
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: 'call-flat-diff', name: RENDER_TOOL, arguments: JSON.stringify(flatCodeDiffPatch) }],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'call-flat-diff',
+        isError: false,
+        content: [{ type: 'text', text: 'Rendered UI (1 component).' }],
+      },
+    ]
+    const replayed = collectUis(messages, { render: RENDER_TOOL, patch: PATCH_TOOL })
+    expect(replayed.size).toBe(1)
+    expect(replayed.get('call-flat-diff')?.components[0].props.files[0].patch.length).toBe(50_000)
+
+    const flatJsonString = tree([
+      { id: 'j', type: 'JsonView', data: 'x'.repeat(50_000) },
+    ], 'j')
+    expect(validateTree(structuredClone(flatJsonString), { lenient: true }).ok).toBe(true)
+
+    const flatJsonObj = tree([
+      { id: 'j', type: 'JsonView', data: { raw: 'x'.repeat(50_000) } },
+    ], 'j')
+    expect(validateTree(structuredClone(flatJsonObj), { lenient: true }).ok).toBe(true)
+  })
+
+  it('accepts direct validateProps calls for CodeDiff and JsonView with custom non-props paths', () => {
+    expect(validateProps('CodeDiff', { files: [{ path: 'a.js', patch: 'x'.repeat(50_000) }] }, 'custom')).toEqual([])
+    expect(validateProps('JsonView', { data: 'x'.repeat(33_000) }, 'details')).toEqual([])
+  })
+
+  it('accepts long strings allowed by existing Table.rows and registered catalog extension maxLength', () => {
+    const longTable = tree([
+      { id: 'root', type: 'Table', props: { columns: ['Col'], rows: [['x'.repeat(33_000)]] } },
+    ])
+    expect(validateTree(longTable).ok).toBe(true)
+    expect(validateTree(longTable, { lenient: true }).ok).toBe(true)
+
+    const ext = registerCatalogExtension({
+      apiVersion: CATALOG_API_VERSION,
+      namespace: 'pr1.longstr',
+      version: '1.0.0',
+      components: [
+        {
+          name: 'BigText',
+          description: 'Test extension allowing 40k string',
+          propsSchema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['body'],
+            properties: {
+              body: { type: 'string', maxLength: 40_000 },
+            },
+          },
+        },
+      ],
+    })
+    try {
+      const okTree = tree([
+        { id: 'root', type: 'pr1.longstr/BigText', componentVersion: '1.0.0', props: { body: 'x'.repeat(33_000) } },
+      ])
+      expect(validateTree(okTree).ok).toBe(true)
+      expect(validateTree(okTree, { lenient: true }).ok).toBe(true)
+      expect(validateProps('pr1.longstr/BigText', { body: 'x'.repeat(33_000) }, 'custom')).toEqual([])
+
+      const tooLongTree = tree([
+        { id: 'root', type: 'pr1.longstr/BigText', componentVersion: '1.0.0', props: { body: 'x'.repeat(40_001) } },
+      ])
+      expect(validateTree(tooLongTree).ok).toBe(false)
+    } finally {
+      ext.dispose()
+    }
+  })
+
+  it('rejects frozen objects and arrays in direct validateProps(..., { lenient: true }) without false-positive normalization', () => {
+    // 1. Frozen Progress.props with numeric string (union slot)
+    const frozenProgress = Object.freeze({ value: '12' })
+    const w1 = []
+    let n1 = false
+    const e1 = validateProps('Progress', frozenProgress, 'props', { lenient: true, warnings: w1, onNormalized: () => { n1 = true } })
+    expect(e1.length).toBeGreaterThan(0)
+    expect(n1).toBe(false)
+    expect(w1).toEqual([])
+    expect(frozenProgress.value).toBe('12')
+
+    // 2. Frozen Chart.props with case-insensitive enum
+    const frozenChart = Object.freeze({ kind: 'BAR', labels: ['A'], series: [{ name: 'S', values: [1] }] })
+    const w2 = []
+    let n2 = false
+    const e2 = validateProps('Chart', frozenChart, 'props', { lenient: true, warnings: w2, onNormalized: () => { n2 = true } })
+    expect(e2.length).toBeGreaterThan(0)
+    expect(n2).toBe(false)
+    expect(w2).toEqual([])
+    expect(frozenChart.kind).toBe('BAR')
+
+    // 3. Nested frozen array inside Chart.props.series[0].values
+    const frozenValues = Object.freeze(['42'])
+    const nestedFrozen = { kind: 'line', labels: ['A'], series: [{ name: 'S', values: frozenValues }] }
+    const w3 = []
+    let n3 = false
+    const e3 = validateProps('Chart', nestedFrozen, 'props', { lenient: true, warnings: w3, onNormalized: () => { n3 = true } })
+    expect(e3.length).toBeGreaterThan(0)
+    expect(n3).toBe(false)
+    expect(w3).toEqual([])
+    expect(frozenValues[0]).toBe('42')
+
+    // 4. validateTree still succeeds on frozen inputs because it clones before normalization
+    const frozenTree = Object.freeze({
+      root: 'root',
+      components: Object.freeze([
+        Object.freeze({ id: 'root', type: 'Progress', props: frozenProgress }),
+      ]),
+    })
+    const treeRes = validateTree(frozenTree, { lenient: true })
+    expect(treeRes.ok).toBe(true)
+    expect(treeRes.normalized).toBe(true)
+    expect(treeRes.components[0].props.value).toBe(12)
   })
 })

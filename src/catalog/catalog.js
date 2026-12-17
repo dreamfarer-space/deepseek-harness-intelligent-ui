@@ -791,12 +791,34 @@ const PURE_NUMERIC_STRING = /^[+-]?(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d+)?$/;
 const MAX_DEEP_DEPTH = LIMITS.jsonDepth + 8;
 const MAX_DEEP_NODES = 100_000;
 const MAX_DEEP_CHARS = 512_000;
-const MAX_DEEP_STRING_CHARS = 32_768;
+
+/**
+ * Format a finite JS number into a plain decimal string (expanding scientific
+ * notation such as `1e-7`) for lossless round-trip comparison.
+ * @param {number} num
+ * @returns {string}
+ */
+function numberToDecimalString(num) {
+  const s = String(num);
+  const eIdx = s.indexOf('e');
+  if (eIdx === -1) return s;
+  const neg = s[0] === '-';
+  const mantissa = s.slice(neg ? 1 : 0, eIdx).replace('.', '');
+  const dotPos = s.indexOf('.');
+  const intDigits = dotPos === -1 ? eIdx - (neg ? 1 : 0) : dotPos - (neg ? 1 : 0);
+  const exp = Number(s.slice(eIdx + 1));
+  const newDot = intDigits + exp;
+  if (newDot <= 0) return `${neg ? '-' : ''}0.${'0'.repeat(-newDot)}${mantissa}`;
+  if (newDot >= mantissa.length) return `${neg ? '-' : ''}${mantissa}${'0'.repeat(newDot - mantissa.length)}`;
+  return `${neg ? '-' : ''}${mantissa.slice(0, newDot)}.${mantissa.slice(newDot)}`;
+}
 
 /**
  * Losslessly parse a pure numeric string (optional sign, optional standard
  * thousands grouping, optional decimal fraction) into a finite JS number.
- * Strictly rejects currency/unit symbols, malformed grouping, and non-finite values.
+ * Strictly rejects currency/unit symbols, malformed grouping, non-finite values,
+ * integers outside `Number.isSafeInteger`, and decimals whose canonical decimal
+ * form cannot round-trip through IEEE-754 double precision (`String(num)`).
  * @param {string} value
  * @returns {number | undefined}
  */
@@ -804,8 +826,18 @@ function parseLosslessNumericString(value) {
   const trimmed = value.trim();
   if (trimmed.length === 0 || trimmed.length > 128) return undefined;
   if (!PURE_NUMERIC_STRING.test(trimmed)) return undefined;
-  const num = Number(trimmed.includes(',') ? trimmed.replaceAll(',', '') : trimmed);
+  const raw = trimmed.includes(',') ? trimmed.replaceAll(',', '') : trimmed;
+  const neg = raw[0] === '-';
+  const unsigned = (neg || raw[0] === '+') ? raw.slice(1) : raw;
+  const dotIdx = unsigned.indexOf('.');
+  const intPart = (dotIdx === -1 ? unsigned : unsigned.slice(0, dotIdx)).replace(/^0+(?=\d)/, '');
+  const fracPart = dotIdx === -1 ? '' : unsigned.slice(dotIdx + 1).replace(/0+$/, '');
+  if (intPart === '0' && fracPart === '') return 0;
+  const num = Number(raw);
   if (!Number.isFinite(num)) return undefined;
+  if (Number.isInteger(num) && !Number.isSafeInteger(num)) return undefined;
+  const canonical = `${neg ? '-' : ''}${intPart}${fracPart ? `.${fracPart}` : ''}`;
+  if (numberToDecimalString(num) !== canonical) return undefined;
   return num === 0 ? 0 : num;
 }
 
@@ -832,15 +864,16 @@ function matchEnumCaseInsensitive(value, values) {
 /**
  * Recursive deep security pre-check executed BEFORE any normalization or cloning.
  * Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`),
- * cyclic structures, excessive nesting depth, excessive string lengths, and
- * excessive aggregate payload volume across all nested arrays and plain objects.
+ * cyclic structures, excessive nesting depth, and excessive aggregate payload
+ * volume (`MAX_DEEP_NODES`, `MAX_DEEP_CHARS`) across all nested arrays and plain
+ * objects. Per-field string length limits remain governed by `CATALOG` specs,
+ * `checkSemantics`, and extension `propsSchema`.
  * Uses positional arguments and lazy path formatting to keep happy-path overhead minimal.
  * @param {unknown} value
  * @param {string} rootPath
  * @param {string[]} errors
- * @param {string} [rootComponentType]
  */
-function checkDeepSecurity(value, rootPath, errors, rootComponentType) {
+function checkDeepSecurity(value, rootPath, errors) {
   const seen = new Set();
   const pathStack = rootPath ? [rootPath] : [];
   let nodes = 0;
@@ -860,7 +893,7 @@ function checkDeepSecurity(value, rootPath, errors, rootComponentType) {
     return out || 'arguments';
   };
 
-  const walk = (v, depth, maxStr, compType, inProps, inCodeDiffFile) => {
+  const walk = (v, depth) => {
     if (errors.length >= 40) return;
     nodes += 1;
     if (nodes > MAX_DEEP_NODES) {
@@ -869,9 +902,6 @@ function checkDeepSecurity(value, rootPath, errors, rootComponentType) {
     }
 
     if (typeof v === 'string') {
-      if (v.length > maxStr) {
-        errors.push(`${formatPath()}: longer than ${maxStr} characters`);
-      }
       chars += v.length;
       if (chars > MAX_DEEP_CHARS) {
         errors.push(`${formatPath()}: total text volume exceeds ${MAX_DEEP_CHARS} characters`);
@@ -892,17 +922,13 @@ function checkDeepSecurity(value, rootPath, errors, rootComponentType) {
     seen.add(v);
     if (Array.isArray(v)) {
       const isComponentsList = pathStack.length === 1 && pathStack[0] === 'components';
-      const isCodeDiffFiles = compType === 'CodeDiff' && inProps && pathStack[pathStack.length - 1] === 'files';
       for (let i = 0; i < v.length; i++) {
         const item = v[i];
-        let seg = `[${i}]`;
-        let itemType = compType;
-        if (isComponentsList && isPlainObject(item)) {
-          if (typeof item.id === 'string' && item.id) seg = `[${i}](${item.id})`;
-          if (typeof item.type === 'string') itemType = item.type;
-        }
+        const seg = isComponentsList && isPlainObject(item) && typeof item.id === 'string' && item.id
+          ? `[${i}](${item.id})`
+          : `[${i}]`;
         pathStack.push(seg);
-        walk(item, depth + 1, maxStr, itemType, inProps, isCodeDiffFiles);
+        walk(item, depth + 1);
         pathStack.pop();
         if (errors.length >= 40) break;
       }
@@ -915,16 +941,9 @@ function checkDeepSecurity(value, rootPath, errors, rootComponentType) {
           continue;
         }
         const childVal = v[key];
-        let nextMax = maxStr;
-        const nextInProps = inProps || key === 'props';
-        if (compType === 'JsonView' && inProps && key === 'data') {
-          nextMax = LIMITS.jsonChars;
-        } else if (inCodeDiffFile && (key === 'before' || key === 'after' || key === 'patch')) {
-          nextMax = LIMITS.diffChars;
-        }
         if (childVal !== null && (typeof childVal === 'object' || typeof childVal === 'string')) {
           pathStack.push(key);
-          walk(childVal, depth + 1, nextMax, compType, nextInProps, false);
+          walk(childVal, depth + 1);
           pathStack.pop();
         } else {
           nodes += 1;
@@ -939,7 +958,7 @@ function checkDeepSecurity(value, rootPath, errors, rootComponentType) {
     seen.delete(v);
   };
 
-  walk(value, 0, MAX_DEEP_STRING_CHARS, rootComponentType, rootPath === 'props' || rootPath.endsWith('.props'), false);
+  walk(value, 0);
 }
 
 /**
@@ -1087,7 +1106,10 @@ function checkValue(value, spec, path, errors, ctx, writeBack) {
       if (spec.min !== undefined && num < spec.min) errors.push(`${path}: must be >= ${spec.min}`);
       if (spec.max !== undefined && num > spec.max) errors.push(`${path}: must be <= ${spec.max}`);
       if (coerced && errors.length === beforeErrors) {
-        if (writeBack) writeBack(num);
+        if (!writeBack || !writeBack(num)) {
+          errors.push(`${path}: expected finite number, got ${describe(value)}`);
+          return;
+        }
         ctx.normalized = true;
         ctx.warnings?.push(`${path}: normalized numeric string ${JSON.stringify(value)} to ${num}`);
       }
@@ -1105,8 +1127,7 @@ function checkValue(value, spec, path, errors, ctx, writeBack) {
       if (!spec.values.includes(value)) {
         if (ctx?.lenient && typeof value === 'string') {
           const matched = matchEnumCaseInsensitive(value, spec.values);
-          if (matched !== undefined) {
-            if (writeBack) writeBack(matched);
+          if (matched !== undefined && writeBack && writeBack(matched)) {
             ctx.normalized = true;
             ctx.warnings?.push(`${path}: normalized enum ${JSON.stringify(value)} to ${JSON.stringify(matched)}`);
             return;
@@ -1120,7 +1141,11 @@ function checkValue(value, spec, path, errors, ctx, writeBack) {
       if (spec.max !== undefined && value.length > spec.max) { errors.push(`${path}: more than ${spec.max} items`); return; }
       if (spec.items) {
         value.forEach((item, i) => checkValue(item, spec.items, `${path}[${i}]`, errors, ctx, (next) => {
-          if (!Object.isFrozen(value)) value[i] = next;
+          if (Object.isFrozen(value)) return false;
+          const desc = Object.getOwnPropertyDescriptor(value, i);
+          if (desc && !desc.writable && !desc.set) return false;
+          value[i] = next;
+          return true;
         }));
       }
       return;
@@ -1138,9 +1163,10 @@ function checkValue(value, spec, path, errors, ctx, writeBack) {
         checkValue(value, sub, path, subErrors, subCtx, (next) => {
           pendingValue = next;
           hasPending = true;
+          return true;
         });
         if (subErrors.length === 0) {
-          if (hasPending && writeBack) writeBack(pendingValue);
+          if (hasPending && (!writeBack || !writeBack(pendingValue))) continue;
           if (subCtx?.normalized && ctx) ctx.normalized = true;
           if (subWarnings?.length && ctx?.warnings) ctx.warnings.push(...subWarnings);
           return;
@@ -1179,7 +1205,11 @@ function checkProps(props, specs, path, errors, ctx, isTopLevelProps = false) {
       continue;
     }
     checkValue(v, spec, `${path}.${key}`, errors, ctx, (next) => {
-      if (!Object.isFrozen(props)) props[key] = next;
+      if (Object.isFrozen(props)) return false;
+      const desc = Object.getOwnPropertyDescriptor(props, key);
+      if (desc && !desc.writable && !desc.set) return false;
+      props[key] = next;
+      return true;
     });
   }
   for (const key of Object.keys(props)) {
@@ -1837,7 +1867,7 @@ export function validateProps(type, props, path = 'props', options) {
   if (!isPlainObject(p)) return [`${path}: expected object, got ${describe(p)}`];
   const errors = [];
   if (!options?._skipDeepSecurity) {
-    checkDeepSecurity(p, path, errors, type);
+    checkDeepSecurity(p, path, errors);
     if (errors.length > 0) return errors;
   }
   if (entry.propsSchema) {
