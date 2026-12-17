@@ -75,7 +75,7 @@ describe('decodeStringPrefix', () => {
 function assertCleanReparse(raw: string): string {
   const sanitized = processPartialHtml(raw)
   const checkTree = (root: ParentNode) => {
-    expect(root.querySelectorAll('script, style, iframe, xmp, noembed, noframes, noscript').length).toBe(0)
+    expect(root.querySelectorAll('script, style, base, link, meta, iframe, xmp, noembed, noframes, noscript').length).toBe(0)
     for (const el of root.querySelectorAll('*')) {
       for (const attr of Array.from(el.attributes)) {
         expect(attr.name.toLowerCase().startsWith('on')).toBe(false)
@@ -88,7 +88,7 @@ function assertCleanReparse(raw: string): string {
   for (const scriptingEnabled of [false, true]) {
     const dom = new JSDOM(
       `<div id="ui-root">${sanitized}</div>`,
-      scriptingEnabled ? { runScripts: 'outside-only' } : undefined,
+      scriptingEnabled ? { runScripts: 'dangerously' } : undefined,
     )
     const root = dom.window.document.getElementById('ui-root')!
     checkTree(root)
@@ -215,6 +215,10 @@ describe('processPartialHtml', () => {
     expect(iframeOut).toBe('<p>safe</p>')
 
     assertCleanReparse('<template><script>alert(1)</script><img src=x onerror=alert(1)></template>')
+    const nestedTemplateOut = assertCleanReparse(
+      '<div><template><script>alert(1)</script><img src=x onerror=alert(1)><span>ok</span></template></div>',
+    )
+    expect(nestedTemplateOut).toContain('<span>ok</span>')
     assertCleanReparse(
       '<form onclick="alert(1)"><input name="attributes"><input name="remove"><input name="childNodes"><input name="localName"><img src=x onerror=alert(1)></form>',
     )
@@ -232,5 +236,63 @@ describe('processPartialHtml', () => {
     expect(processPartialHtml('</style/x><p>ok</p>')).toBe('<p>ok</p>')
     expect(processPartialHtml('</head/x><p>ok</p>')).toBe('<p>ok</p>')
     expect(processPartialHtml('<div>ok</div/x>')).toBe('<div>ok</div>')
+  })
+
+  it('discards <head> metadata (link/meta/base) and does not let <col> swallow subsequent content', () => {
+    const headOut = assertCleanReparse(
+      '<head><link rel="stylesheet" href="/theme.css"><meta http-equiv="refresh" content="0"><base href="https://evil.test/"></head><p>Ready</p>',
+    )
+    expect(headOut).toBe('<p>Ready</p>')
+
+    const bodyHeadOut = assertCleanReparse(
+      '<p>a</p><head><link rel="stylesheet" href="/theme.css"><meta http-equiv="refresh" content="0"><base href="https://evil.test/"></head><p>b</p>',
+    )
+    expect(bodyHeadOut).toBe('<p>a</p><p>b</p>')
+
+    const colOut = assertCleanReparse('<col><p>Ready</p>')
+    expect(colOut).toContain('<p>Ready</p>')
+  })
+
+  it('preserves leading newlines in <textarea>, <pre>, and <listing> across re-parsing', () => {
+    const textareaOut = processPartialHtml('<textarea>\n\nline</textarea>')
+    const textareaDom = new JSDOM(`<div id="ui-root">${textareaOut}</div>`)
+    expect(textareaDom.window.document.querySelector('textarea')?.value).toBe('\nline')
+
+    const preOut = processPartialHtml('<pre>\n\nline</pre>')
+    const preDom = new JSDOM(`<div id="ui-root">${preOut}</div>`)
+    expect(preDom.window.document.querySelector('pre')?.textContent).toBe('\nline')
+
+    const singleNewlineOut = processPartialHtml('<textarea>\nline</textarea>')
+    const singleDom = new JSDOM(`<div id="ui-root">${singleNewlineOut}</div>`)
+    expect(singleDom.window.document.querySelector('textarea')?.value).toBe('line')
+  })
+
+  it('preserves valid custom element names containing dots and underscores, and long ampersand text', () => {
+    expect(processPartialHtml('<chart-axis_v2 class="axis">Data</chart-axis_v2>'))
+      .toBe('<chart-axis_v2 class="axis">Data</chart-axis_v2>')
+    expect(processPartialHtml('<my.chart-card_1 data-k="v">OK</my.chart-card_1>'))
+      .toBe('<my.chart-card_1 data-k="v">OK</my.chart-card_1>')
+
+    expect(processPartialHtml('<p>Team &ResearchAndDevelopment'))
+      .toBe('<p>Team &amp;ResearchAndDevelopment</p>')
+  })
+
+  it('handles non-DOM fallback without stripping body prose or missing adjacent event attributes', () => {
+    const origDOMParser = globalThis.DOMParser
+    const origDoc = globalThis.document
+    try {
+      // @ts-expect-error testing non-DOM fallback branch
+      globalThis.DOMParser = undefined
+      // @ts-expect-error testing non-DOM fallback branch
+      globalThis.document = undefined
+      expect(processPartialHtml('<p>Turn on the monitor</p>')).toBe('<p>Turn on the monitor</p>')
+      const imgOut = processPartialHtml('<img onclick="x"onload="y" src=z>')
+      expect(imgOut.toLowerCase()).not.toContain('onclick')
+      expect(imgOut.toLowerCase()).not.toContain('onload')
+      expect(imgOut).toContain('src=z')
+    } finally {
+      globalThis.DOMParser = origDOMParser
+      globalThis.document = origDoc
+    }
   })
 })

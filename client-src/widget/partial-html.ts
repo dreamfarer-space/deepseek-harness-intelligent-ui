@@ -4,23 +4,31 @@
  * Strategy:
  * 1. Trim trailing unfinished streaming tokens (unclosed `<...` tag or
  *    unterminated HTML entity at the tail).
- * 2. Parse the prefix using the browser's native inert `<template>` HTML5
- *    parser (`tpl.innerHTML`), which faithfully handles HTML5 tree building,
- *    foreign namespaces (`<svg>`, `<math>`), HTML integration points,
- *    self-closing foreign tags (`<svg><title/>`), RCDATA/RAWTEXT states,
- *    abrupt comment terminators (`<!-->`, `<!--->`, `--!>`), and closing-tag
- *    quirks without flat-tokenizer parser differentials.
- * 3. Walk the resulting DOM tree with DOM-clobbering-safe prototype accessors,
- *    removing all comments, forbidden elements across all namespaces
- *    (`script`, `style`, `head`, `iframe`, `xmp`, `noembed`, `noframes`,
- *    `noscript`), malformed tag names, and all `on*` event handler attributes,
- *    and recursively sanitizing nested `<template>` contents.
+ * 2. Parse the prefix using the browser's native inert HTML document parser
+ *    (`new DOMParser().parseFromString(trimmed, 'text/html')`, falling back to
+ *    `document.implementation.createHTMLDocument('')`), and sanitize/serialize
+ *    only `doc.body.innerHTML`. This discards `doc.head` directly, matches the
+ *    preview frame's `in body` insertion mode (so `<col>` does not swallow
+ *    subsequent elements), and faithfully handles HTML5 tree building, foreign
+ *    namespaces (`<svg>`, `<math>`), HTML integration points, self-closing
+ *    foreign tags (`<svg><title/>`), RCDATA/RAWTEXT states, abrupt comment
+ *    terminators (`<!-->`, `<!--->`, `--!>`), and closing-tag quirks.
+ * 3. Walk the resulting `doc.body` tree with DOM-clobbering-safe prototype
+ *    accessors, removing all comments, forbidden elements across all namespaces
+ *    (`script`, `style`, `head`, `base`, `link`, `meta`, `iframe`, `xmp`,
+ *    `noembed`, `noframes`, `noscript`), malformed tag names, and all `on*`
+ *    event handler attributes, recursively sanitizing nested `<template>`
+ *    contents, and compensating for HTML5's leading-newline stripping in
+ *    `<textarea>`, `<pre>`, and `<listing>` across re-parses.
  */
 
 const FORBIDDEN_ELEMENTS = new Set([
   'script',
   'style',
   'head',
+  'base',
+  'link',
+  'meta',
   'iframe',
   'xmp',
   'noembed',
@@ -28,17 +36,18 @@ const FORBIDDEN_ELEMENTS = new Set([
   'noscript',
 ])
 
+const LEADING_NEWLINE_ELEMENTS = new Set(['textarea', 'pre', 'listing'])
+
 const XHTML_NS = 'http://www.w3.org/1999/xhtml'
-const VALID_TAG_NAME_RE = /^[a-z][a-z0-9:-]*$/i
-const TRAILING_ENTITY_RE = /&(?:#[xX][0-9a-fA-F]*|#[0-9]*|[a-zA-Z][a-zA-Z0-9]{0,31})?$/
+const VALID_TAG_NAME_RE = /^[a-z][a-z0-9:._-]*$/i
+const TRAILING_ENTITY_RE = /&[#a-zA-Z0-9]{0,10}$/
 
 // Lightweight fallback patterns used only in non-DOM environments (e.g. pure Node tests).
 const FALLBACK_FORBIDDEN_BLOCK_RE =
   /<(script|style|head|iframe|xmp|noembed|noframes|noscript)(?:[\s/>][^>]*)?>[\s\S]*?(?:<\/\1(?:[\s/][^>]*)?>|$)/gi
 const FALLBACK_FORBIDDEN_TAG_RE =
-  /<\/?(?:script|style|head|iframe|xmp|noembed|noframes|noscript)(?:[\s/>][^>]*)?>/gi
-const FALLBACK_EVENT_ATTR_RE =
-  /([\s/"'])on[a-z0-9_-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+))?/gi
+  /<\/?(?:script|style|head|base|link|meta|iframe|xmp|noembed|noframes|noscript)(?:[\s/>][^>]*)?>/gi
+const FALLBACK_TAG_RE = /<(?:[^>"']|"[^"]*"|'[^']*')*>/g
 
 /**
  * Trim a trailing unfinished tag (`<` with no subsequent `>`) or unfinished
@@ -54,24 +63,40 @@ function trimTrailingPartialToken(html: string): string {
   return out
 }
 
-function sanitizeWithTemplate(trimmed: string): string {
-  const tpl = document.createElement('template')
-  tpl.innerHTML = trimmed
+function sanitizeWithDom(trimmed: string): string {
+  let body: HTMLElement | null = null
+  if (typeof DOMParser === 'function') {
+    const doc = new DOMParser().parseFromString(trimmed, 'text/html')
+    body = doc.body
+  } else if (typeof document !== 'undefined' && typeof document.implementation?.createHTMLDocument === 'function') {
+    const doc = document.implementation.createHTMLDocument('')
+    doc.body.innerHTML = trimmed
+    body = doc.body
+  } else {
+    return sanitizeWithoutDom(trimmed)
+  }
+
+  if (!body) return ''
 
   // Use prototype descriptors/methods so DOM clobbering (e.g. `<form><input name="attributes">`)
-  // cannot shadow tree traversal or attribute removal.
+  // cannot shadow tree traversal, attribute removal, or serialization.
   const childNodesGet = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes')?.get
   const nodeTypeGet = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType')?.get
+  const nodeValueDesc = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeValue')
   const removeChildFn = Node.prototype.removeChild
   const insertBeforeFn = Node.prototype.insertBefore
   const localNameGet = Object.getOwnPropertyDescriptor(Element.prototype, 'localName')?.get
   const namespaceUriGet = Object.getOwnPropertyDescriptor(Element.prototype, 'namespaceURI')?.get
   const attributesGet = Object.getOwnPropertyDescriptor(Element.prototype, 'attributes')?.get
   const removeAttributeNodeFn = Element.prototype.removeAttributeNode
+  const innerHtmlGet = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML')?.get
   const templateContentGet =
     typeof HTMLTemplateElement !== 'undefined'
       ? Object.getOwnPropertyDescriptor(HTMLTemplateElement.prototype, 'content')?.get
       : undefined
+
+  const bodyLocalName = (localNameGet ? (localNameGet.call(body) as string) : body.localName).toLowerCase()
+  if (bodyLocalName !== 'body') return ''
 
   const getChildren = (node: Node): Node[] =>
     Array.from(childNodesGet ? (childNodesGet.call(node) as NodeListOf<ChildNode>) : node.childNodes)
@@ -126,11 +151,72 @@ function sanitizeWithTemplate(trimmed: string): string {
       }
 
       sanitizeTree(el)
+
+      // HTML5 strips a single leading newline immediately after `<textarea>`,
+      // `<pre>`, and `<listing>` start tags on every parse. Compensate before
+      // serialization so re-parsing in the preview frame preserves exact text.
+      if (ns === XHTML_NS && LEADING_NEWLINE_ELEMENTS.has(localName)) {
+        const firstChild = getChildren(el)[0]
+        if (firstChild) {
+          const firstType = nodeTypeGet ? (nodeTypeGet.call(firstChild) as number) : firstChild.nodeType
+          if (firstType === 3) {
+            const text =
+              (nodeValueDesc?.get ? (nodeValueDesc.get.call(firstChild) as string | null) : firstChild.nodeValue) ?? ''
+            if (text.startsWith('\n') || text.startsWith('\r\n')) {
+              if (nodeValueDesc?.set) {
+                nodeValueDesc.set.call(firstChild, '\n' + text)
+              } else {
+                firstChild.nodeValue = '\n' + text
+              }
+            }
+          }
+        }
+      }
     }
   }
 
-  sanitizeTree(tpl.content)
-  return tpl.innerHTML
+  sanitizeTree(body)
+  return innerHtmlGet ? (innerHtmlGet.call(body) as string) : body.innerHTML
+}
+
+function stripEventAttrsFromOpenTag(tag: string): string {
+  if (tag.length < 3 || tag.charAt(1) === '/' || tag.charAt(1) === '!') return tag
+  const len = tag.length
+  let i = 1
+  while (i < len && !/[\s/>]/.test(tag.charAt(i))) i++
+  let out = tag.slice(0, i)
+  while (i < len) {
+    const sepStart = i
+    while (i < len && /[\s/]/.test(tag.charAt(i))) i++
+    const sep = tag.slice(sepStart, i)
+    if (i >= len || tag.charAt(i) === '>') {
+      out += sep + tag.slice(i)
+      break
+    }
+    const nameStart = i
+    while (i < len && !/[\s=/>]/.test(tag.charAt(i))) i++
+    const attrName = tag.slice(nameStart, i)
+    let attrEnd = i
+    let j = i
+    while (j < len && /\s/.test(tag.charAt(j))) j++
+    if (j < len && tag.charAt(j) === '=') {
+      j++
+      while (j < len && /\s/.test(tag.charAt(j))) j++
+      if (j < len && (tag.charAt(j) === '"' || tag.charAt(j) === "'")) {
+        const q = tag.charAt(j++)
+        while (j < len && tag.charAt(j) !== q) j++
+        if (j < len) j++
+      } else {
+        while (j < len && !/[\s/>]/.test(tag.charAt(j))) j++
+      }
+      attrEnd = j
+    }
+    if (!attrName.toLowerCase().startsWith('on')) {
+      out += (sep || ' ') + tag.slice(nameStart, attrEnd)
+    }
+    i = attrEnd
+  }
+  return out
 }
 
 function sanitizeWithoutDom(trimmed: string): string {
@@ -149,7 +235,7 @@ function sanitizeWithoutDom(trimmed: string): string {
     out = out.replace(FALLBACK_FORBIDDEN_BLOCK_RE, '')
     out = out.replace(FALLBACK_FORBIDDEN_TAG_RE, '')
   }
-  out = out.replace(FALLBACK_EVENT_ATTR_RE, '$1')
+  out = out.replace(FALLBACK_TAG_RE, stripEventAttrsFromOpenTag)
   return out
 }
 
@@ -161,8 +247,11 @@ export function processPartialHtml(html: string): string {
   if (!html) return ''
   const trimmed = trimTrailingPartialToken(html)
   if (!trimmed) return ''
-  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
-    return sanitizeWithTemplate(trimmed)
+  if (
+    typeof DOMParser === 'function' ||
+    (typeof document !== 'undefined' && typeof document.implementation?.createHTMLDocument === 'function')
+  ) {
+    return sanitizeWithDom(trimmed)
   }
   return sanitizeWithoutDom(trimmed)
 }
