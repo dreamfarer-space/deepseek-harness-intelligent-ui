@@ -170,6 +170,50 @@ for (const scenario of API_SCENARIOS) {
 export const API_GROUPS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I']
 export const API_SPLITS = ['all', 'dev', 'heldout']
 
+/** Attribute an API case to 'dev' or 'heldout', supporting legacy reports without an explicit split field. */
+export function getCaseSplit(c) {
+  if (c?.split === 'dev' || c?.split === 'heldout') return c.split
+  if (c?.id) return HELDOUT_IDS.has(c.id) ? 'heldout' : 'dev'
+  return null
+}
+
+/** Derive the effective split ('dev', 'heldout', 'all', or null) from a list of API cases. */
+export function deriveSplitFromCases(cases = []) {
+  const splits = new Set()
+  for (const c of cases) {
+    const sp = getCaseSplit(c)
+    if (sp) splits.add(sp)
+  }
+  if (splits.size === 0) return null
+  if (splits.size === 1) return [...splits][0]
+  return 'all'
+}
+
+/**
+ * Guard against executing heldout scenarios without explicitly opting into `--split heldout` or `--split all`.
+ * @param {string} split
+ * @param {string[] | undefined} ids
+ */
+export function assertAllowedSplitSelection(split, ids) {
+  if (!API_SPLITS.includes(split)) {
+    throw new Error(`--split must be one of ${API_SPLITS.join(', ')}`)
+  }
+  if (Array.isArray(ids) && ids.length > 0) {
+    if (split === 'dev') {
+      const blocked = ids.filter(id => HELDOUT_IDS.has(id))
+      if (blocked.length > 0) {
+        throw new Error(`Refusing to run heldout scenario(s) [${blocked.join(', ')}] under split "dev". Pass --split heldout or --split all explicitly.`)
+      }
+    } else if (split === 'heldout') {
+      const knownIds = new Set(API_SCENARIOS.map(s => s.id))
+      const blocked = ids.filter(id => knownIds.has(id) && !HELDOUT_IDS.has(id))
+      if (blocked.length > 0) {
+        throw new Error(`Refusing to run dev scenario(s) [${blocked.join(', ')}] under split "heldout". Pass --split dev or --split all explicitly.`)
+      }
+    }
+  }
+}
+
 /**
  * A chat that answers with the assistant messages of a saved transcript, in
  * order. Tool execution is deterministic plugin code, so replaying a run
@@ -210,7 +254,8 @@ export function countSchemaRetries(ui) {
   return retries
 }
 
-export async function runApiStage({ chat, tools, groups = API_GROUPS, split = 'all', ids, repeat = 1, transcripts, replay, log = console.log }) {
+export async function runApiStage({ chat, tools, groups = API_GROUPS, split = 'dev', ids, repeat = 1, transcripts, replay, log = console.log }) {
+  assertAllowedSplitSelection(split, ids)
   const cases = []
   const distractorTools = createDistractorTools()
   const selected = API_SCENARIOS.filter(s =>

@@ -4,8 +4,8 @@
 //   api      real DeepSeek model + the plugin's real tools, no browser (scripts/eval/api-stage.mjs)
 //   browser  real DeepSeek model inside real DSH Web + Chrome (scripts/eval/browser-stage.mjs)
 //
-// Usage: node scripts/run-real-model-suite.mjs [all|A|B|C|D|E|F] [--stage all|mock,api,browser]
-//          [--only B3,D2,R-chart] [--repeat N] [--record] [--out dir] [--report file.json]
+// Usage: node scripts/run-real-model-suite.mjs [all|A|B|C|D|E|F|G|H|I] [--stage all|mock,api,browser]
+//          [--split dev|heldout|all] [--only B3,D2,R-chart] [--repeat N] [--record] [--out dir] [--report file.json]
 //   A category letter selects API cases and implies --stage api (the old behaviour).
 //   --rescore re-judges the last API run from its saved transcripts (<out>/api) with the
 //   current assertions, without calling the model; implies --stage api --keep-other-layers.
@@ -20,7 +20,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { callChatDetailed, getApiKey, MODEL, pluginTools, PROMPT_VERSION } from './test-real-model.mjs'
 import { ASSERTION_VERSION } from './eval/assertions.mjs'
-import { API_GROUPS, API_SPLITS, runApiStage } from './eval/api-stage.mjs'
+import { API_GROUPS, API_SPLITS, assertAllowedSplitSelection, deriveSplitFromCases, getCaseSplit, runApiStage } from './eval/api-stage.mjs'
 import { assertNoSecrets, redact, summarize, summarizeCalibration, timing, toMarkdown } from './eval/report.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -37,17 +37,48 @@ function options() {
   const stageArg = argv.includes('--rescore') ? 'api' : arg('--stage', category === 'all' ? 'all' : 'api')
   const stages = stageArg === 'all' ? STAGES : stageArg.split(',')
   if (!stages.length || stages.some(s => !STAGES.includes(s))) throw new Error(`--stage must be all or a comma list of ${STAGES.join(', ')}`)
-  const split = arg('--split', 'all')
+  const splitExplicit = argv.includes('--split')
+  const split = arg('--split', 'dev')
   if (!API_SPLITS.includes(split)) throw new Error(`--split must be one of ${API_SPLITS.join(', ')}`)
+  const only = arg('--only')?.split(',').map(s => s.trim()).filter(Boolean)
+  if (stages.includes('api')) assertAllowedSplitSelection(split, only)
   const repeat = Number(arg('--repeat', 1))
   if (!Number.isInteger(repeat) || repeat < 1 || repeat > 20) throw new Error('--repeat must be an integer from 1 to 20')
   const reportPath = path.resolve(arg('--report', 'docs/real-model-eval-report.json'))
   return {
-    stages, split, repeat, reportPath,
+    stages, split, splitExplicit, repeat, reportPath,
     groups: category === 'all' ? API_GROUPS : [category],
-    only: arg('--only')?.split(',').map(s => s.trim()).filter(Boolean),
+    only,
     record: argv.includes('--record'),
     out: path.resolve(arg('--out', path.join(root, 'e2e-shots', 'real-model'))),
+  }
+}
+
+/**
+ * Validate that an existing report's split and inherited API cases are compatible with the requested split.
+ * Throws immediately on cross-split conflicts so no model calls are made and no polluted report is written.
+ */
+function assertCompatiblePriorSplit(previous, requestedSplit, mode) {
+  const priorCases = previous?.layers?.api?.cases ?? []
+  const declaredSplit = previous?.split ?? null
+  const derivedSplit = deriveSplitFromCases(priorCases)
+  if (declaredSplit && derivedSplit && declaredSplit !== 'all' && derivedSplit !== declaredSplit) {
+    throw new Error(`Existing report at ${mode} has corrupted split metadata (declared "${declaredSplit}" vs actual cases "${derivedSplit}"). Refusing to merge.`)
+  }
+  if (declaredSplit && declaredSplit !== requestedSplit) {
+    throw new Error(`Split mismatch for ${mode}: existing report has split "${declaredSplit}", but this run requested "--split ${requestedSplit}". Refusing to mix splits.`)
+  }
+  if (!declaredSplit && derivedSplit && derivedSplit !== requestedSplit) {
+    throw new Error(`Split mismatch for ${mode}: existing report API cases belong to split "${derivedSplit}", but this run requested "--split ${requestedSplit}". Refusing to mix splits.`)
+  }
+  if (requestedSplit !== 'all') {
+    const mismatched = priorCases
+      .map(c => ({ id: c.id, split: getCaseSplit(c) }))
+      .filter(c => c.split && c.split !== requestedSplit)
+    if (mismatched.length > 0) {
+      const sample = [...new Set(mismatched.map(c => `${c.id}(${c.split})`))].slice(0, 6).join(', ')
+      throw new Error(`Split mismatch for ${mode}: inherited API cases [${sample}] do not match "--split ${requestedSplit}". Refusing to mix splits.`)
+    }
   }
 }
 
@@ -74,13 +105,32 @@ function mockLayer(report, executed) {
 async function main() {
   const opts = options()
   const rescore = argv.includes('--rescore')
+  const keepOtherLayers = argv.includes('--keep-other-layers')
+  const appendFlag = argv.includes('--append')
+  const previous = fs.existsSync(opts.reportPath) ? (() => { try { return JSON.parse(fs.readFileSync(opts.reportPath, 'utf8')) } catch { return {} } })() : {}
+
+  // Fail fast on cross-split carryover / partial merge / rescore BEFORE calling getApiKey() or any model.
+  if (rescore) {
+    if (previous.versions?.prompt !== PROMPT_VERSION || !previous.layers?.api?.cases?.length) {
+      throw new Error('--rescore needs a report with an API layer from the same prompt version')
+    }
+    assertCompatiblePriorSplit(previous, opts.split, '--rescore')
+  } else if (keepOtherLayers && previous.versions?.prompt === PROMPT_VERSION && previous.layers?.api?.cases?.length) {
+    const inheritsApiCases = !opts.stages.includes('api') || Boolean(opts.only)
+    const shouldValidateSplit = opts.stages.includes('api') || opts.splitExplicit
+    if (inheritsApiCases && shouldValidateSplit) {
+      const mode = appendFlag ? '--append' : '--keep-other-layers'
+      assertCompatiblePriorSplit(previous, opts.split, mode)
+    }
+  }
+
   const needsKey = !rescore && opts.stages.some(s => s !== 'mock')
   const key = needsKey ? getApiKey() : undefined
   const started = new Date()
   const layers = {}
   const environment = { node: process.versions.node, platform: `${process.platform}-${process.arch}`, plugin: JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version }
   fs.mkdirSync(opts.out, { recursive: true })
-  console.log(`Real-model evaluation · model ${MODEL} · stages ${opts.stages.join(', ')} · ${rescore ? 'rescoring saved transcripts (no model calls)' : `repeat ${opts.repeat}`}`)
+  console.log(`Real-model evaluation · model ${MODEL} · split ${opts.split} · stages ${opts.stages.join(', ')} · ${rescore ? 'rescoring saved transcripts (no model calls)' : `repeat ${opts.repeat}`}`)
 
   if (opts.stages.includes('mock')) {
     console.log('\n=== Mock E2E (scripted model) ===')
@@ -98,11 +148,9 @@ async function main() {
     console.log('\n=== Real model · API structural assertions ===')
     let replay
     if (rescore) {
-      const prior = fs.existsSync(opts.reportPath) ? JSON.parse(fs.readFileSync(opts.reportPath, 'utf8')) : {}
-      if (prior.versions?.prompt !== PROMPT_VERSION || !prior.layers?.api?.cases?.length) throw new Error('--rescore needs a report with an API layer from the same prompt version')
-      replay = new Map(prior.layers.api.cases.map(c => [`${c.id}-${c.run}`, c]))
-      opts.repeat = Math.max(...prior.layers.api.cases.map(c => c.run))
-      layers.api = { testedAt: prior.layers.api.testedAt, rescoredAt: new Date().toISOString() }
+      replay = new Map(previous.layers.api.cases.map(c => [`${c.id}-${c.run}`, c]))
+      opts.repeat = Math.max(...previous.layers.api.cases.map(c => c.run))
+      layers.api = { testedAt: previous.layers.api.testedAt, rescoredAt: new Date().toISOString() }
     }
     const cases = await runApiStage({ chat: callChatDetailed, tools: pluginTools, groups: opts.groups, split: opts.split, ids: opts.only, repeat: opts.repeat, transcripts: path.join(opts.out, 'api'), replay })
     layers.api = {
@@ -133,31 +181,45 @@ async function main() {
   const command = `node scripts/run-real-model-suite.mjs ${argv.join(' ')}`.trim()
   const reported = [...new Set([...(layers.api?.cases ?? []), ...(layers.browser?.cases ?? [])].flatMap(c => c.model ?? []))]
   const fingerprints = [...new Set((layers.api?.cases ?? []).flatMap(c => c.fingerprint ?? []))]
-  const previous = fs.existsSync(opts.reportPath) ? (() => { try { return JSON.parse(fs.readFileSync(opts.reportPath, 'utf8')) } catch { return {} } })() : {}
-  if ((rescore || argv.includes('--keep-other-layers')) && previous.versions?.prompt === PROMPT_VERSION) {
+  if ((rescore || keepOtherLayers) && previous.versions?.prompt === PROMPT_VERSION) {
     for (const stage of ['api', 'browser']) {
       const before = previous.layers?.[stage]
       if (!before?.cases) continue
       if (!opts.stages.includes(stage)) layers[stage] = { ...before, carriedOver: true }
       else if (opts.only && layers[stage]?.cases && !rescore) {
         // A partial rerun replaces only its own cases; the rest keep their earlier results and dates.
-        const append = argv.includes('--append')
+        const append = appendFlag
         const rerun = new Set(layers[stage].cases.map(c => c.id))
         const runs = id => Math.max(0, ...before.cases.filter(c => c.id === id).map(c => c.run ?? 1))
-        const kept = before.cases.filter(c => append || !rerun.has(c.id)).map(c => ({ ...c, run: c.run ?? 1, testedAt: c.testedAt ?? before.testedAt }))
+        const kept = before.cases.filter(c => append || !rerun.has(c.id)).map(c => ({
+          ...c,
+          ...(stage === 'api' && !c.split ? { split: getCaseSplit(c) } : {}),
+          run: c.run ?? 1,
+          testedAt: c.testedAt ?? before.testedAt,
+        }))
         const added = layers[stage].cases.map(c => ({ ...c, run: append ? runs(c.id) + (c.run ?? 1) : c.run ?? 1, testedAt: layers[stage].testedAt }))
         const cases = [...kept, ...added]
         const order = new Map(before.cases.map((c, i) => [`${c.id}-${c.run ?? 1}`, i]))
         const ids = [...new Set(before.cases.map(c => c.id))]
-        cases.sort((a, b) => (ids.indexOf(a.id) - ids.indexOf(b.id)) || (a.run - b.run) || ((order.get(`${a.id}-${a.run}`) ?? 0) - (order.get(`${b.id}-${b.run}`) ?? 0)))
+        const rank = id => { const i = ids.indexOf(id); return i >= 0 ? i : ids.length }
+        cases.sort((a, b) => (rank(a.id) - rank(b.id)) || (a.run - b.run) || ((order.get(`${a.id}-${a.run}`) ?? 0) - (order.get(`${b.id}-${b.run}`) ?? 0)))
         layers[stage] = { ...layers[stage], testedAt: before.testedAt, partialRerunAt: layers[stage].testedAt, summary: summarize(cases), timing: stageTiming(stage, cases), cases }
       }
     }
     if (!opts.stages.includes('mock') && previous.layers?.mockE2E?.summary) layers.mockE2E = { ...previous.layers.mockE2E, carriedOver: true }
     if (!opts.stages.includes('browser') && previous.environment) Object.assign(environment, { dsh: previous.environment.dsh, browser: previous.environment.browser })
   }
+  const actualApiSplit = layers.api?.cases?.length ? deriveSplitFromCases(layers.api.cases) : null
+  const enforceSplit = opts.stages.includes('api') || opts.splitExplicit
+  if (enforceSplit && actualApiSplit && opts.split !== 'all' && actualApiSplit !== opts.split) {
+    throw new Error(`Refusing to write mislabeled report: actual API cases belong to split "${actualApiSplit}", which conflicts with "--split ${opts.split}".`)
+  }
+  const carriedApi = Boolean(layers.api?.carriedOver)
+  const reportSplit = enforceSplit
+    ? (opts.split === 'all' ? 'all' : (actualApiSplit ?? opts.split))
+    : (carriedApi ? (previous.split ?? actualApiSplit ?? opts.split) : opts.split)
   // Every invocation that contributed to this report, oldest first.
-  const carried = Object.values(layers).some(l => l?.carriedOver) || (rescore || argv.includes('--keep-other-layers')) && previous.versions?.prompt === PROMPT_VERSION
+  const carried = Object.values(layers).some(l => l?.carriedOver) || (rescore || keepOtherLayers) && previous.versions?.prompt === PROMPT_VERSION
   const provenance = [...(carried ? previous.provenance ?? (previous.command ? [{ command: previous.command, at: previous.generatedAt }] : []) : []), { command, at: started.toISOString() }]
   const manualReview = previous.versions?.prompt === PROMPT_VERSION && !opts.stages.includes('browser') ? previous.manualReview ?? [] : []
   const report = redact({
@@ -165,7 +227,7 @@ async function main() {
     generatedAt: started.toISOString(),
     finishedAt: new Date().toISOString(),
     command,
-    split: opts.split,
+    split: reportSplit,
     provenance,
     model: { requested: MODEL, reported, fingerprints },
     versions: { assertions: ASSERTION_VERSION, prompt: PROMPT_VERSION },

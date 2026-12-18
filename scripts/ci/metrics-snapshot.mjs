@@ -26,7 +26,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { diagnose, parseArgs } from '../../bin/cli.mjs'
 import { assertNoSecrets, findLeaks, redact } from '../../src/redact.js'
 import { checkExpression, clearExpressionCache, compileExpression } from '../../src/catalog/expr.js'
-import { API_SCENARIOS, HELDOUT_IDS } from '../eval/api-stage.mjs'
+import { API_SCENARIOS, HELDOUT_IDS, getCaseSplit } from '../eval/api-stage.mjs'
 import { summarizeCalibration } from '../eval/report.mjs'
 import { findChrome } from '../e2e/dsh-web.mjs'
 
@@ -357,6 +357,60 @@ export function computeGenAiLoopReason({ hasApiKey, hasVitestReport = false, eva
   return 'Vitest report not found: offline unit assertions skipped; latest docs/real-model-eval-report.json included.'
 }
 
+/**
+ * Extract separate `dev` and `heldout` API metrics from a real-model eval report.
+ * Uses `summary.bySplit` when available and falls back to attributing legacy cases via `HELDOUT_IDS`.
+ * Strictly reports `null` for any split with zero recorded runs (Red Line 5: honest measurement).
+ */
+export function extractApiSplitMetrics(realEval) {
+  const api = realEval?.layers?.api
+  const cases = (api?.cases ?? []).filter(c => !c.infrastructure)
+  const bySplitSummary = api?.summary?.bySplit ?? {}
+  const summarySplitTotal = Object.values(bySplitSummary)
+    .reduce((sum, entry) => sum + (typeof entry?.total === 'number' && entry.total > 0 ? entry.total : 0), 0)
+  const useSummaryBySplit = cases.length === 0 || (summarySplitTotal > 0 && summarySplitTotal === cases.length)
+
+  const computeSplit = sp => {
+    const spCases = cases.filter(c => getCaseSplit(c) === sp)
+    const sumEntry = useSummaryBySplit ? bySplitSummary[sp] : undefined
+    const total = sumEntry?.total ?? spCases.length
+    const passRate = sumEntry && typeof sumEntry.successRate === 'number' && sumEntry.total > 0
+      ? sumEntry.successRate
+      : (spCases.length > 0 ? Number((spCases.filter(c => c.passed).length / spCases.length).toFixed(4)) : null)
+
+    const uiCases = spCases.filter(c => c.schema?.firstAttemptValid !== null && c.schema?.firstAttemptValid !== undefined)
+    const firstAttemptValidRate = uiCases.length > 0
+      ? Number((uiCases.filter(c => c.schema.firstAttemptValid === true).length / uiCases.length).toFixed(4))
+      : null
+
+    const noUi = spCases.filter(c => c.category === 'no-ui')
+    const routingNoUiErrorRate = noUi.length > 0
+      ? Number((noUi.filter(c => !c.passed).length / noUi.length).toFixed(4))
+      : null
+
+    const needsUi = spCases.filter(c => c.category === 'needs-ui')
+    const routingNeedsUiMissRate = needsUi.length > 0
+      ? Number((needsUi.filter(c => !c.passed).length / needsUi.length).toFixed(4))
+      : null
+
+    return { total, passRate, firstAttemptValidRate, routingNoUiErrorRate, routingNeedsUiMissRate }
+  }
+
+  const dev = computeSplit('dev')
+  const heldout = computeSplit('heldout')
+  return {
+    apiDevPassRate: dev.passRate,
+    apiHeldoutPassRate: heldout.passRate,
+    devFirstAttemptValidRate: dev.firstAttemptValidRate,
+    heldoutFirstAttemptValidRate: heldout.firstAttemptValidRate,
+    devRoutingNoUiErrorRate: dev.routingNoUiErrorRate,
+    heldoutRoutingNoUiErrorRate: heldout.routingNoUiErrorRate,
+    devRoutingNeedsUiMissRate: dev.routingNeedsUiMissRate,
+    heldoutRoutingNeedsUiMissRate: heldout.routingNeedsUiMissRate,
+    splitCounts: { dev: dev.total, heldout: heldout.total },
+  }
+}
+
 function buildSnapshot() {
   if (collect) runCollectors()
 
@@ -384,6 +438,7 @@ function buildSnapshot() {
     : null
   const realNoUi = realEval?.layers?.api?.summary?.byCategory?.['no-ui']
   const realNeedsUi = realEval?.layers?.api?.summary?.byCategory?.['needs-ui']
+  const splitMetrics = extractApiSplitMetrics(realEval)
   const calibration = summarizeCalibration(realEval?.manualReview ?? [], realEval?.layers?.browser?.cases ?? [])
 
   const fuzzPassRate = suitePassRate(vitest, 'tests/fuzz-data-dos.test.js')
@@ -480,9 +535,17 @@ function buildSnapshot() {
       }),
       metrics: {
         apiPassRate: realEval?.layers?.api?.summary?.successRate ?? null,
+        apiDevPassRate: splitMetrics.apiDevPassRate,
+        apiHeldoutPassRate: splitMetrics.apiHeldoutPassRate,
         firstAttemptValidRate,
+        devFirstAttemptValidRate: splitMetrics.devFirstAttemptValidRate,
+        heldoutFirstAttemptValidRate: splitMetrics.heldoutFirstAttemptValidRate,
         routingNoUiErrorRate: realNoUi?.total ? Number((1 - realNoUi.successRate).toFixed(4)) : null,
+        devRoutingNoUiErrorRate: splitMetrics.devRoutingNoUiErrorRate,
+        heldoutRoutingNoUiErrorRate: splitMetrics.heldoutRoutingNoUiErrorRate,
         routingNeedsUiMissRate: realNeedsUi?.total ? Number((1 - realNeedsUi.successRate).toFixed(4)) : null,
+        devRoutingNeedsUiMissRate: splitMetrics.devRoutingNeedsUiMissRate,
+        heldoutRoutingNeedsUiMissRate: splitMetrics.heldoutRoutingNeedsUiMissRate,
         browserPassRate: realEval?.layers?.browser?.summary?.successRate ?? null,
         evalOfflineUnitPassRate: evalUnitPassRate,
         heldoutSplitDefined,
@@ -492,6 +555,8 @@ function buildSnapshot() {
         liveRunSkipped: !hasApiKey,
         lastRecordedEvalAt: realEval?.generatedAt ?? null,
         lastRecordedModel: realEval?.model?.requested ?? null,
+        lastRecordedSplit: realEval?.split ?? null,
+        recordedSplitCounts: splitMetrics.splitCounts,
         calibration,
         scenarioCount: API_SCENARIOS.length,
         heldoutCount: API_SCENARIOS.filter(s => s.split === 'heldout').length,
