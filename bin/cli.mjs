@@ -471,7 +471,7 @@ function sanitizeIntelligentUiConfigValue(key, value) {
     try {
       const u = new URL(trimmed)
       if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return '[redacted-url]'
-      return `${u.origin}${u.pathname}`
+      return u.pathname && u.pathname !== '/' ? `${u.origin}/[redacted-path]` : u.origin
     } catch {
       return '[redacted-url]'
     }
