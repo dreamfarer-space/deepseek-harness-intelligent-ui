@@ -56,12 +56,23 @@ export const STYLES = `
 .diui-frame{display:block;width:100%;border:0;background:transparent;transition:height .18s ease;color-scheme:normal}
 .diui-lib .diui-frame{transition:none}
 .diui-src-preview{opacity:.7}
-.diui-placeholder{padding:16px;display:flex;flex-direction:column;gap:12px}
-.diui-skeleton,.diui-shimmer{height:56px;border-radius:var(--ui-radius);background:linear-gradient(90deg,var(--ui-surface) 25%,var(--ui-border) 50%,var(--ui-surface) 75%);background-size:200% 100%;animation:diui-shimmer 1.4s infinite linear}
-.diui-shimmer{height:28px}
+.diui-shimmer{height:28px;border-radius:var(--ui-radius);background:linear-gradient(90deg,var(--ui-surface) 25%,color-mix(in srgb,var(--ui-border) 55%,var(--ui-surface)) 50%,var(--ui-surface) 75%);background-size:200% 100%;animation:diui-shimmer 1.6s infinite linear}
 @keyframes diui-shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
-.diui-placeholder-text{color:var(--ui-muted);font-size:13px}
-.diui-placeholder>.diui-skeleton{flex:1 1 auto;min-height:56px}
+.diui-blueprint{min-width:0}
+.diui-blueprint:not([data-blueprint=settled]){contain:layout style}
+.diui-blueprint[data-blueprint=skeleton]{padding:16px;display:flex;flex-direction:column;gap:12px;box-sizing:border-box}
+.diui-blueprint-wire{display:flex;flex-direction:column;gap:10px;flex:1 1 auto}
+.diui-blueprint-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.diui-blueprint-card{display:block;height:60px;border:1px solid color-mix(in srgb,var(--ui-border) 65%,transparent);border-radius:var(--ui-radius)}
+.diui-blueprint-block{display:block;height:72px;border:1px solid color-mix(in srgb,var(--ui-border) 65%,transparent);border-radius:var(--ui-radius)}
+.diui-blueprint-line{display:block;height:12px;border-radius:6px}
+.diui-blueprint-stage{display:block;flex:1 1 auto;min-height:96px;border:1px dashed color-mix(in srgb,var(--ui-border) 85%,transparent);border-radius:var(--ui-radius)}
+.diui-blueprint-bar{display:flex;align-items:center;gap:8px;padding:8px 16px 12px;border-top:1px solid color-mix(in srgb,var(--ui-border) 65%,transparent)}
+.diui-blueprint-track{position:relative;flex:0 0 48px;height:4px;border-radius:4px;overflow:hidden;background:var(--ui-surface);border:1px solid color-mix(in srgb,var(--ui-border) 65%,transparent)}
+.diui-blueprint-track::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,var(--ui-accent),transparent);background-size:200% 100%;animation:diui-shimmer 1.4s infinite linear}
+.diui-blueprint-text{color:var(--ui-muted);font-size:12.5px;line-height:1.4}
+.diui-blueprint-slot{min-height:48px;height:100%;border:1px solid color-mix(in srgb,var(--ui-border) 55%,transparent);box-sizing:border-box}
+@container (max-width:360px){.diui-blueprint[data-blueprint=skeleton]{padding:12px}.diui-blueprint-row{grid-template-columns:minmax(0,1fr)}.diui-blueprint-bar{padding:8px 12px 10px}}
 .diui-problem{padding:12px;color:var(--ui-muted);display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
 .diui-problem-detail{flex-basis:100%;margin:0;white-space:pre-wrap;font-size:12px;max-height:240px;overflow:auto;background:var(--ui-surface);padding:8px 12px;border-radius:var(--ui-radius)}
 .diui-link{border:0;background:none;color:var(--ui-accent);cursor:pointer;padding:0;font:inherit}
@@ -511,5 +522,5 @@ th[aria-sort] .diui-sort{opacity:1;color:var(--ui-accent)}
 .diui-prompt-cancel:hover:not(:disabled){background:var(--ui-bg);border-color:var(--ui-border);color:var(--ui-text)}
 @media (pointer:coarse){.diui-prompt-bar{gap:8px 10px;padding:10px 12px}.diui-prompt-actions{gap:8px}.diui-prompt-actions .diui-button{min-height:44px;min-width:44px;padding:8px 14px;font-size:13px}}
 @keyframes diui-prompt-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
-@media (prefers-reduced-motion:reduce){.diui-dots i,.diui-skeleton,.diui-shimmer,.diui-photo-img,.diui-gallery-img,.diui-photo-fallback[data-pending=true],.diui-video-fallback[data-pending=true],.diui-audio-fallback[data-pending=true],.diui-prompt-bar{animation:none}.diui-frame,.diui-progress-bar,.diui-accordion-caret,.diui-switch,.diui-switch-thumb{transition:none}}
+@media (prefers-reduced-motion:reduce){.diui-dots i,.diui-shimmer,.diui-blueprint-track::after,.diui-photo-img,.diui-gallery-img,.diui-photo-fallback[data-pending=true],.diui-video-fallback[data-pending=true],.diui-audio-fallback[data-pending=true],.diui-prompt-bar{animation:none}.diui-frame,.diui-progress-bar,.diui-accordion-caret,.diui-switch,.diui-switch-thumb{transition:none}}
 `

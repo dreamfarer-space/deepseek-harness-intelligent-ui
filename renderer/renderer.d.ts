@@ -28,6 +28,8 @@ export interface PortableUiArtifact {
   title?: string;
   definition: Record<string, unknown>;
   policy?: WidgetPolicy;
+  /** Optional streaming indicator for progressive/pending remote rendering. */
+  streaming?: boolean;
 }
 
 export interface RendererHost {
