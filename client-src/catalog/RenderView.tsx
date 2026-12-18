@@ -144,8 +144,9 @@ export function RenderView(props: ToolViewProps) {
       notice={stopped ? (interrupted(block!) ? t('render.stopped') : t('render.failed')) : undefined}
       actions={stopped ? <HeadButton label={t('action.regenerate')} disabled={sending} onClick={() => { void regenerate() }} /> : undefined}
     >
-      {content
-        ? (
+      {!content && stopped
+        ? <Problem t={t} message={t('render.nothingToShow')} detail={block ? resultText(block) : undefined} />
+        : (
             <ChoiceGroup
               scope="surface"
               storageCallId={props.callId ?? ''}
@@ -159,15 +160,13 @@ export function RenderView(props: ToolViewProps) {
               <BlueprintFrame
                 kind="render"
                 active={!settled && !stopped}
+                fallback={t('render.generating')}
                 label={readyCount > 0 ? t('blueprint.assembling', { ready: readyCount }) : t('render.generating')}
               >
                 {content}
               </BlueprintFrame>
             </ChoiceGroup>
-          )
-        : stopped
-          ? <Problem t={t} message={t('render.nothingToShow')} detail={block ? resultText(block) : undefined} />
-          : <BlueprintFrame kind="render" active fallback={t('render.generating')} />}
+          )}
     </Shell>
   )
 }

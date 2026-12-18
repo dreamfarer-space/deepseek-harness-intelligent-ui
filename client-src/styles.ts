@@ -58,7 +58,8 @@ export const STYLES = `
 .diui-src-preview{opacity:.7}
 .diui-shimmer{height:28px;border-radius:var(--ui-radius);background:linear-gradient(90deg,var(--ui-surface) 25%,color-mix(in srgb,var(--ui-border) 55%,var(--ui-surface)) 50%,var(--ui-surface) 75%);background-size:200% 100%;animation:diui-shimmer 1.6s infinite linear}
 @keyframes diui-shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
-.diui-blueprint{contain:layout style;min-width:0}
+.diui-blueprint{min-width:0}
+.diui-blueprint:not([data-blueprint=settled]){contain:layout style}
 .diui-blueprint[data-blueprint=skeleton]{padding:16px;display:flex;flex-direction:column;gap:12px;box-sizing:border-box}
 .diui-blueprint-wire{display:flex;flex-direction:column;gap:10px;flex:1 1 auto}
 .diui-blueprint-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}

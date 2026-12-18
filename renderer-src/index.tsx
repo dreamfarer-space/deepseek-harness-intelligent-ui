@@ -51,7 +51,7 @@ export interface MountedRenderer {
 const MAX_WIDGET_BYTES = 480_000
 const baseCss = [
   'html,body{margin:0;padding:0}',
-  '.diui-remote{padding:8px;background:var(--ui-bg);color:var(--ui-text);font-size:14px;line-height:1.5;font-family:var(--ui-font);overflow-wrap:anywhere}',
+  '.diui-remote{padding:8px;background:var(--ui-bg);color:var(--ui-text);font-size:14px;line-height:1.5;font-family:var(--ui-font);overflow-wrap:anywhere;container-type:inline-size}',
   '.diui-remote-title{font-weight:500;margin:0 0 8px;color:var(--ui-text)}',
   '.diui-remote-error{padding:12px;color:var(--ui-error)}',
   '.diui-remote-widget{max-width:100%}',
@@ -157,7 +157,9 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
     nodes, streaming, t, callId: artifact.uiId, policy,
     computed,
     controlled: host.controlled, sessionId: host.sessionId,
-    send: text => host.sendPrompt(guard.admitPrompt(text)),
+    send: streaming
+      ? () => Promise.reject(new Error(t('render.notReady')))
+      : text => host.sendPrompt(guard.admitPrompt(text)),
   }), [nodes, streaming, t, artifact.uiId, policy, computed, host, guard])
   const blockEnvs = useMemo(() => {
     const out = new Map<string, RenderEnv>()
@@ -191,54 +193,76 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
       <div className="diui-remote-title">{title}</div>
       {invalid ? <div className="diui-remote-error">{invalidMessage}</div>
         : artifact.kind === 'declarative'
-          ? streaming && (!streamRoot || nodes.size === 0)
-            ? <BlueprintFrame kind="render" active fallback={t('render.generating')} />
-            : wrapChoices(
-                <BlueprintFrame kind="render" active={streaming} label={t('blueprint.assembling', { ready: nodes.size })}>
-                  <div className="diui-render">{renderNode(String(definition!.root), env)}</div>
+          ? wrapChoices(
+              <BlueprintFrame
+                kind="render"
+                active={streaming}
+                fallback={t('render.generating')}
+                label={t('blueprint.assembling', { ready: nodes.size })}
+              >
+                {streaming && (!streamRoot || nodes.size === 0)
+                  ? null
+                  : <div className="diui-render">{renderNode(String(definition!.root), env)}</div>}
+              </BlueprintFrame>,
+            )
+          : artifact.kind === 'composition'
+            ? wrapChoices(
+                <BlueprintFrame
+                  kind="compose"
+                  active={streaming}
+                  fallback={t('compose.generating')}
+                  label={t('blueprint.composing')}
+                >
+                  {streaming && blocks.length === 0
+                    ? null
+                    : (
+                        <div className="diui-compose">
+                          {blocks.map((block, i) => {
+                            if (block.type === 'markdown') return <Markdown key={i} text={typeof block.text === 'string' ? block.text : ''} />
+                            if (block.type === 'catalog') {
+                              const blockId = String(block.id)
+                              return <div className="diui-render" key={i}>{renderNode(String(block.root), blockEnvs.get(blockId) ?? env)}</div>
+                            }
+                            if (block.type !== 'widget') return null
+                            const blockHtml = typeof block.html === 'string' ? block.html : ''
+                            if (streaming && blockHtml.length === 0) {
+                              const blockMessages = Array.isArray(block.placeholderMessages)
+                                ? block.placeholderMessages.filter((m): m is string => typeof m === 'string')
+                                : []
+                              const blockHeight = typeof block.initialHeight === 'number' && Number.isFinite(block.initialHeight)
+                                ? block.initialHeight
+                                : undefined
+                              return <BlueprintFrame key={i} kind="widget" active messages={blockMessages} fallback={t('widget.generating')} height={blockHeight} />
+                            }
+                            const blockErrors = streaming ? [] : validateWidget(block, { maxWidgetBytes: MAX_WIDGET_BYTES })
+                            if (blockErrors.length > 0) {
+                              return <div className="diui-remote-error" key={i}>{`Unsupported or invalid UI definition: ${blockErrors.join('; ')}`}</div>
+                            }
+                            return (
+                              <div className="diui-remote-widget" key={i}>
+                                <WidgetWithErrors
+                                  t={t}
+                                  controlled={host.controlled}
+                                  sessionId={host.sessionId}
+                                  callId={`${artifact.uiId}#${block.id}`}
+                                  title={typeof block.title === 'string' ? block.title : 'Widget'}
+                                  mode={streaming ? 'preview' : 'final'}
+                                  persist={false}
+                                  css={typeof block.css === 'string' ? block.css : ''}
+                                  html={blockHtml}
+                                  jsFunctions={streaming ? '' : (typeof block.jsFunctions === 'string' ? block.jsFunctions : '')}
+                                  jsExpressions={streaming ? [] : (Array.isArray(block.jsExpressions) ? block.jsExpressions.filter((s: unknown): s is string => typeof s === 'string') : [])}
+                                  initialHeight={typeof block.initialHeight === 'number' ? block.initialHeight : undefined}
+                                  policy={policy}
+                                  sendPrompt={host.sendPrompt}
+                                />
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
                 </BlueprintFrame>,
               )
-          : artifact.kind === 'composition'
-            ? streaming && blocks.length === 0
-              ? <BlueprintFrame kind="compose" active fallback={t('compose.generating')} />
-              : wrapChoices(
-                  <BlueprintFrame kind="compose" active={streaming} label={t('blueprint.composing')}>
-                    <div className="diui-compose">
-                      {blocks.map((block, i) => {
-                        if (block.type === 'markdown') return <Markdown key={i} text={typeof block.text === 'string' ? block.text : ''} />
-                        if (block.type === 'catalog') {
-                          const blockId = String(block.id)
-                          return <div className="diui-render" key={i}>{renderNode(String(block.root), blockEnvs.get(blockId) ?? env)}</div>
-                        }
-                        if (block.type !== 'widget') return null
-                        const blockErrors = validateWidget(block, { maxWidgetBytes: MAX_WIDGET_BYTES })
-                        if (blockErrors.length > 0) {
-                          return <div className="diui-remote-error" key={i}>{`Unsupported or invalid UI definition: ${blockErrors.join('; ')}`}</div>
-                        }
-                        return (
-                          <div className="diui-remote-widget" key={i}>
-                            <WidgetWithErrors
-                              t={t}
-                              controlled={host.controlled}
-                              sessionId={host.sessionId}
-                              callId={`${artifact.uiId}#${block.id}`}
-                              title={typeof block.title === 'string' ? block.title : 'Widget'}
-                              mode={streaming ? 'preview' : 'final'}
-                              persist={false}
-                              css={typeof block.css === 'string' ? block.css : ''}
-                              html={String(block.html)}
-                              jsFunctions={streaming ? '' : (typeof block.jsFunctions === 'string' ? block.jsFunctions : '')}
-                              jsExpressions={streaming ? [] : (Array.isArray(block.jsExpressions) ? block.jsExpressions.filter((s: unknown): s is string => typeof s === 'string') : [])}
-                              initialHeight={typeof block.initialHeight === 'number' ? block.initialHeight : undefined}
-                              policy={policy}
-                              sendPrompt={host.sendPrompt}
-                            />
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </BlueprintFrame>,
-                )
           : streaming && (typeof definition?.html !== 'string' || definition.html.length === 0)
             ? <BlueprintFrame kind="widget" active messages={streamMessages} fallback={t('widget.generating')} height={streamHeight} />
             : typeof definition?.html !== 'string' || definition.html.length === 0

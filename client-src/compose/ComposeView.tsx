@@ -38,7 +38,7 @@ function WidgetBlock(props: { block: ComposeBlock; env: RenderEnv; settled: bool
   const html = typeof block.html === 'string' ? block.html : ''
   const complete = props.settled && html !== ''
   if (html === '' && typeof block.css !== 'string') {
-    return <BlueprintFrame kind="widget" active messages={block.placeholderMessages ?? []} fallback={env.t('widget.generating')} height={block.initialHeight} />
+    return <BlueprintFrame kind="widget" active={!props.settled && !env.stopped} messages={block.placeholderMessages ?? []} fallback={env.t('widget.generating')} height={block.initialHeight} />
   }
   return (
     <div className="diui-compose-widget">
@@ -234,8 +234,8 @@ export function ComposeView(props: ToolViewProps) {
       actions={actions}
       plain={settled}
     >
-      {blocks.length === 0
-        ? <BlueprintFrame kind="compose" active fallback={t('compose.generating')} />
+      {blocks.length === 0 && stopped
+        ? <Problem t={t} message={t('render.nothingToShow')} detail={block ? resultText(block) : undefined} />
         : (
             <ChoiceGroup
               scope="surface"
@@ -247,14 +247,23 @@ export function ComposeView(props: ToolViewProps) {
               send={env.send}
               sendNewSession={sendGroupNewSession}
             >
-              <BlueprintFrame kind="compose" active={streaming} label={t('blueprint.composing')}>
-                <div className="diui-compose">
-                  {blocks.map((entry, index) => (
-                    <BlockItem key={`${entry.id}:${index}`} block={entry} env={env} settled={settled} policy={policy}
-                      nodes={nodesByBlock.get(entry.id) ?? EMPTY_NODES}
-                      sendNewSessionPrompt={sendNewSessionPrompt} />
-                  ))}
-                </div>
+              <BlueprintFrame
+                kind="compose"
+                active={!settled && !stopped}
+                fallback={t('compose.generating')}
+                label={t('blueprint.composing')}
+              >
+                {blocks.length > 0
+                  ? (
+                      <div className="diui-compose">
+                        {blocks.map((entry, index) => (
+                          <BlockItem key={`${entry.id}:${index}`} block={entry} env={env} settled={settled} policy={policy}
+                            nodes={nodesByBlock.get(entry.id) ?? EMPTY_NODES}
+                            sendNewSessionPrompt={sendNewSessionPrompt} />
+                        ))}
+                      </div>
+                    )
+                  : null}
               </BlueprintFrame>
             </ChoiceGroup>
           )}

@@ -64,7 +64,7 @@ export function BlueprintFrame(props: BlueprintFrameProps) {
     const obs = new ResizeObserver(measure)
     obs.observe(el)
     return () => obs.disconnect()
-  }, [active, children !== undefined])
+  }, [active, children != null])
 
   const reserved = active && height ? Math.min(height, 480) : undefined
   const minHeight = active ? (lockedHeight && reserved ? Math.max(lockedHeight, reserved) : (lockedHeight ?? reserved)) : undefined
