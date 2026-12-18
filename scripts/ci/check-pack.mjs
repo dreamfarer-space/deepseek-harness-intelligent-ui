@@ -6,6 +6,7 @@ const files = new Set(report.files.map(f => f.path.replace(/\\/g, '/')))
 
 const required = [
   'package.json', 'README.md', 'README.zh-CN.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md',
+  'src/catalog/catalog.js', 'src/catalog/schema.js', 'src/catalog/validator.js',
   'src/catalog/extensions.js', 'src/catalog/extensions.d.ts', 'src/catalog/browser.d.ts', 'client/client.d.ts',
   'examples/component-extension/manifest.js', 'examples/component-extension/serve.mjs', 'docs/component-extensions.md',
   'cordis.patch.yml', 'bin/cli.mjs', 'src/plugin.js', 'src/compat.js', 'client/client.js', 'renderer/renderer.js', 'locale/en.json', 'locale/zh.json',
