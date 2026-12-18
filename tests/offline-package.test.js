@@ -14,6 +14,7 @@ beforeEach(async () => {
     'client/client.js': ' '.repeat(1_000_001),
     'renderer/renderer.js': ' '.repeat(1_000_001),
     'client/client.d.ts': 'export declare const inject: string[];\n',
+    'renderer/renderer.d.ts': 'export declare const resourceMode: string;\n',
     'docs/component-extensions.md': '# Trusted extensions\n',
   };
   // Exercise every shipped template file, including its prebuilt DSH client.
@@ -45,7 +46,7 @@ describe('offline extension package verification', () => {
   it('does not permit arbitrary documentation or traversal through the new paths', async () => {
     const file = join(root, 'offline-resources/manifest.json');
     const manifest = JSON.parse(await readFile(file, 'utf8'));
-    for (const path of ['docs/other.md', 'examples/component-extension/../../package.json']) {
+    for (const path of ['docs/other.md', 'renderer/other.d.ts', 'examples/component-extension/../../package.json']) {
       await writeFile(file, JSON.stringify({ ...manifest, assets: [{ path }] }));
       await expect(verifyOfflinePackage(root)).rejects.toThrow(/Unexpected|Unsafe/);
     }
