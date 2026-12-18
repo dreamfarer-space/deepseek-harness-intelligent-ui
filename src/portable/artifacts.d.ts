@@ -22,13 +22,12 @@ export interface NativeUiEventRecord {
   seq: number;
   type: string;
   surfaceOp?: string;
-  data?: Record<string, unknown>;
-  [key: string]: unknown;
+  data?: unknown;
 }
 
 export type NativeUiEventInput =
   | NativeUiEventRecord
-  | { event?: NativeUiEventRecord | null; [key: string]: unknown };
+  | { event?: NativeUiEventRecord | null };
 
 export interface NativeUiProjectionScope {
   hostId: string;

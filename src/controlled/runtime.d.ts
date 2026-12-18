@@ -35,8 +35,8 @@ export interface ControlledDataEntry {
 }
 
 export interface ControlledProjectedData {
-  columns: string[];
-  rows: ControlledCell[][];
+  columns: readonly string[];
+  rows: (readonly ControlledCell[])[];
 }
 
 export interface ControlledScopeContext {
@@ -83,6 +83,11 @@ export interface ControlledActionRequest {
   readonly requestId: string;
 }
 
+export interface ControlledActionEvent {
+  readonly isTrusted: boolean;
+  readonly type: string;
+}
+
 export interface ControlledRuntime {
   readonly sessionId: string;
   subscribe(listener: () => void): () => void;
@@ -92,7 +97,7 @@ export interface ControlledRuntime {
   setView(ctx: ControlledScopeContext, ref: ControlledDataRef, patch: Partial<ControlledDataView> | Record<string, unknown>): void;
   registerAction<TArgs = unknown, TResult = unknown>(uiId: string, id: string, spec: ControlledActionSpec<TArgs, TResult>): () => void;
   prepareAction(ctx: ControlledScopeContext, request: ControlledActionInput | Record<string, unknown>): Readonly<ControlledActionRequest>;
-  invokeAction(ctx: ControlledScopeContext, request: ControlledActionRequest, event: Event): Promise<unknown>;
+  invokeAction(ctx: ControlledScopeContext, request: ControlledActionRequest, event: ControlledActionEvent): Promise<unknown>;
   releaseScope(uiId: string): void;
   dispose(): void;
 }

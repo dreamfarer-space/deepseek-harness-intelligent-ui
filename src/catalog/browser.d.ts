@@ -3,10 +3,10 @@ import type { CatalogExtension, ExtensionHandle, InferProps } from './extensions
 export type RenderKey = string | number | bigint;
 
 export type RenderComponentType<P = any> =
-  | ((props: P) => RenderNode)
+  | ((props: P) => RenderNode | Promise<RenderNode>)
   | (new (props: P) => { render(): RenderNode });
 
-export interface RenderElement<P = unknown, T extends string | RenderComponentType<any> = string | RenderComponentType<any>> {
+export interface RenderElement<P = unknown, T = any> {
   type: T;
   props: P;
   key: string | null;

@@ -1,6 +1,5 @@
-import type { ControlledRuntime } from '../src/controlled/runtime.js';
-import { createControlledRuntime } from '../src/controlled/runtime.js';
-import { CATALOG_API_VERSION, registerComponentExtension } from '../src/catalog/browser.js';
+import type { ControlledRuntime, createControlledRuntime } from '../src/controlled/runtime.js';
+import type { CATALOG_API_VERSION, registerComponentExtension } from '../src/catalog/browser.js';
 
 export interface MapTiles {
   url: string;
@@ -46,12 +45,7 @@ export interface MountedRenderer {
   dispose(): void;
 }
 
-export const resourceMode: 'online' | 'offline';
-export function mount(element: HTMLElement, host: RendererHost): MountedRenderer;
-
-export { createControlledRuntime };
 export type { ControlledRuntime };
-export { registerComponentExtension, CATALOG_API_VERSION };
 export type {
   CatalogExtension,
   ComponentDefinition,
@@ -66,8 +60,8 @@ export type {
 
 export interface DshIntelligentUiRendererGlobal {
   readonly resourceMode: 'online' | 'offline';
-  readonly CATALOG_API_VERSION: 1;
-  mount: typeof mount;
+  readonly CATALOG_API_VERSION: typeof CATALOG_API_VERSION;
+  mount(element: HTMLElement, host: RendererHost): MountedRenderer;
   createControlledRuntime: typeof createControlledRuntime;
   registerComponentExtension: typeof registerComponentExtension;
 }

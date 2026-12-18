@@ -30,7 +30,7 @@ export interface ClientUiConversationFace {
 
 export interface ClientContext {
   get?: (name: string) => unknown;
-  effect: (fn: () => (() => void) | void, label?: string) => void;
+  effect: (fn: () => () => void, label?: string) => void;
   locale: ClientLocaleFace;
   slots: ClientSlotsFace;
   sessions: SessionsFace;

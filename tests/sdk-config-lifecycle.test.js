@@ -108,9 +108,11 @@ describe('SDK public package exports & .d.ts contract snapshot', () => {
       expect(portableDts).toContain(sym)
     }
 
-    for (const sym of ['export const resourceMode', 'export function mount', 'export interface MountedRenderer', 'export interface RendererHost', 'DshIntelligentUiRenderer']) {
+    for (const sym of ['export interface MountedRenderer', 'export interface RendererHost', 'export interface DshIntelligentUiRendererGlobal', 'DshIntelligentUiRenderer']) {
       expect(rendererDts).toContain(sym)
     }
+    expect(rendererDts).not.toMatch(/^\s*export\s+(?:const|function)\b/m)
+    expect(rendererDts).not.toMatch(/^\s*export\s+\{/m)
 
     for (const sym of ['export type PropSchema', 'export type InferProps', 'export interface ComponentDefinition', 'export interface CatalogExtension', 'export interface ExtensionHandle', 'export const CATALOG_API_VERSION', 'export function registerCatalogExtension']) {
       expect(extDts).toContain(sym)
@@ -141,10 +143,10 @@ describe('SDK public package exports & .d.ts contract snapshot', () => {
       writeFileSync(path.join(tmpDir, 'consumer.ts'), [
         `import { name, inject as pluginInject, Config, apply as applyPlugin, type PluginConfig, type PluginContext } from 'deepseek-harness-intelligent-ui'`,
         `import { inject as clientInject, apply as applyClient, promptSession, createControlledRuntime as createClientRuntime, registerComponentExtension, CATALOG_API_VERSION, type ClientContext, type SessionsFace, type ControlledRuntime, type ExtensionRenderers } from 'deepseek-harness-intelligent-ui/client'`,
-        `import { CONTROL_LIMITS, newRequestId, validateSchema, createControlledRuntime, projectData, type ControlledSchema } from 'deepseek-harness-intelligent-ui/controlled'`,
+        `import { CONTROL_LIMITS, newRequestId, validateSchema, createControlledRuntime, projectData, type ControlledCell, type ControlledSchema } from 'deepseek-harness-intelligent-ui/controlled'`,
         `import { projectNativeUiEvents, type PortableUiArtifact } from 'deepseek-harness-intelligent-ui/portable'`,
         `import { registerCatalogExtension, extensionEntry, extensionTypes, catalogRevision, subscribeCatalog, type CatalogExtension, type InferProps } from 'deepseek-harness-intelligent-ui/catalog'`,
-        `import { mount, resourceMode, createControlledRuntime as createRendererRuntime, type MountedRenderer, type RendererHost } from 'deepseek-harness-intelligent-ui/renderer/renderer.js'`,
+        `import type { MountedRenderer, RendererHost, DshIntelligentUiRendererGlobal } from 'deepseek-harness-intelligent-ui/renderer/renderer.js'`,
         ``,
         `const pluginName: 'deepseek-harness-intelligent-ui' = name`,
         `const deps: readonly ['tools', 'commands'] = pluginInject`,
@@ -160,20 +162,28 @@ describe('SDK public package exports & .d.ts contract snapshot', () => {
         ``,
         `const rt1: ControlledRuntime = createClientRuntime('sess-1')`,
         `const rt2: ControlledRuntime = createControlledRuntime('sess-1')`,
-        `const rt3: ControlledRuntime = createRendererRuntime('sess-1')`,
+        `const rt3: ControlledRuntime | undefined = DshIntelligentUiRenderer?.createControlledRuntime('sess-1')`,
         `const reqId: string = newRequestId()`,
         `const schema: ControlledSchema = { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string' } } }`,
         `validateSchema(schema, { id: reqId })`,
         `const entry = rt2.readData({ sessionId: 'sess-1', uiId: 'ui-1' }, { scope: 'ui-1', id: 'data-1' })`,
         `const projected = projectData(entry)`,
+        `const projectedCols: readonly string[] = projected.columns`,
+        `const projectedRow: readonly ControlledCell[] | undefined = projected.rows[0]`,
         ``,
-        `const artifacts: PortableUiArtifact[] = projectNativeUiEvents([], { hostId: 'host-1', sessionId: 'sess-1' })`,
+        `interface SessionEvent { seq: number; type: string; data: { callId: string; name: string; arguments: string } }`,
+        `interface HistoryRow { id: number; event: SessionEvent }`,
+        `const rawEvents: SessionEvent[] = [{ seq: 1, type: 'tool/call', data: { callId: 'c1', name: 'ui_render', arguments: '{}' } }]`,
+        `const historyRows: HistoryRow[] = [{ id: 1, event: rawEvents[0]! }]`,
+        `const artifactsFromRaw: PortableUiArtifact[] = projectNativeUiEvents(rawEvents, { hostId: 'host-1', sessionId: 'sess-1' })`,
+        `const artifacts: PortableUiArtifact[] = projectNativeUiEvents(historyRows, { hostId: 'host-1', sessionId: 'sess-1' })`,
         `declare const hostEl: HTMLElement`,
-        `const rendererHost: RendererHost = { controlled: rt3, sessionId: 'sess-1', sendPrompt: async () => {} }`,
-        `const mounted: MountedRenderer = mount(hostEl, rendererHost)`,
-        `if (artifacts[0]) mounted.render(artifacts[0])`,
-        `const mode: 'online' | 'offline' = resourceMode`,
-        `const globalMounted: MountedRenderer | undefined = DshIntelligentUiRenderer?.mount(hostEl, rendererHost)`,
+        `const rendererHost: RendererHost = { controlled: rt3 ?? rt2, sessionId: 'sess-1', sendPrompt: async () => {} }`,
+        `const rendererGlobal: DshIntelligentUiRendererGlobal | undefined = window.DshIntelligentUiRenderer ?? DshIntelligentUiRenderer`,
+        `const globalMounted: MountedRenderer | undefined = rendererGlobal?.mount(hostEl, rendererHost)`,
+        `if (artifacts[0] && globalMounted) globalMounted.render(artifacts[0])`,
+        `const mode: 'online' | 'offline' | undefined = rendererGlobal?.resourceMode`,
+        `const rendererApiVersion: 1 | undefined = rendererGlobal?.CATALOG_API_VERSION`,
         ``,
         `const manifest = {`,
         `  apiVersion: 1,`,
@@ -199,14 +209,28 @@ describe('SDK public package exports & .d.ts contract snapshot', () => {
         `  },`,
         `}`,
         `const extHandle = registerComponentExtension(manifest, renderers)`,
+        `const rendererExtHandle = rendererGlobal?.registerComponentExtension(manifest, renderers)`,
         `const catHandle = registerCatalogExtension(manifest)`,
         `const version: 1 = CATALOG_API_VERSION`,
         `const rev: number = catalogRevision()`,
         `const types: string[] = extensionTypes()`,
         `const found = extensionEntry('isolated.test/BadgeCard')`,
         `const unsub = subscribeCatalog(() => {})`,
-        `void [pluginName, deps, clientDeps, sent, rt1, CONTROL_LIMITS, projected, mode, globalMounted, extHandle, catHandle, version, rev, types, found, unsub]`,
+        `void [pluginName, deps, clientDeps, sent, rt1, CONTROL_LIMITS, projectedCols, projectedRow, artifactsFromRaw, mode, rendererApiVersion, globalMounted, extHandle, rendererExtHandle, catHandle, version, rev, types, found, unsub]`,
         `type _AssertBadgeProps = BadgeProps['label']`,
+      ].join('\n'))
+
+      writeFileSync(path.join(tmpDir, 'node-consumer.ts'), [
+        `import { Config, apply as applyPlugin, type PluginContext } from 'deepseek-harness-intelligent-ui'`,
+        `import { createControlledRuntime, projectData } from 'deepseek-harness-intelligent-ui/controlled'`,
+        `import { projectNativeUiEvents } from 'deepseek-harness-intelligent-ui/portable'`,
+        `import { registerCatalogExtension } from 'deepseek-harness-intelligent-ui/catalog'`,
+        `declare const ctx: PluginContext`,
+        `applyPlugin(ctx, Config({ enableCatalog: true }))`,
+        `const rt = createControlledRuntime('node-sess')`,
+        `const proj = projectData(rt.readData({ uiId: 'u1' }, { scope: 'u1', id: 'd1' }))`,
+        `const items = projectNativeUiEvents([], { hostId: 'h', sessionId: 's' })`,
+        `void [proj.columns, items, registerCatalogExtension]`,
       ].join('\n'))
 
       const tscBin = path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')
@@ -235,7 +259,134 @@ describe('SDK public package exports & .d.ts contract snapshot', () => {
           encoding: 'utf8',
           stdio: 'pipe',
         })
+
+        // Pure Node consumer with lib: ["ES2022"] (no DOM lib) and types: []
+        const nodeTsconfigPath = path.join(tmpDir, `tsconfig.node.${mode.name.toLowerCase()}.json`)
+        writeFileSync(nodeTsconfigPath, JSON.stringify({
+          compilerOptions: {
+            target: 'ES2022',
+            lib: ['ES2022'],
+            module: mode.module,
+            moduleResolution: mode.moduleResolution,
+            strict: true,
+            noEmit: true,
+            skipLibCheck: false,
+            types: [],
+          },
+          files: ['node-consumer.ts'],
+        }, null, 2))
+
+        execFileSync(process.execPath, [tscBin, '-p', nodeTsconfigPath], {
+          cwd: tmpDir,
+          encoding: 'utf8',
+          stdio: 'pipe',
+        })
       }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('interoperates with real @deepseek-ai/cordis Context.plugin(...) and @types/react React.FC under strict tsc', () => {
+    const tmpDir = mkdtempSync(path.join(tmpdir(), 'diui-dts-interop-'))
+    try {
+      const nodeModulesDir = path.join(tmpDir, 'node_modules')
+      const pkgDir = path.join(nodeModulesDir, pkg.name)
+      mkdirSync(pkgDir, { recursive: true })
+      cpSync(path.join(root, 'package.json'), path.join(pkgDir, 'package.json'))
+      for (const dir of ['src', 'client', 'renderer']) {
+        cpSync(path.join(root, dir), path.join(pkgDir, dir), { recursive: true })
+      }
+
+      // Copy real @deepseek-ai/cordis, @standard-schema/spec, and @types/react from repo node_modules
+      for (const dep of ['@deepseek-ai/cordis', '@standard-schema/spec', '@types/react', 'csstype']) {
+        const srcDep = path.join(root, 'node_modules', dep)
+        if (existsSync(srcDep)) {
+          cpSync(srcDep, path.join(nodeModulesDir, dep), { recursive: true })
+        }
+      }
+
+      writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({
+        name: 'interop-dts-consumer',
+        private: true,
+        type: 'module',
+      }, null, 2))
+
+      writeFileSync(path.join(tmpDir, 'interop.tsx'), [
+        `import React from 'react'`,
+        `import { Context } from '@deepseek-ai/cordis'`,
+        `import * as uiPlugin from 'deepseek-harness-intelligent-ui'`,
+        `import * as uiClient from 'deepseek-harness-intelligent-ui/client'`,
+        `import type { CatalogExtension } from 'deepseek-harness-intelligent-ui/catalog'`,
+        `import type { ClientLocaleFace, ClientSlotsFace, ClientUiConversationFace, ExtensionRenderers, SessionsFace } from 'deepseek-harness-intelligent-ui/client'`,
+        `import type { PluginRegistryService } from 'deepseek-harness-intelligent-ui'`,
+        ``,
+        `declare module '@deepseek-ai/cordis' {`,
+        `  interface Context {`,
+        `    tools: PluginRegistryService`,
+        `    commands: PluginRegistryService`,
+        `    locale: ClientLocaleFace`,
+        `    slots: ClientSlotsFace`,
+        `    sessions: SessionsFace`,
+        `    uiConversation: ClientUiConversationFace`,
+        `  }`,
+        `}`,
+        ``,
+        `const ctx = new Context()`,
+        `ctx.plugin(uiPlugin, { enableCatalog: true })`,
+        `ctx.plugin(uiPlugin)`,
+        `ctx.plugin(uiClient)`,
+        ``,
+        `const ChildFC: React.FC<{ text: string }> = ({ text }) => <span>{text}</span>`,
+        `class ChildClass extends React.Component<{ text: string }> {`,
+        `  render() { return <em>{this.props.text}</em> }`,
+        `}`,
+        `const manifest = {`,
+        `  apiVersion: 1,`,
+        `  namespace: 'react.interop',`,
+        `  version: '1.0.0',`,
+        `  components: [{`,
+        `    name: 'InteropCard',`,
+        `    description: 'React 19 interop test',`,
+        `    propsSchema: {`,
+        `      type: 'object',`,
+        `      additionalProperties: false,`,
+        `      required: ['title'],`,
+        `      properties: { title: { type: 'string' } },`,
+        `    },`,
+        `  }],`,
+        `} as const satisfies CatalogExtension`,
+        `const renderers: ExtensionRenderers<typeof manifest> = {`,
+        `  InteropCard({ props, children, h }) {`,
+        `    const fcEl = h(ChildFC, { text: props.title })`,
+        `    const clsEl = h(ChildClass, { text: props.title })`,
+        `    const frag: React.ReactNode = <React.Fragment>{fcEl}{clsEl}<div>{children}</div></React.Fragment>`,
+        `    return frag`,
+        `  },`,
+        `}`,
+        `void renderers`,
+      ].join('\n'))
+
+      const tscBin = path.join(root, 'node_modules', 'typescript', 'bin', 'tsc')
+      const tsconfigPath = path.join(tmpDir, 'tsconfig.json')
+      writeFileSync(tsconfigPath, JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'ESNext',
+          moduleResolution: 'Bundler',
+          jsx: 'react-jsx',
+          strict: true,
+          noEmit: true,
+          skipLibCheck: true,
+        },
+        files: ['interop.tsx'],
+      }, null, 2))
+
+      execFileSync(process.execPath, [tscBin, '-p', tsconfigPath], {
+        cwd: tmpDir,
+        encoding: 'utf8',
+        stdio: 'pipe',
+      })
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }

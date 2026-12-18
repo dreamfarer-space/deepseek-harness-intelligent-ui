@@ -20,9 +20,30 @@ export interface PluginConfig {
   mediaAllowedOrigins?: readonly string[] | VolatileConfigValue<readonly string[]>;
 }
 
+export interface PluginConfigStandardIssue {
+  readonly message: string;
+  readonly path?: readonly (PropertyKey | { readonly key: PropertyKey })[] | undefined;
+}
+
+export type PluginConfigStandardResult<Output> =
+  | { readonly value: Output; readonly issues?: undefined }
+  | { readonly issues: readonly PluginConfigStandardIssue[] };
+
 export interface PluginConfigSchema {
   (value?: unknown): PluginConfig;
   toJSON(): Record<string, unknown>;
+  readonly '~standard': {
+    readonly version: 1;
+    readonly vendor: string;
+    readonly validate: (
+      value: unknown,
+      options?: { readonly libraryOptions?: Record<string, unknown> | undefined } | undefined,
+    ) => PluginConfigStandardResult<PluginConfig> | Promise<PluginConfigStandardResult<PluginConfig>>;
+    readonly types?: {
+      readonly input: PluginConfig;
+      readonly output: PluginConfig;
+    } | undefined;
+  };
 }
 
 export interface PluginRegistryService {
@@ -51,9 +72,8 @@ export interface PluginContext {
   sessionProjections?: PluginSessionProjectionsService;
   systemPrompt?: PluginSystemPromptService;
   logger?: PluginLogger;
-  effect?(callback: () => (() => void) | void, label?: string): unknown;
+  effect?(callback: () => () => void, label?: string): unknown;
   inject(deps: readonly string[], callback: (ctx: PluginContext) => void): unknown;
-  [key: string]: unknown;
 }
 
 export const name: 'deepseek-harness-intelligent-ui';
