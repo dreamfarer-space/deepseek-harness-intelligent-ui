@@ -7,6 +7,7 @@ import { subscribeCatalog } from '../../src/catalog/extensions.js'
 import { fieldInitialValue, type BoundField, type ComputedContext } from './computed-context.ts'
 import { ExtensionBoundary, ExtensionSurface, extensionRenderer } from './extensions.tsx'
 import { BridgeGuard, formatFormSubmission } from '../bridge.ts'
+import { BlueprintSlot } from '../blueprint.tsx'
 import type { WidgetPolicy } from '../policy.ts'
 import { getUiState, setPersistentUiState, setUiState, useUiState } from '../state.ts'
 import type { Translate } from '../types/dsh.ts'
@@ -87,7 +88,7 @@ const CatalogNode = memo(function CatalogNode({ id, env, depth, trail }: { id: s
   const nextTrail = useMemo(() => new Set(trail).add(id), [trail, id])
   if (!node) {
     if (env.stopped) return null
-    return env.streaming ? <div key={id} className="diui-shimmer" /> : <div key={id} className="diui-node-error">{env.t('node.missing', { id })}</div>
+    return env.streaming ? <BlueprintSlot key={id} id={id} label={env.t('blueprint.slotLoading')} /> : <div key={id} className="diui-node-error">{env.t('node.missing', { id })}</div>
   }
   if (trail.has(id) || depth > 24) return null
   const renderer = extensionRenderer(node.type)
@@ -96,7 +97,7 @@ const CatalogNode = memo(function CatalogNode({ id, env, depth, trail }: { id: s
     : validationErrors
   if (errors.length) {
     // Invalid installed extensions fail visibly, including interrupted previews.
-    if (env.streaming && !node.type.includes('/')) return env.stopped ? null : <div key={id} className="diui-shimmer" />
+    if (env.streaming && !node.type.includes('/')) return env.stopped ? null : <BlueprintSlot key={id} id={id} label={env.t('blueprint.slotLoading')} />
     return <div key={id} className="diui-node-error" title={errors.join('\n')}>{env.t('node.invalid', { id, type: node.type })}</div>
   }
   // Components consume resolved props: `{"$computed":"pct"}` becomes 85 and

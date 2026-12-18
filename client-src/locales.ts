@@ -194,6 +194,9 @@ export const zh = {
   'audio.offline': '离线包不加载远程音频',
   'audio.pending': '生成完成后加载音频…',
   'audio.unavailable': '音频不可用',
+  'blueprint.assembling': '正在构建界面（已就绪 {ready} 项）…',
+  'blueprint.composing': '正在流式生成后续内容…',
+  'blueprint.slotLoading': '正在加载组件…',
 } satisfies Record<string, string>
 
 export type IntelligentUiKey = keyof typeof zh
@@ -390,4 +393,7 @@ export const en = {
   'audio.offline': 'Remote audio is not loaded in the offline package',
   'audio.pending': 'Audio will load once ready…',
   'audio.unavailable': 'Audio unavailable',
+  'blueprint.assembling': 'Building UI ({ready} ready)…',
+  'blueprint.composing': 'Streaming more content…',
+  'blueprint.slotLoading': 'Loading component…',
 } satisfies Record<IntelligentUiKey, string>
