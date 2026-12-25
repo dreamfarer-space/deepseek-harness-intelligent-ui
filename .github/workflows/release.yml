@@ -3,50 +3,47 @@ name: Release
 # Push a tag made by `npm version` (vX.Y.Z or vX.Y.Z-rc.N):
 #   preflight → full CI matrix → npm publish (with provenance) → smoke-test the
 #   published package on 3 OSes → GitHub Release with the changelog notes and tarball.
-# Manual workflow_dispatch:
-#   OIDC-authenticated dist-tag rollback and/or version deprecation in the `npm`
-#   environment, with optional GitHub Release deprecation banner annotation.
+# Manual workflow_dispatch (from refs/heads/main only):
+#   - dist-tag-rollback: read-only dry-run (no npm environment / id-token) or live
+#     OIDC-authenticated npm dist-tag rollback in the `npm` environment (requires
+#     npm >= 11.21.0 and "Allow npm dist-tag" enabled in npm Trusted Publisher settings).
+#   - annotate-release: prepend a [!WARNING] banner to a deprecated GitHub Release
+#     after a maintainer runs `npm deprecate` locally with interactive 2FA.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
     inputs:
       action:
-        description: 'Recovery action to perform against npm'
+        description: 'Recovery action (npm deprecate has no OIDC support and must be run locally with 2FA)'
         required: true
         type: choice
         default: dist-tag-rollback
         options:
           - dist-tag-rollback
-          - deprecate
-          - rollback-and-deprecate
-      broken_version:
-        description: 'Faulty semver version to deprecate (e.g. 0.2.18; required for deprecate / rollback-and-deprecate)'
+          - annotate-release
+      target_version:
+        description: 'Verified semver version to point dist-tag to (required for dist-tag-rollback; optional recommended version for annotate-release)'
         required: false
         type: string
         default: ''
-      target_version:
-        description: 'Verified semver version to point dist-tag to (e.g. 0.2.17; required for dist-tag-rollback / rollback-and-deprecate)'
+      broken_version:
+        description: 'Faulty semver version whose GitHub Release should be annotated (required for annotate-release)'
         required: false
         type: string
         default: ''
       dist_tag:
-        description: 'npm dist-tag to update (default: latest)'
+        description: 'npm dist-tag to update (default: latest; used by dist-tag-rollback)'
         required: false
         type: string
         default: 'latest'
       reason:
-        description: 'Deprecation notice shown by npm and GitHub Release banner'
+        description: 'Deprecation notice shown in the GitHub Release [!WARNING] banner (required for annotate-release)'
         required: false
         type: string
         default: ''
       dry_run:
-        description: 'Validate metadata/provenance and print planned commands without mutating npm or GitHub Release'
-        required: false
-        type: boolean
-        default: true
-      annotate_github_release:
-        description: 'Prepend a deprecation warning banner to the broken version GitHub Release (never modifies tarball assets)'
+        description: 'Run read-only validation without entering the npm environment or mutating npm/GitHub'
         required: false
         type: boolean
         default: true
@@ -79,11 +76,11 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - name: Fetch main and protected maintenance branches
-        run: |
-          git fetch origin '+refs/heads/main:refs/remotes/origin/main'
-          git fetch origin '+refs/heads/release/*:refs/remotes/origin/release/*' || true
-      - run: node scripts/ci/release-check.mjs --tag "$GITHUB_REF_NAME" --allowed-refs origin/main,origin/release/*
+      - name: Fetch main branch
+        run: git fetch origin '+refs/heads/main:refs/remotes/origin/main'
+      # Keep --allowed-refs restricted to origin/main until a refs/heads/release/*
+      # branch protection ruleset is active. See docs/releasing.md.
+      - run: node scripts/ci/release-check.mjs --tag "$GITHUB_REF_NAME" --allowed-refs origin/main
       - id: meta
         run: |
           version=$(node -p "require('./package.json').version")
@@ -121,8 +118,8 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
-      # Pin a CLI that supports OIDC; do not rely on setup-node's bundled npm.
-      - run: npm install -g npm@11.9.0 --no-audit --no-fund
+      # Pin a CLI that supports OIDC publish and dist-tag (>= 11.21.0); do not rely on setup-node's bundled npm.
+      - run: npm install -g npm@11.21.3 --no-audit --no-fund
       - run: npm ci --no-audit --no-fund
       - run: npm run build && git diff --exit-code -- client/client.js renderer/renderer.js
       - name: Publish ${{ needs.preflight.outputs.version }} as "${{ needs.preflight.outputs.dist-tag }}"
@@ -188,9 +185,31 @@ jobs:
         run: node scripts/ci/registry-release.mjs github-asset
         env:
           GH_TOKEN: ${{ github.token }}
+          DIST_TAG: ${{ needs.preflight.outputs.dist-tag }}
+
+  recover-dry-run:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action == 'dist-tag-rollback' && inputs.dry_run
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Dry-run npm dist-tag rollback validation
+        run: node scripts/ci/registry-release.mjs recover
+        env:
+          RECOVERY_ACTION: ${{ inputs.action }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          DIST_TAG: ${{ inputs.dist_tag }}
+          DRY_RUN: 'true'
+          NODE_AUTH_TOKEN: ''
 
   recover:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action == 'dist-tag-rollback' && !inputs.dry_run
     runs-on: ubuntu-latest
     environment: npm
     permissions:
@@ -203,18 +222,16 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
-      # Pin a CLI that supports OIDC; do not rely on setup-node's bundled npm.
-      - run: npm install -g npm@11.9.0 --no-audit --no-fund
+      # Pin a CLI that supports npm dist-tag OIDC (>= 11.21.0); requires "Allow npm dist-tag" on npmjs.com.
+      - run: npm install -g npm@11.21.3 --no-audit --no-fund
       - run: npm ci --no-audit --no-fund
-      - name: Execute npm OIDC recovery
+      - name: Execute npm OIDC dist-tag rollback
         run: node scripts/ci/registry-release.mjs recover
         env:
           RECOVERY_ACTION: ${{ inputs.action }}
-          BROKEN_VERSION: ${{ inputs.broken_version }}
           TARGET_VERSION: ${{ inputs.target_version }}
           DIST_TAG: ${{ inputs.dist_tag }}
-          DEPRECATION_REASON: ${{ inputs.reason }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          DRY_RUN: 'false'
           # npm Trusted Publishing (OIDC) only; there is no token fallback.
           NODE_AUTH_TOKEN: ''
           NPM_CONFIG_LOGLEVEL: verbose
@@ -222,9 +239,29 @@ jobs:
         if: failure()
         run: grep -h -E 'oidc|/-/npm/v1/oidc' ~/.npm/_logs/*-debug-0.log || echo "no oidc lines in npm debug log"
 
+  annotate-release-dry-run:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action == 'annotate-release' && inputs.dry_run
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Dry-run GitHub Release deprecation banner
+        run: node scripts/ci/registry-release.mjs annotate-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BROKEN_VERSION: ${{ inputs.broken_version }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          DEPRECATION_REASON: ${{ inputs.reason }}
+          DRY_RUN: 'true'
+
   annotate-deprecated-release:
-    needs: recover
-    if: github.event_name == 'workflow_dispatch' && inputs.annotate_github_release && (inputs.action == 'deprecate' || inputs.action == 'rollback-and-deprecate')
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action == 'annotate-release' && !inputs.dry_run
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -242,4 +279,4 @@ jobs:
           BROKEN_VERSION: ${{ inputs.broken_version }}
           TARGET_VERSION: ${{ inputs.target_version }}
           DEPRECATION_REASON: ${{ inputs.reason }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          DRY_RUN: 'false'

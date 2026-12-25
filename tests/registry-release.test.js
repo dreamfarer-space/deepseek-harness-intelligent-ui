@@ -1,6 +1,6 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +13,7 @@ import {
   assertValidDeprecationReason,
   assertValidDistTag,
   assertValidVersion,
+  buildGithubReleaseCreateArgs,
   formatDeprecatedReleaseNotes,
   planOrRunDeprecate,
   planOrRunDistTag,
@@ -22,7 +23,7 @@ import {
   verifyPublished,
   verifyRollbackTarget,
 } from '../scripts/ci/registry-release.mjs'
-import { checkCommitAncestry, parseAllowedRefs } from '../scripts/ci/release-check.mjs'
+import { checkCommitAncestry, isValidMaintenanceRef, parseAllowedRefs, resolveAllowedRefs } from '../scripts/ci/release-check.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const sha512 = (bytes, encoding = 'base64') => createHash('sha512').update(bytes).digest(encoding)
@@ -178,15 +179,31 @@ describe('OIDC rollback, deprecation, and dist-tag drills', () => {
     expect(() => assertValidDeprecationReason('bad')).toThrow(/5 and 500/)
     expect(() => assertValidDeprecationReason('a'.repeat(501))).toThrow(/5 and 500/)
     expect(() => assertValidDeprecationReason('line1\nline2')).toThrow(/control characters/)
+    expect(() => assertValidDeprecationReason('--registry=https://evil.example')).toThrow(/must not start with "-"/)
+    expect(() => assertValidDeprecationReason('  -f forced option')).toThrow(/must not start with "-"/)
+    expect(() => assertValidDeprecationReason('broken <!-- deprecated-release-banner:end --> spoof')).toThrow(/banner markers/)
+    expect(() => assertValidDeprecationReason('broken <!-- deprecated-release-banner:start --> spoof')).toThrow(/banner markers/)
   })
 
-  it('selects publish dist-tag explicitly and for maintenance-branch hotfixes', () => {
+  it('selects publish dist-tag explicitly and passes --latest=false for maintenance-branch GitHub Releases', () => {
     expect(resolvePublishDistTag({ version: '0.2.18', onMain: true, mainVersion: '0.2.18' })).toBe('latest')
     expect(resolvePublishDistTag({ version: '0.3.0-rc.1', onMain: true, mainVersion: '0.3.0-rc.1' })).toBe('next')
     expect(resolvePublishDistTag({ version: '0.2.18', onMain: false, mainVersion: '0.3.0' })).toBe('release-0.2')
     expect(resolvePublishDistTag({ version: '0.2.18', onMain: false, mainVersion: '0.2.17' })).toBe('latest')
     expect(resolvePublishDistTag({ version: '0.2.18', onMain: true, explicitTag: 'lts' })).toBe('lts')
     expect(() => resolvePublishDistTag({ version: '0.2.18', explicitTag: '0.2.18' })).toThrow(/invalid dist-tag/)
+
+    const mainArgs = buildGithubReleaseCreateArgs({ tag: 'v0.2.18', tarball: 'pkg.tgz', version: '0.2.18', distTag: 'latest' })
+    expect(mainArgs).not.toContain('--latest=false')
+    expect(mainArgs).not.toContain('--prerelease')
+
+    const backportArgs = buildGithubReleaseCreateArgs({ tag: 'v0.2.18', tarball: 'pkg.tgz', version: '0.2.18', distTag: 'release-0.2' })
+    expect(backportArgs).toContain('--latest=false')
+    expect(backportArgs).not.toContain('--prerelease')
+
+    const prereleaseArgs = buildGithubReleaseCreateArgs({ tag: 'v0.3.0-rc.1', tarball: 'pkg.tgz', version: '0.3.0-rc.1', distTag: 'next' })
+    expect(prereleaseArgs).toContain('--prerelease')
+    expect(prereleaseArgs).not.toContain('--latest=false')
   })
 
   it('verifies rollback target integrity & provenance and blocks deprecated latest targets', async () => {
@@ -200,11 +217,14 @@ describe('OIDC rollback, deprecation, and dist-tag drills', () => {
     expect(() => verifyRollbackTarget(metadata(bytes), bytes, {}, targetExpected)).toThrow(/no provenance/)
   })
 
-  it('runs a zero-mutation --dry-run dist-tag rollback drill and rejects non-empty NODE_AUTH_TOKEN', async () => {
+  it('runs --dry-run and live dist-tag rollback with --registry before -- and rejects non-empty NODE_AUTH_TOKEN', async () => {
     const bytes = await archive()
-    const runFn = vi.fn()
+    const runFn = vi.fn().mockReturnValue('+latest: deepseek-harness-intelligent-ui@0.2.1')
     const lookupFn = vi.fn().mockResolvedValue(metadata(bytes))
     const fetchFn = vi.fn().mockImplementation((_url, json) => Promise.resolve(json ? evidence(bytes) : bytes))
+    const expectedCmd = [
+      'npm', 'dist-tag', 'add', '--registry', 'https://registry.npmjs.org', '--', `${expected.name}@${expected.version}`, 'latest',
+    ]
 
     const plan = await planOrRunDistTag({
       version: expected.version,
@@ -218,10 +238,22 @@ describe('OIDC rollback, deprecation, and dist-tag drills', () => {
     })
 
     expect(plan.dryRun).toBe(true)
-    expect(plan.command).toEqual([
-      'npm', 'dist-tag', 'add', `${expected.name}@${expected.version}`, 'latest', '--registry', 'https://registry.npmjs.org',
-    ])
+    expect(plan.command).toEqual(expectedCmd)
     expect(runFn).not.toHaveBeenCalled()
+
+    const live = await planOrRunDistTag({
+      version: expected.version,
+      distTag: 'latest',
+      dryRun: false,
+      env: { NODE_AUTH_TOKEN: '' },
+      pkg: samplePkg,
+      lookupFn,
+      fetchFn,
+      runFn,
+    })
+    expect(live.dryRun).toBe(false)
+    expect(runFn).toHaveBeenCalledTimes(1)
+    expect(runFn).toHaveBeenCalledWith('npm', expectedCmd.slice(1))
 
     const nonEmpty = ['synthetic', 'oidc', 'reject'].join('-')
     await expect(planOrRunDistTag({
@@ -236,9 +268,9 @@ describe('OIDC rollback, deprecation, and dist-tag drills', () => {
     })).rejects.toThrow(/NODE_AUTH_TOKEN must be empty/)
   })
 
-  it('runs a zero-mutation --dry-run rollback-and-deprecate drill and guards identical versions', async () => {
+  it('runs OIDC dist-tag-rollback recovery, blocks OIDC deprecate, and hardens local deprecate helper', async () => {
     const bytes = await archive()
-    const runFn = vi.fn()
+    const runFn = vi.fn().mockReturnValue('ok')
     const lookupFn = vi.fn().mockImplementation(spec => {
       if (spec === `${expected.name}@0.2.1`) return Promise.resolve(metadata(bytes))
       if (spec === `${expected.name}@0.2.2`) return Promise.resolve({ name: expected.name, version: '0.2.2' })
@@ -246,12 +278,10 @@ describe('OIDC rollback, deprecation, and dist-tag drills', () => {
     })
     const fetchFn = vi.fn().mockImplementation((_url, json) => Promise.resolve(json ? evidence(bytes) : bytes))
 
-    const result = await planOrRunRecovery({
-      action: 'rollback-and-deprecate',
+    const dryResult = await planOrRunRecovery({
+      action: 'dist-tag-rollback',
       targetVersion: '0.2.1',
-      brokenVersion: '0.2.2',
       distTag: 'latest',
-      reason: 'Regression in 0.2.2; please use 0.2.1',
       dryRun: true,
       env: { NODE_AUTH_TOKEN: '' },
       pkg: samplePkg,
@@ -259,38 +289,64 @@ describe('OIDC rollback, deprecation, and dist-tag drills', () => {
       fetchFn,
       runFn,
     })
-
-    expect(result.dryRun).toBe(true)
-    expect(result.steps).toHaveLength(2)
-    expect(result.steps[0].action).toBe('dist-tag')
-    expect(result.steps[1].action).toBe('deprecate')
+    expect(dryResult.dryRun).toBe(true)
+    expect(dryResult.steps).toHaveLength(1)
+    expect(dryResult.steps[0].action).toBe('dist-tag')
     expect(runFn).not.toHaveBeenCalled()
 
-    await expect(planOrRunRecovery({
-      action: 'rollback-and-deprecate',
+    const liveResult = await planOrRunRecovery({
+      action: 'dist-tag-rollback',
       targetVersion: '0.2.1',
-      brokenVersion: '0.2.1',
-      reason: 'Regression in 0.2.1; please roll back',
-      dryRun: true,
+      distTag: 'latest',
+      dryRun: false,
       env: { NODE_AUTH_TOKEN: '' },
       pkg: samplePkg,
       lookupFn,
       fetchFn,
       runFn,
-    })).rejects.toThrow(/must differ/)
+    })
+    expect(liveResult.dryRun).toBe(false)
+    expect(runFn).toHaveBeenCalledTimes(1)
+
+    for (const unsupported of ['deprecate', 'rollback-and-deprecate']) {
+      await expect(planOrRunRecovery({
+        action: unsupported,
+        targetVersion: '0.2.1',
+        dryRun: true,
+        env: { NODE_AUTH_TOKEN: '' },
+        pkg: samplePkg,
+        lookupFn,
+        fetchFn,
+        runFn,
+      })).rejects.toThrow(/npm deprecate does not support tokenless OIDC/)
+    }
+
+    const depRun = vi.fn().mockReturnValue('deprecated')
+    const depPlan = await planOrRunDeprecate({
+      version: '0.2.2',
+      reason: 'Regression in 0.2.2; please use 0.2.1',
+      dryRun: false,
+      pkg: samplePkg,
+      lookupFn,
+      runFn: depRun,
+    })
+    expect(depPlan.command).toEqual([
+      'npm', 'deprecate', '--registry', 'https://registry.npmjs.org', '--',
+      `${expected.name}@0.2.2`, 'Regression in 0.2.2; please use 0.2.1',
+    ])
+    expect(depRun).toHaveBeenCalledWith('npm', depPlan.command.slice(1))
 
     await expect(planOrRunDeprecate({
       version: '0.2.99',
       reason: 'Missing version should fail closed',
       dryRun: true,
-      env: { NODE_AUTH_TOKEN: '' },
       pkg: samplePkg,
       lookupFn,
-      runFn,
+      runFn: depRun,
     })).rejects.toThrow(/missing on npm/)
   })
 
-  it('prepends an idempotent deprecation warning banner to GitHub Release notes without touching assets', () => {
+  it('annotates GitHub Release notes in dry-run and live modes (writing/cleaning temp file) and handles 404 clearly', () => {
     const original = '### English\n\n#### Fixed\n- Minor fix.'
     const once = formatDeprecatedReleaseNotes(original, {
       version: '0.2.18',
@@ -309,18 +365,86 @@ describe('OIDC rollback, deprecation, and dist-tag drills', () => {
     })
     expect(twice).toBe(once)
 
-    const runFn = vi.fn().mockReturnValue(JSON.stringify({ body: original }))
+    const dryRunFn = vi.fn().mockReturnValue(JSON.stringify({ body: original }))
     const dry = annotateDeprecatedRelease({
       version: '0.2.18',
       reason: 'Regression in 0.2.18; rolled back to 0.2.17',
       targetVersion: '0.2.17',
       dryRun: true,
       repository: 'dreamfarer-space/deepseek-harness-intelligent-ui',
-      runFn,
+      runFn: dryRunFn,
     })
     expect(dry.dryRun).toBe(true)
-    expect(runFn).toHaveBeenCalledTimes(1)
-    expect(runFn).toHaveBeenCalledWith('gh', ['api', 'repos/dreamfarer-space/deepseek-harness-intelligent-ui/releases/tags/v0.2.18'])
+    expect(dryRunFn).toHaveBeenCalledTimes(1)
+    expect(dryRunFn).toHaveBeenCalledWith('gh', ['api', 'repos/dreamfarer-space/deepseek-harness-intelligent-ui/releases/tags/v0.2.18'])
+
+    let observedNotesPath = null
+    let observedNotesContent = null
+    const liveRunFn = vi.fn().mockImplementation((cmd, args) => {
+      if (args[0] === 'api') return JSON.stringify({ body: original })
+      if (args[0] === 'release' && args[1] === 'edit') {
+        expect(args[2]).toBe('v0.2.18')
+        expect(args[3]).toBe('--repo')
+        expect(args[4]).toBe('dreamfarer-space/deepseek-harness-intelligent-ui')
+        expect(args[5]).toBe('--notes-file')
+        observedNotesPath = args[6]
+        observedNotesContent = readFileSync(observedNotesPath, 'utf8')
+        return 'https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/releases/tag/v0.2.18'
+      }
+      throw new Error(`unexpected command: ${cmd} ${args.join(' ')}`)
+    })
+    const live = annotateDeprecatedRelease({
+      version: '0.2.18',
+      reason: 'Regression in 0.2.18; rolled back to 0.2.17',
+      targetVersion: '0.2.17',
+      dryRun: false,
+      repository: 'dreamfarer-space/deepseek-harness-intelligent-ui',
+      runFn: liveRunFn,
+    })
+    expect(live.dryRun).toBe(false)
+    expect(observedNotesContent).toBe(once)
+    expect(observedNotesPath).toBeTruthy()
+    expect(existsSync(observedNotesPath)).toBe(false)
+    expect(existsSync(path.dirname(observedNotesPath))).toBe(false)
+
+    const notFoundRunFn = vi.fn().mockImplementation(() => {
+      const err = new Error('gh: Not Found (HTTP 404)')
+      err.stderr = 'gh: Not Found (HTTP 404)'
+      throw err
+    })
+    expect(() => annotateDeprecatedRelease({
+      version: '0.2.99',
+      reason: 'Missing release should report clear 404 error',
+      dryRun: true,
+      repository: 'dreamfarer-space/deepseek-harness-intelligent-ui',
+      runFn: notFoundRunFn,
+    })).toThrow(/GitHub Release for tag "v0\.2\.99" not found.*HTTP 404/)
+  })
+
+  it('handles CLI boundary errors cleanly without uncaught stack traces', () => {
+    const cliPath = path.join(repoRoot, 'scripts/ci/registry-release.mjs')
+
+    const badBool = spawnSync(process.execPath, [cliPath, 'recover'], {
+      env: { ...process.env, DRY_RUN: 'maybe', NODE_AUTH_TOKEN: '' },
+      encoding: 'utf8',
+    })
+    expect(badBool.status).toBe(1)
+    expect(badBool.stderr).toContain('invalid boolean value: "maybe"')
+    expect(badBool.stderr).not.toContain('at parseBool')
+
+    const badMode = spawnSync(process.execPath, [cliPath, 'unknown-mode'], {
+      env: { ...process.env, DRY_RUN: 'true', NODE_AUTH_TOKEN: '' },
+      encoding: 'utf8',
+    })
+    expect(badMode.status).toBe(1)
+    expect(badMode.stderr).toContain('usage: registry-release.mjs')
+
+    const unsupportedOidcDeprecate = spawnSync(process.execPath, [cliPath, 'recover', '--action', 'deprecate', '--dry-run'], {
+      env: { ...process.env, NODE_AUTH_TOKEN: '' },
+      encoding: 'utf8',
+    })
+    expect(unsupportedOidcDeprecate.status).toBe(1)
+    expect(unsupportedOidcDeprecate.stderr).toContain('npm deprecate does not support tokenless OIDC')
   })
 })
 
@@ -331,7 +455,14 @@ describe('release-check maintenance-branch ancestry guard', () => {
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
 
-  it('accepts commits on origin/main or origin/release/* and fails closed on unreviewed branches', () => {
+  it('enforces strict release/<major>.<minor> naming and fails closed on arbitrary release/* or unreviewed branches', () => {
+    expect(isValidMaintenanceRef('origin/release/0.2')).toBe(true)
+    expect(isValidMaintenanceRef('refs/remotes/origin/release/12.34')).toBe(true)
+    expect(isValidMaintenanceRef('origin/release/temp')).toBe(false)
+    expect(isValidMaintenanceRef('origin/release/0.2.1')).toBe(false)
+    expect(isValidMaintenanceRef('origin/release/0.2-hotfix')).toBe(false)
+    expect(isValidMaintenanceRef('refs/remotes/origin/release/0.2/sub')).toBe(false)
+
     const dir = mkdtempSync(path.join(tmpdir(), 'ui-release-ancestry-'))
     try {
       git(dir, ['init', '-b', 'main'])
@@ -349,6 +480,14 @@ describe('release-check maintenance-branch ancestry guard', () => {
       const hotfixSha = git(dir, ['rev-parse', 'HEAD'])
       git(dir, ['update-ref', 'refs/remotes/origin/release/0.2', hotfixSha])
 
+      // Arbitrary release/temp branch (must be rejected even when origin/release/* is enabled)
+      git(dir, ['checkout', '-b', 'release/temp', mainSha])
+      writeFileSync(path.join(dir, 'file.txt'), 'temp\n')
+      git(dir, ['add', 'file.txt'])
+      git(dir, ['commit', '-m', 'temp'])
+      const tempSha = git(dir, ['rev-parse', 'HEAD'])
+      git(dir, ['update-ref', 'refs/remotes/origin/release/temp', tempSha])
+
       // Unreviewed feature branch
       git(dir, ['checkout', '-b', 'feature/unreviewed', mainSha])
       writeFileSync(path.join(dir, 'file.txt'), 'unreviewed\n')
@@ -360,14 +499,20 @@ describe('release-check maintenance-branch ancestry guard', () => {
       const allowed = parseAllowedRefs(['--allowed-refs', 'origin/main,origin/release/*'])
       expect(allowed).toEqual(['origin/main', 'origin/release/*'])
 
+      const resolved = resolveAllowedRefs(allowed, dir)
+      expect(resolved).toContain('refs/remotes/origin/release/0.2')
+      expect(resolved).not.toContain('refs/remotes/origin/release/temp')
+
       expect(checkCommitAncestry(allowed, { cwd: dir, commit: mainSha }).ok).toBe(true)
       expect(checkCommitAncestry(allowed, { cwd: dir, commit: hotfixSha }).ok).toBe(true)
       expect(checkCommitAncestry(['origin/main'], { cwd: dir, commit: hotfixSha }).ok).toBe(false)
+      expect(checkCommitAncestry(allowed, { cwd: dir, commit: tempSha }).ok).toBe(false)
 
       const rejected = checkCommitAncestry(allowed, { cwd: dir, commit: featureSha })
       expect(rejected.ok).toBe(false)
       expect(rejected.error).toMatch(/not reachable/)
 
+      expect(() => resolveAllowedRefs(['origin/release/temp'], dir)).toThrow(/invalid maintenance branch ref/)
       expect(() => parseAllowedRefs(['--allowed-refs', '--bad'])).toThrow(/requires a non-empty/)
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -376,14 +521,49 @@ describe('release-check maintenance-branch ancestry guard', () => {
 })
 
 describe('release.yml OIDC and injection guardrails', () => {
-  it('never interpolates workflow_dispatch inputs inside run blocks and keeps tokenless OIDC', () => {
+  it('enforces tokenless OIDC, npm@11.21.3, refs/heads/main, dry-run isolation, origin/main default, and zero inputs.* shell interpolation', () => {
     const workflow = readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8')
     expect(workflow).not.toMatch(/\bNPM_TOKEN\b/)
     expect(workflow).toContain("NODE_AUTH_TOKEN: ''")
-    expect(workflow).toContain('npm@11.9.0')
+    expect(workflow).toContain('npm@11.21.3')
+    expect(workflow).not.toContain('npm@11.9.0')
     expect(workflow).toContain('id-token: write')
     expect(workflow).toContain('environment: npm')
     expect(workflow).toContain('workflow_dispatch:')
+    expect(workflow).not.toContain('rollback-and-deprecate')
+    expect(workflow).not.toMatch(/^\s+-\s+deprecate\s*$/m)
+    expect(workflow).toContain('--allowed-refs origin/main\n')
+    expect(workflow).not.toContain('--allowed-refs origin/main,origin/release/*')
+
+    // Parse top-level job blocks under jobs: to verify per-job security boundaries.
+    const jobsMatch = workflow.split(/^jobs:\s*$/m)[1]
+    expect(jobsMatch).toBeTruthy()
+    const jobBlocks = new Map()
+    let currentJob = null
+    for (const line of jobsMatch.split(/\r?\n/)) {
+      const m = /^  ([a-z0-9-]+):\s*$/.exec(line)
+      if (m) {
+        currentJob = m[1]
+        jobBlocks.set(currentJob, [])
+      } else if (currentJob) {
+        jobBlocks.get(currentJob).push(line)
+      }
+    }
+
+    for (const dispatchJob of ['recover-dry-run', 'recover', 'annotate-release-dry-run', 'annotate-deprecated-release']) {
+      const body = jobBlocks.get(dispatchJob)?.join('\n') ?? ''
+      expect(body, `${dispatchJob} must exist`).toBeTruthy()
+      expect(body, `${dispatchJob} must restrict to refs/heads/main`).toContain("github.ref == 'refs/heads/main'")
+    }
+
+    const recoverDryRun = jobBlocks.get('recover-dry-run').join('\n')
+    expect(recoverDryRun).not.toContain('environment: npm')
+    expect(recoverDryRun).not.toContain('id-token: write')
+
+    const annotateDryRun = jobBlocks.get('annotate-release-dry-run').join('\n')
+    expect(annotateDryRun).not.toContain('environment: npm')
+    expect(annotateDryRun).not.toContain('id-token: write')
+    expect(annotateDryRun).not.toContain('contents: write')
 
     // Extract every run: scalar/block and ensure no inputs.* interpolation appears inside shell scripts.
     const lines = workflow.split(/\r?\n/)

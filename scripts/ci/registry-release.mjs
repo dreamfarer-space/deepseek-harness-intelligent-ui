@@ -24,7 +24,7 @@ const DIST_TAG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
 const GIT_SHA_RE = /^[0-9a-f]{40}$/
 const BANNER_START = '<!-- deprecated-release-banner:start -->'
 const BANNER_END = '<!-- deprecated-release-banner:end -->'
-const VALID_RECOVERY_ACTIONS = new Set(['dist-tag-rollback', 'deprecate', 'rollback-and-deprecate'])
+const VALID_RECOVERY_ACTIONS = new Set(['dist-tag-rollback'])
 
 const digest = (data, algorithm = 'sha512', encoding = 'base64') => createHash(algorithm).update(data).digest(encoding)
 const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
@@ -63,8 +63,14 @@ export function assertValidDeprecationReason(reason) {
   if (trimmed.length < 5 || trimmed.length > 500) {
     throw new Error('deprecation reason must be between 5 and 500 characters')
   }
+  if (trimmed.startsWith('-')) {
+    throw new Error('deprecation reason must not start with "-"')
+  }
   if (/[\x00-\x1f\x7f]/.test(trimmed)) {
     throw new Error('deprecation reason must not contain control characters')
+  }
+  if (trimmed.includes(BANNER_START) || trimmed.includes(BANNER_END)) {
+    throw new Error('deprecation reason must not contain release banner markers')
   }
   return trimmed
 }
@@ -202,7 +208,7 @@ async function get(url, json = true) {
 }
 
 function lookup(spec) {
-  try { return JSON.parse(run('npm', ['view', spec, '--json', '--registry', registry, '--fetch-retries=0'])) }
+  try { return JSON.parse(run('npm', ['view', '--json', '--registry', registry, '--fetch-retries=0', '--', spec])) }
   catch (error) {
     let code
     try { code = JSON.parse(String(error.stdout)).error?.code } catch { /* not a registry error */ }
@@ -243,7 +249,7 @@ export async function planOrRunDistTag({
     distTag: validTag,
   }
   verifyRollbackTarget(metadata, bytes, provenance, expected)
-  const args = ['dist-tag', 'add', spec, validTag, '--registry', registry]
+  const args = ['dist-tag', 'add', '--registry', registry, '--', spec, validTag]
   if (dryRun) {
     console.log(`[dry-run] verified ${spec} (${metadata.gitHead}); would run: npm ${args.join(' ')}`)
     return { action: 'dist-tag', dryRun: true, spec, distTag: validTag, gitHead: metadata.gitHead, command: ['npm', ...args] }
@@ -252,22 +258,21 @@ export async function planOrRunDistTag({
   return { action: 'dist-tag', dryRun: false, spec, distTag: validTag, gitHead: metadata.gitHead, command: ['npm', ...args] }
 }
 
+/** Local interactive 2FA helper: npm deprecate does not support OIDC token exchange. */
 export async function planOrRunDeprecate({
   version,
   reason,
   dryRun = false,
-  env = process.env,
   pkg = readPackageJson(),
   lookupFn = lookup,
   runFn = run,
 } = {}) {
-  assertTokenlessOidcEnv(env)
   const validVersion = assertValidVersion(version, 'broken version')
   const validReason = assertValidDeprecationReason(reason)
   const spec = `${pkg.name}@${validVersion}`
   const metadata = await lookupFn(spec)
   if (!metadata) throw new Error(`version ${spec} is missing on npm`)
-  const args = ['deprecate', spec, validReason, '--registry', registry]
+  const args = ['deprecate', '--registry', registry, '--', spec, validReason]
   if (dryRun) {
     console.log(`[dry-run] verified ${spec} exists; would run: npm ${args.join(' ')}`)
     return { action: 'deprecate', dryRun: true, spec, reason: validReason, command: ['npm', ...args] }
@@ -278,10 +283,8 @@ export async function planOrRunDeprecate({
 
 export async function planOrRunRecovery({
   action,
-  brokenVersion,
   targetVersion,
   distTag = 'latest',
-  reason,
   dryRun = false,
   env = process.env,
   pkg = readPackageJson(),
@@ -290,23 +293,15 @@ export async function planOrRunRecovery({
   runFn = run,
 } = {}) {
   assertTokenlessOidcEnv(env)
+  if (action === 'deprecate' || action === 'rollback-and-deprecate') {
+    throw new Error('npm deprecate does not support tokenless OIDC; run "npm deprecate" locally with interactive 2FA and then run "annotate-release" to update GitHub Release notes')
+  }
   if (!VALID_RECOVERY_ACTIONS.has(action)) {
     throw new Error(`invalid recovery action "${String(action ?? '')}"; expected one of: ${[...VALID_RECOVERY_ACTIONS].join(', ')}`)
   }
-  const steps = []
-  if (action === 'rollback-and-deprecate') {
-    const validTarget = assertValidVersion(targetVersion, 'target version')
-    const validBroken = assertValidVersion(brokenVersion, 'broken version')
-    if (validTarget === validBroken) {
-      throw new Error(`target version and broken version must differ (${validTarget})`)
-    }
-    steps.push(await planOrRunDistTag({ version: validTarget, distTag, dryRun, env, pkg, lookupFn, fetchFn, runFn }))
-    steps.push(await planOrRunDeprecate({ version: validBroken, reason, dryRun, env, pkg, lookupFn, runFn }))
-  } else if (action === 'dist-tag-rollback') {
-    steps.push(await planOrRunDistTag({ version: targetVersion, distTag, dryRun, env, pkg, lookupFn, fetchFn, runFn }))
-  } else if (action === 'deprecate') {
-    steps.push(await planOrRunDeprecate({ version: brokenVersion, reason, dryRun, env, pkg, lookupFn, runFn }))
-  }
+  const steps = [
+    await planOrRunDistTag({ version: targetVersion, distTag, dryRun, env, pkg, lookupFn, fetchFn, runFn }),
+  ]
   return { action, dryRun, steps }
 }
 
@@ -325,7 +320,16 @@ export function annotateDeprecatedRelease({
     throw new Error(`invalid GITHUB_REPOSITORY: "${String(repository ?? '')}"`)
   }
   const tag = `v${validVersion}`
-  const release = JSON.parse(runFn('gh', ['api', `repos/${repository}/releases/tags/${tag}`]))
+  let release
+  try {
+    release = JSON.parse(runFn('gh', ['api', `repos/${repository}/releases/tags/${tag}`]))
+  } catch (error) {
+    const details = `${String(error?.stderr ?? '')}\n${String(error?.message ?? '')}`
+    if (/HTTP 404|Not Found/i.test(details)) {
+      throw new Error(`GitHub Release for tag "${tag}" not found in ${repository} (HTTP 404); verify the version tag or create the release first`)
+    }
+    throw error
+  }
   const notes = formatDeprecatedReleaseNotes(release.body ?? '', {
     version: validVersion,
     reason: validReason,
@@ -339,7 +343,7 @@ export function annotateDeprecatedRelease({
   try {
     const notesFile = path.join(dir, 'release-notes.md')
     writeFileSync(notesFile, notes, 'utf8')
-    console.log(runFn('gh', ['release', 'edit', tag, '--notes-file', notesFile]))
+    console.log(runFn('gh', ['release', 'edit', tag, '--repo', repository, '--notes-file', notesFile]))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -405,7 +409,18 @@ async function registryPackage(mode, { distTag } = {}) {
   } finally { rmSync(packDir, { recursive: true, force: true }) }
 }
 
-function githubAsset() {
+export function buildGithubReleaseCreateArgs({ tag, tarball, version, distTag } = {}) {
+  const validVersion = assertValidVersion(version, 'version')
+  const args = ['release', 'create', tag, tarball, '--title', tag, '--notes-file', 'release-notes.md', '--verify-tag']
+  if (semver.prerelease(validVersion)) {
+    args.push('--prerelease')
+  } else if (distTag !== undefined && distTag !== '' && assertValidDistTag(distTag) !== 'latest') {
+    args.push('--latest=false')
+  }
+  return args
+}
+
+function githubAsset({ distTag } = {}) {
   const pkg = readPackageJson()
   const tag = `v${pkg.version}`
   const tarball = process.env.TARBALL
@@ -415,8 +430,7 @@ function githubAsset() {
   try { release = JSON.parse(run('gh', ['api', `repos/${process.env.GITHUB_REPOSITORY}/releases/tags/${tag}`])) }
   catch (error) { if (!/HTTP 404/.test(String(error.stderr))) throw error }
   if (!release) {
-    const args = ['release', 'create', tag, tarball, '--title', tag, '--notes-file', 'release-notes.md', '--verify-tag']
-    if (semver.prerelease(pkg.version)) args.push('--prerelease')
+    const args = buildGithubReleaseCreateArgs({ tag, tarball, version: pkg.version, distTag })
     console.log(run('gh', args))
     return
   }
@@ -451,13 +465,14 @@ function parseBool(value, fallback = false) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const mode = process.argv[2]
   const rest = process.argv.slice(3)
-  const dryRun = rest.includes('--dry-run') || parseBool(process.env.DRY_RUN, false)
   try {
+    const dryRun = rest.includes('--dry-run') || parseBool(process.env.DRY_RUN, false)
     if (mode === 'publish' || mode === 'verify') {
       const distTag = parseCliFlag(rest, '--dist-tag') ?? process.env.DIST_TAG
       await registryPackage(mode, { distTag })
     } else if (mode === 'github-asset') {
-      githubAsset()
+      const distTag = parseCliFlag(rest, '--dist-tag') ?? (process.env.DIST_TAG || undefined)
+      githubAsset({ distTag })
     } else if (mode === 'dist-tag') {
       await planOrRunDistTag({
         version: parseCliFlag(rest, '--version') ?? process.env.TARGET_VERSION,
@@ -473,10 +488,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     } else if (mode === 'recover') {
       await planOrRunRecovery({
         action: parseCliFlag(rest, '--action') ?? process.env.RECOVERY_ACTION,
-        brokenVersion: parseCliFlag(rest, '--broken-version') ?? process.env.BROKEN_VERSION,
         targetVersion: parseCliFlag(rest, '--target-version') ?? process.env.TARGET_VERSION,
         distTag: parseCliFlag(rest, '--dist-tag') ?? (process.env.DIST_TAG || 'latest'),
-        reason: parseCliFlag(rest, '--reason') ?? process.env.DEPRECATION_REASON,
         dryRun,
       })
     } else if (mode === 'annotate-release') {

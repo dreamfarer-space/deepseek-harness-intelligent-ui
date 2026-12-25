@@ -14,6 +14,14 @@ import semver from 'semver'
 import { execFileSync } from 'node:child_process'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const MAINTENANCE_PREFIX_RE = /(?:^|\/)release\//
+const FULL_MAINTENANCE_REF_RE = /^refs\/(?:remotes\/[^/]+|heads)\/release\/\d+\.\d+$/
+const SHORT_MAINTENANCE_REF_RE = /^(?:[^/]+\/)?release\/\d+\.\d+$/
+
+export function isValidMaintenanceRef(ref) {
+  if (typeof ref !== 'string') return false
+  return ref.startsWith('refs/') ? FULL_MAINTENANCE_REF_RE.test(ref) : SHORT_MAINTENANCE_REF_RE.test(ref)
+}
 
 export function parseAllowedRefs(argv = process.argv.slice(2)) {
   const refs = []
@@ -44,6 +52,7 @@ export function resolveAllowedRefs(patterns, cwd = root) {
     if (!pattern || pattern.startsWith('-')) throw new Error(`invalid allowed ref pattern: ${pattern}`)
     if (/[*?[\]]/.test(pattern)) {
       const refPattern = pattern.startsWith('refs/') ? pattern : `refs/remotes/${pattern}`
+      const enforceMaintenanceNaming = MAINTENANCE_PREFIX_RE.test(pattern)
       const out = execFileSync('git', ['for-each-ref', '--format=%(refname)', refPattern], {
         cwd,
         encoding: 'utf8',
@@ -51,9 +60,14 @@ export function resolveAllowedRefs(patterns, cwd = root) {
       })
       for (const line of out.split(/\r?\n/)) {
         const ref = line.trim()
-        if (ref) resolved.push(ref)
+        if (!ref) continue
+        if (enforceMaintenanceNaming && !FULL_MAINTENANCE_REF_RE.test(ref)) continue
+        resolved.push(ref)
       }
     } else {
+      if (MAINTENANCE_PREFIX_RE.test(pattern) && !isValidMaintenanceRef(pattern)) {
+        throw new Error(`invalid maintenance branch ref "${pattern}": expected release/<major>.<minor>`)
+      }
       resolved.push(pattern)
     }
   }
