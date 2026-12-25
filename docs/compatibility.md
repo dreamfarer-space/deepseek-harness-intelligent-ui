@@ -4,7 +4,7 @@
 
 | Plugin | DeepSeek Harness (`@deepseek-ai/dsh`) | Node.js | OS |
 |---|---|---|---|
-| ≥ 0.2.19 (unreleased) | `>=0.1.7-rc.1 <0.5.0-0` (0.1.7 – 0.4.x, prereleases included) | ≥ 22.13 for the plugin; DSH 0.2.2 – 0.2.3-alpha.1 requires `>=24.9.0`; DSH ≥ 0.2.3-alpha.2 / 0.3.0 / 0.4.0 requires `^24.22.3 \|\| >=26.13.1` | Windows, Linux, macOS |
+| ≥ 0.2.19 | `>=0.1.7-rc.1 <0.5.0-0` (0.1.7 – 0.4.x, prereleases included) | ≥ 22.13 for the plugin; DSH 0.2.2 – 0.2.3-alpha.1 requires `>=24.9.0`; DSH ≥ 0.2.3-alpha.2 / 0.3.0 / 0.4.0 requires `^24.22.3 \|\| >=26.13.1` | Windows, Linux, macOS |
 | 0.2.18 | `>=0.1.7-rc.1 <0.4.0-0` (0.1.7 – 0.3.x, prereleases included) | ≥ 22.13 for the plugin; DSH 0.2.2 – 0.2.3-alpha.1 requires `>=24.9.0`; DSH ≥ 0.2.3-alpha.2 / 0.3.0 requires `^24.22.3 \|\| >=26.13.1` | Windows, Linux, macOS |
 | 0.2.0 – 0.2.17 | `>=0.1.7-rc.1 <0.3.0-0` (0.1.7 – 0.2.x, prereleases included) | ≥ 22.13 for the plugin; DSH ≥ 0.2.2 requires `>=24.9.0` | Windows, Linux, macOS |
 | 0.1.0 | `0.2.0-rc.1` only (installed from a checkout as `dsh-intelligent-ui`) | ≥ 22.13 | Windows |

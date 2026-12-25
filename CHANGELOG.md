@@ -4,6 +4,60 @@ All notable changes to this project are documented here. Each `## [<version>]` s
 
 ## [Unreleased]
 
+## [0.2.19]
+
+### English
+
+#### Added
+
+- DeepSeek Harness `0.4.x` compatibility: widened `@deepseek-ai/dsh` and `@deepseek-ai/dsh-llm` peer ranges to `<0.5.0-0` (including `0.4.0`–`0.4.2` prereleases) and `@deepseek-ai/cordis` to cover `4.2.2` prereleases, added `0.4.0-alpha.1` to `TESTED_DSH_VERSIONS`, and verified install smoke, browser E2E, and extension E2E on `0.4.0-alpha.1` (#145).
+- Self-contained TypeScript declarations (`.d.ts`) for all 6 public package exports (`.`, `./client`, `./renderer/renderer.js`, `./controlled`, `./portable`, `./catalog`) that compile under strict `tsc` (`NodeNext` and `Bundler`) without `@types/react` or `@deepseek-ai/cordis` (#139).
+- `BlueprintFrame` and inline `BlueprintSlot` streaming placeholder UI across `ui_render`, `ui_compose`, `ui_render_widget`, and the standalone portable renderer to keep layout stable while nodes arrive (#138).
+- Lossless `lenientValidation` normalization (case-insensitive schema enum matching and pure-numeric string coercion) paired with deep prototype-pollution and URL security pre-validation (#136).
+- Tokenless OIDC recovery workflows in `.github/workflows/release.yml` pinned to `npm@11.21.3`: isolated read-only dry-run and live `dist-tag-rollback` plus `annotate-release` jobs restricted to `refs/heads/main`, `--latest=false` handling for maintenance backports, and strict `release/<major>.<minor>` ancestry validation in `scripts/ci/release-check.mjs` (#141).
+- Evaluation suite guardrails: enforced default `dev` split with cross-split merge and leakage blocking (#137), added inline numeric datasets and value-fidelity assertions (`ASSERTION_VERSION = 10`) for `B1`, `B3`, and `D2` (#143), and added the A2UI Route A architecture roadmap RFC in `docs/rfc-a2ui-route-a-roadmap.md` (#135).
+
+#### Changed
+
+- Decoupled catalog schemas (`src/catalog/schema.js`), runtime validation (`src/catalog/validator.js`), host bridge components (`client-src/catalog/host-components.tsx`), declarative `BUILTIN_RENDERERS`, and shared `client-src/catalog/surface.ts` assembly while preserving all 16 public catalog exports and reducing `client/client.js` and `renderer/renderer.js` bundle sizes via tree-shaking (#140).
+- Decoupled settled historical UI replay reconstruction from live feature flags and volatile limits (`enableWidget`, `enableCompose`, `maxWidgetBytes`, `lenientValidation`) with an incremented projection `stateVersion` so previously settled UIs remain patchable after policy tightening (#133).
+- Updated development dependencies (`@types/react` 19.3.4, `puppeteer-core` 26.3.0, `tar` 8.1.12, `typescript` 7.1.2, `vitest` 5.1.2) and migrated `scripts/ci/registry-release.mjs` archive verification to `tar` v8 `entries()` (#146).
+
+#### Fixed
+
+- Enforced fail-closed `PENDING_POLICY` before tool results settle and gated final widget execution until Host `meta.policy` resolves (#127).
+- Hardened widget HTML streaming sanitization, validation, byte accounting, and portable event projection against nested-tag recombination and non-whitespace inline event attribute bypasses (#131).
+- Hardened `src/redact.js` and `bin/cli.mjs diagnose` to scrub colonless URI userinfo tokens, quoted special-character secret assignments, prefixed secret keys, high-entropy URL path tokens, and `mapTileUrl` path segments (`[redacted-path]`) with fail-closed zero-leak verification (#142).
+- Passed `workflow_dispatch` inputs through step `env:` variables in `.github/workflows/real-model-eval.yml` to eliminate shell interpolation injection (#130).
+- Downgraded DSH and Node.js version gate failures to warnings during `npx deepseek-harness-intelligent-ui uninstall` so users can remove the plugin after host version changes (#128).
+- Hardened offline anti-hallucination honesty assertions and `F4b` table area verification (#129), and derived `genai-quality-routing` Stitch Loop status from offline guardrails and Vitest report availability instead of API key presence (#132).
+
+### 中文
+
+#### 新增
+
+- 兼容 DeepSeek Harness `0.4.x`：将 `@deepseek-ai/dsh` 与 `@deepseek-ai/dsh-llm` peer 范围放宽至 `<0.5.0-0`（含 `0.4.0`–`0.4.2` 预发布版本）、`@deepseek-ai/cordis` 覆盖 `4.2.2` 预发布版本，在 `TESTED_DSH_VERSIONS` 中收录 `0.4.0-alpha.1` 并完成安装冒烟、浏览器 E2E 与外部组件扩展 E2E 实测验证 (#145)。
+- 为全部 6 个公开包导出（`.`、`./client`、`./renderer/renderer.js`、`./controlled`、`./portable`、`./catalog`）提供自包含 TypeScript 声明文件（`.d.ts`），在严格 `tsc`（`NodeNext` 与 `Bundler`）下无需额外安装 `@types/react` 或 `@deepseek-ai/cordis` 即可编译 (#139)。
+- 新增流式占位框架 `BlueprintFrame` 与行内占位槽 `BlueprintSlot`，覆盖 `ui_render`、`ui_compose`、`ui_render_widget` 与独立便携渲染器，减少流式生成与部分到达阶段的布局抖动 (#138)。
+- 在 `lenientValidation` 模式下新增严格无损归一化（Schema 枚举大小写不敏感匹配与纯数字字符串归一化）及深层原型污染与 URL 安全前置校验 (#136)。
+- 在 `.github/workflows/release.yml` 中补齐基于无令牌 OIDC（锁定 `npm@11.21.3`）的发布恢复能力：限定 `refs/heads/main` 触发、拆分无 `npm` 环境权限的只读预演与正式 `dist-tag-rollback` / `annotate-release` 作业、维护分支回溯发版自动附加 `--latest=false`，并在 `scripts/ci/release-check.mjs` 中支持严格校验 `release/<major>.<minor>` 祖先 (#141)。
+- 评测套件加固：强制默认 `dev` 划分并拦截跨划分混用与泄漏 (#137)，为核心场景 `B1`、`B3`、`D2` 补充内联数值数据集与数值保真断言（`ASSERTION_VERSION = 10`）(#143)，并新增 A2UI Route A 架构演进 RFC 与分阶段路线图 `docs/rfc-a2ui-route-a-roadmap.md` (#135)。
+
+#### 变更
+
+- 解耦 Catalog 静态 Schema（`src/catalog/schema.js`）、运行期校验器（`src/catalog/validator.js`）、宿主桥接组件（`client-src/catalog/host-components.tsx`）、声明式 `BUILTIN_RENDERERS` 注册表与共享装配模块 `client-src/catalog/surface.ts`，完整保留全部 16 个公开导出并通过 tree-shaking 缩小 `client/client.js` 与 `renderer/renderer.js` 产物体积 (#140)。
+- 将历史已生效 UI 回放重建与实时策略开关及易变限额（`enableWidget`、`enableCompose`、`maxWidgetBytes`、`lenientValidation`）解耦，并递增投影 `stateVersion`，确保收紧运行策略后既有历史 UI 仍可正常执行 `ui_patch` (#133)。
+- 升级开发依赖（`@types/react` 19.3.4、`puppeteer-core` 26.3.0、`tar` 8.1.12、`typescript` 7.1.2、`vitest` 5.1.2），并将 `scripts/ci/registry-release.mjs` 归档校验迁移至 `tar` v8 的 `entries()` 接口 (#146)。
+
+#### 修复
+
+- 强化工具结果就绪前的 fail-closed 策略门禁（`PENDING_POLICY`），在宿主 `meta.policy` 结算前阻断最终 Widget 脚本执行 (#127)。
+- 加固 Widget HTML 流式预览清洗、服务端校验、体积统计与便携事件投影，封堵嵌套标签重组及非空白分隔符内联事件属性绕过 (#131)。
+- 加固 `src/redact.js` 与 `bin/cli.mjs diagnose`，支持脱敏无冒号 URI 凭据、引号包裹含特殊字符密钥、带前缀敏感键名、URL 路径高熵令牌及 `mapTileUrl` 路径段（`[redacted-path]`），并保持零泄露 fail-closed 校验 (#142)。
+- 将 `.github/workflows/real-model-eval.yml` 中的 `workflow_dispatch` 输入统一通过步骤 `env:` 传递，消除 shell 插值注入风险 (#130)。
+- 将 `npx deepseek-harness-intelligent-ui uninstall` 期间的 DSH 与 Node.js 版本兼容检查降级为警告，确保宿主升级后仍可顺利卸载插件 (#128)。
+- 加固离线反幻觉诚实性断言与 `F4b` 表格面积校验 (#129)，并改为依据离线护栏与 Vitest 报告可用性推导 `genai-quality-routing` Stitch Loop 状态而非依赖 API Key (#132)。
+
 ## [0.2.18]
 
 ### English
@@ -358,7 +412,9 @@ All notable changes to this project are documented here. Each `## [<version>]` s
   - The declarative component catalog (`ui_render`) and sandboxed streaming HTML widgets (`ui_render_widget`).
   - The `/ui` command and the guidance system-prompt section.
 
-[Unreleased]: https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/compare/v0.2.17...HEAD
+[Unreleased]: https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/compare/v0.2.19...HEAD
+[0.2.19]: https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/compare/v0.2.18...v0.2.19
+[0.2.18]: https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/compare/v0.2.17...v0.2.18
 [0.2.17]: https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/compare/v0.2.16...v0.2.17
 [0.2.16]: https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/compare/v0.2.15...v0.2.16
 [0.2.15]: https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/compare/v0.2.14...v0.2.15
