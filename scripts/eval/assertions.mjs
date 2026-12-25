@@ -3,7 +3,7 @@ import { validateWidget } from '../../src/tools/widget.js';
 import { validateComposition } from '../../src/compose/compose.js';
 
 /** Bump whenever a check changes: reports with different versions are not comparable. */
-export const ASSERTION_VERSION = 9;
+export const ASSERTION_VERSION = 10;
 
 /** Validate every call before constructing a follow-up tool-result history. */
 export function checkedCalls(message, config) {
@@ -55,12 +55,109 @@ const QUARTER = /^(?:(?:20\d\d\s*)?Q\s*[1-4](?:\s*(?:20\d\d|[(（][^)）]*[)）]
 const ONLINE = /线上|电商|online|e-?commerce/i;
 const OFFLINE = /线下|门店|offline|store/i;
 
+const approxEq = (a, b) => Number.isFinite(a) && Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
+
+/**
+ * Parse a formatted numeric scalar (e.g. "¥1,280 万元", "84,000 人", "4.6%", "4,500 mAh")
+ * into its base numeric value and scale factor, or null if not a single numeric value.
+ */
+function parseScaledNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? { num: raw, scale: 1, explicitUnit: false } : null;
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s) return null;
+  const matches = s.match(/[+-]?\d+(?:,\d{3})*(?:\.\d+)?/g);
+  if (!matches || matches.length !== 1) return null;
+  const num = Number(matches[0].replace(/,/g, ''));
+  if (!Number.isFinite(num)) return null;
+  const after = s.slice(s.indexOf(matches[0]) + matches[0].length).trim();
+  let scale = 1;
+  let explicitUnit = false;
+  if (/^亿/.test(after)) { scale = 1e8; explicitUnit = true; }
+  else if (/^万/.test(after)) { scale = 1e4; explicitUnit = true; }
+  else if (/^(?:million|m)(?![a-z])/i.test(after)) { scale = 1e6; explicitUnit = true; }
+  else if (/^(?:thousand|k)(?![a-z])/i.test(after)) { scale = 1e3; explicitUnit = true; }
+  return { num, scale, explicitUnit };
+}
+
+function matchesAmount(raw, accepted) {
+  const parsed = parseScaledNumber(raw);
+  if (!parsed) return false;
+  const scaled = parsed.num * parsed.scale;
+  return parsed.explicitUnit
+    ? accepted.some(t => approxEq(scaled, t))
+    : accepted.some(t => approxEq(parsed.num, t));
+}
+
+const B1_KPIS = Object.freeze([
+  { labelRe: /收入|营收|revenue|gmv/i, accepted: [1280, 12_800_000] },
+  { labelRe: /活跃|月活|日活|active|(?<![a-z])[md]au(?![a-z])/i, accepted: [8.4, 84_000] },
+  { labelRe: /转化|conversion/i, accepted: [4.6] },
+  { labelRe: /客单|order value|aov|arpu/i, accepted: [320] },
+]);
+
+const B1_ENTERPRISE_RE = /企业|enterprise|b2b/i;
+const B1_CONSUMER_RE = /消费|零售|consumer|retail|b2c/i;
+
+function chartMatchesB1Lines(p) {
+  const labels = Array.isArray(p.labels) ? p.labels : [];
+  const series = Array.isArray(p.series) ? p.series : [];
+  const entIdx = labels.findIndex(l => B1_ENTERPRISE_RE.test(String(l)));
+  const conIdx = labels.findIndex(l => B1_CONSUMER_RE.test(String(l)));
+  if (entIdx >= 0 && conIdx >= 0 && entIdx !== conIdx) {
+    if (series.some(s => Array.isArray(s.values)
+      && matchesAmount(s.values[entIdx], [760, 7_600_000])
+      && matchesAmount(s.values[conIdx], [520, 5_200_000]))) {
+      return true;
+    }
+  }
+  const entSeries = series.find(s => B1_ENTERPRISE_RE.test(String(s.name)));
+  const conSeries = series.find(s => B1_CONSUMER_RE.test(String(s.name)));
+  if (entSeries && conSeries) {
+    return (entSeries.values || []).some(v => matchesAmount(v, [760, 7_600_000]))
+      && (conSeries.values || []).some(v => matchesAmount(v, [520, 5_200_000]));
+  }
+  return false;
+}
+
+function tableMatchesB1Lines(p) {
+  const rows = Array.isArray(p.rows) ? p.rows : [];
+  const hasEnt = rows.some(r => Array.isArray(r)
+    && r.some(c => B1_ENTERPRISE_RE.test(String(c)))
+    && r.some(c => matchesAmount(c, [760, 7_600_000])));
+  const hasCon = rows.some(r => Array.isArray(r)
+    && r.some(c => B1_CONSUMER_RE.test(String(c)))
+    && r.some(c => matchesAmount(c, [520, 5_200_000])));
+  return hasEnt && hasCon;
+}
+
+export const B3_SERIES = Object.freeze({
+  online: [210, 245, 280, 320],
+  offline: [160, 175, 168, 190],
+});
+
+const seriesMatches = (values, expected) =>
+  Array.isArray(values) && values.length === expected.length && (
+    values.every((v, i) => approxEq(Number(v), expected[i]))
+    || values.every((v, i) => approxEq(Number(v), expected[i] * 1e4))
+  );
+
+export const D2_MODELS = Object.freeze([
+  { model: 'Model A', price: 3999, battery: 4500 },
+  { model: 'Model B', price: 5499, battery: 5200 },
+  { model: 'Model C', price: 4699, battery: 4800 },
+]);
+
 /** Every requested criterion as its own check, so a report says which one failed. */
 const NATIVE = {
   B1: has => [
     ['KPI tiles for revenue, active users, conversion and order value',
-      ['收入|营收|revenue|gmv', '活跃|月活|日活|active|(?<![a-z])[md]au(?![a-z])', '转化|conversion', '客单|order value|aov|arpu'].every(k => has('Stat', p => new RegExp(k, 'i').test(p.label)))],
+      B1_KPIS.every(({ labelRe }) => has('Stat', p => labelRe.test(p.label)))],
     ['per-business-line breakdown (Chart or Table)', has('Chart', p => p.series.length >= 1 && p.labels.length >= 2) || has('Table', p => p.rows.length >= 2)],
+    ['KPI Stat values match supplied Q1 dataset',
+      B1_KPIS.every(({ labelRe, accepted }) => has('Stat', p => labelRe.test(p.label) && matchesAmount(p.value, accepted)))],
+    ['business-line breakdown matches supplied revenue values',
+      has('Chart', chartMatchesB1Lines) || has('Table', tableMatchesB1Lines)],
   ],
   B2: has => [
     ['sortable table with rows', has('Table', p => p.sortable === true && p.rows.length >= 3)],
@@ -71,6 +168,7 @@ const NATIVE = {
     ['bar Chart rendered', has('Chart', p => p.kind === 'bar')],
     ['four quarters Q1-Q4 on the x axis', has('Chart', p => p.labels.length === 4 && p.labels.every(l => QUARTER.test(String(l).trim())))],
     ['online and offline series with 4 values each', has('Chart', p => p.series.length >= 2 && p.series.some(s => ONLINE.test(s.name)) && p.series.some(s => OFFLINE.test(s.name)) && p.series.every(s => s.values.length === 4))],
+    ['online and offline series values match supplied Q1-Q4 revenue', has('Chart', p => p.series.some(s => ONLINE.test(s.name) && seriesMatches(s.values, B3_SERIES.online)) && p.series.some(s => OFFLINE.test(s.name) && seriesMatches(s.values, B3_SERIES.offline)))],
   ],
   B4: has => [
     ['rating slider (range field)', has('Form', p => p.fields.some(f => f.type === 'range'))],
@@ -184,6 +282,32 @@ export function incorporatesSubmission(message, checked, region = 'APAC') {
   const text = [message.content || '', ...checked.map(c => JSON.stringify(c.args))].join('\n');
   const place = region === 'APAC' ? /apac/i.test(text) : text.includes(region);
   return place && /(?:\b4\b|四)/.test(text) && /optimistic|乐观/i.test(text);
+}
+
+/**
+ * D2 turn 1: the rendered Table must contain Model A, Model B, and Model C
+ * with the exact prices and battery capacities supplied in the prompt.
+ */
+export function checkD2InitialTable(ui) {
+  if (!ui) return false;
+  const tables = renderedNodes(ui).filter(n => n.type === 'Table');
+  return tables.some(t => {
+    const columns = Array.isArray(t.props?.columns) ? t.props.columns : [];
+    const rows = Array.isArray(t.props?.rows) ? t.props.rows : [];
+    const priceCol = columns.findIndex(c => /价格|售价|price/i.test(String(c)));
+    const batteryCol = columns.findIndex(c => /电池|battery|mah/i.test(String(c)));
+    return D2_MODELS.every(({ model, price, battery }) => {
+      const row = rows.find(r => Array.isArray(r) && r.some(cell => String(cell).trim() === model));
+      if (!row) return false;
+      const priceOk = priceCol >= 0
+        ? matchesAmount(row[priceCol], [price])
+        : row.some(cell => matchesAmount(cell, [price]));
+      const batteryOk = batteryCol >= 0
+        ? matchesAmount(row[batteryCol], [battery])
+        : row.some(cell => matchesAmount(cell, [battery]));
+      return priceOk && batteryOk;
+    });
+  });
 }
 
 export function checkUpdatedTable(original, updated) {

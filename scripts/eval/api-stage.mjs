@@ -9,7 +9,7 @@ import { Conversation } from './conversation.mjs'
 import { ROUTING_SCENARIOS } from './routing.mjs'
 import { createDistractorTools, EXTENDED_API_SCENARIOS } from './extended-scenarios.mjs'
 import { COMPOSE, lastWidget, PATCH, RENDER, scoreTurn, touched, WIDGET } from './scoring.mjs'
-import { chartsOf, checkChartEdits, checkUpdatedTable, composeChecks, composedProse, composedTrees, compositionInterleaves, fillForecastForm, incorporatesSubmission, nativeChecks, renderedNodes, widgetChecks } from './assertions.mjs'
+import { chartsOf, checkChartEdits, checkD2InitialTable, checkUpdatedTable, composeChecks, composedProse, composedTrees, compositionInterleaves, fillForecastForm, incorporatesSubmission, nativeChecks, renderedNodes, widgetChecks } from './assertions.mjs'
 
 export const API_SCENARIOS = [
   ...[
@@ -25,9 +25,9 @@ export const API_SCENARIOS = [
     },
   })),
   ...[
-    ['B1', 'chart-table', 'Dashboard', '帮我生成一个2026年Q1公司业务运营监控看板，包含总收入、活跃用户、转化率、客单价等核心指标，并按不同业务线展示数据。'],
+    ['B1', 'chart-table', 'Dashboard', '帮我生成一个2026年Q1公司业务运营监控看板，包含总收入、活跃用户、转化率、客单价等核心指标，并按不同业务线展示数据。数据如下：Q1 总收入 1280 万元、活跃用户 8.4 万人、转化率 4.6%、客单价 320 元；业务线拆分：企业服务收入 760 万元（活跃用户 2.6 万人），消费零售收入 520 万元（活跃用户 5.8 万人）。'],
     ['B2', 'chart-table', 'Sortable table', '请列出一份主流新能源汽车关键性能指标的对比表（包含车型、续航里程、零百加速、售价、电池容量），要求可以按列排序。'],
-    ['B3', 'chart-table', 'Multi-series chart', '对比分析过去四个季度（Q1-Q4）中，线上电商与线下门店在营收上的多系列对比柱状图。'],
+    ['B3', 'chart-table', 'Multi-series chart', '对比分析过去四个季度（Q1-Q4）中，线上电商与线下门店在营收上的多系列对比柱状图（单位：万元；线上电商 Q1-Q4 分别为 210、245、280、320；线下门店 Q1-Q4 分别为 160、175、168、190）。'],
     ['B4', 'form', 'Interactive form', '设计一个产品功能满意度与用户需求反馈表单，包含用户身份类型、评分滑块、改进意见分类以及是否接收后续邮件通知。'],
     ['B5', 'chart-table', 'Timeline', '梳理一份具身智能与大模型融合发展的关键技术里程碑时间线，展示代表性成果与阶段。'],
   ].map(([id, category, title, prompt]) => ({
@@ -122,11 +122,14 @@ export const API_SCENARIOS = [
   },
   {
     id: 'D2', group: 'D', category: 'multi-turn', title: 'Add a table column',
-    prompt: '帮我生成一个展示三款手机（Model A, Model B, Model C）价格和电池容量的表格。',
+    prompt: '帮我生成一个展示三款手机（Model A, Model B, Model C）价格和电池容量的表格：Model A 价格 3999 元、电池容量 4500 mAh；Model B 价格 5499 元、电池容量 5200 mAh；Model C 价格 4699 元、电池容量 4800 mAh。',
     async run(convo) {
       const t1 = await convo.turn(this.prompt)
       const before = touched(convo, t1).at(-1)
-      const checks1 = scoreTurn(t1, RENDER, [['Table rendered', !!before && renderedNodes(before).some(n => n.type === 'Table')]])
+      const checks1 = scoreTurn(t1, RENDER, [
+        ['Table rendered', !!before && renderedNodes(before).some(n => n.type === 'Table')],
+        ['Table rows match supplied prices and battery capacities', checkD2InitialTable(before)],
+      ])
       if (!before) return { turns: [t1], checks: checks1 }
       const t2 = await convo.turn('请在这个表格中增加一列“屏幕尺寸”，并将 Model A 的屏幕尺寸设为 6.1 寸，Model B 为 6.7 寸，Model C 为 6.5 寸。')
       const after = touched(convo, t2)
