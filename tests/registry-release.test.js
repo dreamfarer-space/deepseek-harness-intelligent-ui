@@ -45,7 +45,8 @@ async function archive(files = { 'package.json': '{"version":"0.2.1"}', 'src/plu
       writeFileSync(path.join(dir, name), text)
     }
     const chunks = []
-    for await (const chunk of create({ cwd: dir, prefix: 'package/', portable: true, gzip: true, noDirRecurse: true }, Object.keys(files))) chunks.push(chunk)
+    // `follow: true` avoids tar v8's lstat-vs-fstat dev check tripping on Node 22.13 Windows.
+    for await (const chunk of create({ cwd: dir, prefix: 'package/', portable: true, gzip: true, noDirRecurse: true, follow: true, strict: true }, Object.keys(files))) chunks.push(chunk)
     return Buffer.concat(chunks)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
@@ -145,6 +146,7 @@ describe('registry release verification', () => {
 
   it.each([
     { path: 'package/../../escape', type: 'File' },
+    { path: 'package/sub\\escape', type: 'File' },
     { path: 'package/link', type: 'SymbolicLink', linkpath: '/etc/passwd' },
   ])('rejects unsafe archive entries: $path ($type)', async entry => {
     const header = new Header({ ...entry, size: 0, mode: 0o644 })

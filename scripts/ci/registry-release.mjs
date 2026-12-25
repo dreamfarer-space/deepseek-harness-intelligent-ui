@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Parser } from 'tar'
+import { entries } from 'tar'
 import semver from 'semver'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -88,30 +88,21 @@ export function resolvePublishDistTag({ version, onMain = true, mainVersion, exp
 }
 
 /** Parse regular package files in memory; reject links, traversal and duplicates. */
-export function readArchive(bytes) {
-  return new Promise((resolve, reject) => {
-    const files = new Map()
-    let total = 0
-    const parser = new Parser({ strict: true, maxDecompressionRatio: 100 })
-    parser.on('error', reject)
-    parser.on('entry', entry => {
-      const name = entry.path
-      if (entry.type === 'Directory' && name === 'package/') { entry.resume(); return }
-      if (entry.type !== 'File' || !name.startsWith('package/') || name.includes('\\')
-        || name.split('/').some(p => p === '..' || p === '.' || p === '') || files.has(name)) {
-        parser.abort(new Error(`unsafe or duplicate archive entry: ${name}`))
-        return
-      }
-      total += entry.size
-      if (total > 10_000_000) { parser.abort(new Error('archive exceeds release size limit')); return }
-      const chunks = []
-      files.set(name, null)
-      entry.on('data', chunk => chunks.push(chunk))
-      entry.on('end', () => files.set(name, Buffer.concat(chunks)))
-    })
-    parser.on('end', () => resolve(files))
-    parser.end(bytes)
-  })
+export async function readArchive(bytes) {
+  const files = new Map()
+  let total = 0
+  for await (const entry of entries(bytes, { strict: true, maxDecompressionRatio: 100, platform: 'posix' })) {
+    const name = entry.path
+    if (entry.type === 'Directory' && name === 'package/') continue
+    if (entry.type !== 'File' || !name.startsWith('package/') || name.includes('\\')
+      || name.split('/').some(p => p === '..' || p === '.' || p === '') || files.has(name)) {
+      throw new Error(`unsafe or duplicate archive entry: ${name}`)
+    }
+    total += entry.size
+    if (total > 10_000_000) throw new Error('archive exceeds release size limit')
+    files.set(name, Buffer.from(await entry.bytes()))
+  }
+  return files
 }
 
 export function verifyProvenance(provenance, bytes, expected) {
