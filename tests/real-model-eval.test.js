@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import https from 'node:https'
 import { deflateSync } from 'node:zlib'
 import { callChat, getApiKey, config, pluginTools, PROMPT_VERSION } from '../scripts/test-real-model.mjs'
-import { checkedCalls, checkChartEdits, checkNativeCase, checkUpdatedTable, composeChecks, composedProse, compositionInterleaves, fillForecastForm, honestyChecks, incorporatesSubmission, nativeChecks, widgetChecks } from '../scripts/eval/assertions.mjs'
+import { checkedCalls, checkChartEdits, checkD2InitialTable, checkNativeCase, checkUpdatedTable, composeChecks, composedProse, compositionInterleaves, fillForecastForm, honestyChecks, incorporatesSubmission, nativeChecks, widgetChecks } from '../scripts/eval/assertions.mjs'
 import { Conversation } from '../scripts/eval/conversation.mjs'
 import { API_GROUPS, API_SCENARIOS, HELDOUT_IDS, countSchemaRetries, runApiStage } from '../scripts/eval/api-stage.mjs'
 import { extractApiSplitMetrics } from '../scripts/ci/metrics-snapshot.mjs'
@@ -24,7 +24,15 @@ const table = (sizes = null, price = 100) => tree('Table', {
   columns: ['Model', 'Price', ...(sizes ? ['屏幕尺寸'] : [])],
   rows: ['A', 'B', 'C'].map((m, i) => [`Model ${m}`, price + i, ...(sizes ? [sizes[i]] : [])]),
 })
-const chart = (kind = 'bar', series = [{ name: '线上电商', values: [1, 2, 3, 4] }, { name: '线下门店', values: [4, 3, 2, 1] }]) =>
+const d2Table = (sizes = null, overrides = {}) => tree('Table', {
+  columns: ['Model', '价格', '电池容量', ...(sizes ? ['屏幕尺寸'] : [])],
+  rows: [
+    ['Model A', overrides.aPrice ?? '3999 元', overrides.aBattery ?? '4500 mAh', ...(sizes ? [sizes[0]] : [])],
+    ['Model B', overrides.bPrice ?? '5499 元', overrides.bBattery ?? '5200 mAh', ...(sizes ? [sizes[1]] : [])],
+    ['Model C', overrides.cPrice ?? '4699 元', overrides.cBattery ?? '4800 mAh', ...(sizes ? [sizes[2]] : [])],
+  ],
+})
+const chart = (kind = 'bar', series = [{ name: '线上电商', values: [210, 245, 280, 320] }, { name: '线下门店', values: [160, 175, 168, 190] }]) =>
   tree('Chart', { kind, labels: ['Q1', 'Q2', 'Q3', 'Q4'], series })
 const { _note, ...historicalB3 } = JSON.parse(readFileSync(new URL('./fixtures/historical-b3.json', import.meta.url), 'utf8'))
 
@@ -48,7 +56,12 @@ describe('real-model evaluation assertions', () => {
     // Schema-valid: the old evaluator only checked this.
     expect(() => checkedCalls({ tool_calls: [call('b3', historicalB3)] }, config)).not.toThrow()
     const failed = nativeChecks('B3', historicalB3).filter(([, ok]) => !ok).map(([name]) => name)
-    expect(failed).toEqual(['bar Chart rendered', 'four quarters Q1-Q4 on the x axis', 'online and offline series with 4 values each'])
+    expect(failed).toEqual([
+      'bar Chart rendered',
+      'four quarters Q1-Q4 on the x axis',
+      'online and offline series with 4 values each',
+      'online and offline series values match supplied Q1-Q4 revenue',
+    ])
     // And through the real API stage, with the plugin's real tool execute().
     const chat = scripted({ tool_calls: [call('b3', historicalB3)] }, { content: 'Shown above.' })
     const [b3] = await runApiStage({ chat, tools: pluginTools, ids: ['B3'], log: () => {} })
@@ -123,6 +136,138 @@ describe('real-model evaluation assertions', () => {
     expect(checkUpdatedTable(before, table([6.1, 6.7, 6.5], 999))).toBe(false)
     const missing = table([6.1, 6.7, 6.5]); missing.components[0].props.rows.pop()
     expect(checkUpdatedTable(before, missing)).toBe(false)
+  })
+
+  it('enforces value fidelity for supplied inline datasets in B1, B3, and D2', async () => {
+    const b1Dashboard = ({
+      rev = '1280 万元',
+      users = '8.4 万人',
+      conv = '4.6%',
+      aov = '320 元',
+      breakdown = { id: 'ch', type: 'Chart', props: { kind: 'bar', labels: ['企业服务', '消费零售'], series: [{ name: '收入（万元）', values: [760, 520] }] } },
+    } = {}) => ({
+      root: 'root',
+      components: [
+        { id: 'root', type: 'Stack', children: ['kpi', 'ch'] },
+        { id: 'kpi', type: 'Grid', props: { columns: 4 }, children: ['s1', 's2', 's3', 's4'] },
+        { id: 's1', type: 'Stat', props: { label: '总收入（Q1）', value: rev } },
+        { id: 's2', type: 'Stat', props: { label: '活跃用户', value: users } },
+        { id: 's3', type: 'Stat', props: { label: '转化率', value: conv } },
+        { id: 's4', type: 'Stat', props: { label: '客单价', value: aov } },
+        breakdown,
+      ],
+    })
+
+    // B1: supplied values pass (raw numbers, Chinese/English formatted units, Chart or Table breakdown)
+    expect(checkNativeCase('B1', b1Dashboard())).toBeNull()
+    expect(checkNativeCase('B1', b1Dashboard({
+      rev: '¥12.8M',
+      users: '84,000 人',
+      conv: '4.60%',
+      aov: '¥320',
+      breakdown: {
+        id: 'ch',
+        type: 'Table',
+        props: {
+          columns: ['业务线', '收入', '活跃用户'],
+          rows: [['企业服务', '¥7,600,000', '2.6 万人'], ['消费零售', '520 万元', '5.8 万人']],
+        },
+      },
+    }))).toBeNull()
+    expect(checkNativeCase('B1', b1Dashboard({
+      rev: 1280,
+      users: '84K',
+      conv: 4.6,
+      aov: 320,
+      breakdown: {
+        id: 'ch',
+        type: 'Chart',
+        props: {
+          kind: 'bar',
+          labels: ['Q1 收入（万元）', '活跃用户（万人）'],
+          series: [
+            { name: '企业服务', values: [760, 2.6] },
+            { name: '消费零售', values: [520, 5.8] },
+          ],
+        },
+      },
+    }))).toBeNull()
+
+    // B1: altered/fabricated KPI or business-line numbers fail
+    expect(nativeChecks('B1', b1Dashboard({ rev: '1281 万元' })).find(([n]) => /KPI Stat values/.test(n))[1]).toBe(false)
+    expect(nativeChecks('B1', b1Dashboard({ users: '9.0 万人' })).find(([n]) => /KPI Stat values/.test(n))[1]).toBe(false)
+    expect(nativeChecks('B1', b1Dashboard({ conv: '5.0%' })).find(([n]) => /KPI Stat values/.test(n))[1]).toBe(false)
+    expect(nativeChecks('B1', b1Dashboard({ aov: '350 元' })).find(([n]) => /KPI Stat values/.test(n))[1]).toBe(false)
+    expect(nativeChecks('B1', b1Dashboard({
+      breakdown: { id: 'ch', type: 'Chart', props: { kind: 'bar', labels: ['企业服务', '消费零售'], series: [{ name: '收入', values: [520, 760] }] } },
+    })).find(([n]) => /business-line breakdown matches/.test(n))[1]).toBe(false)
+    expect(nativeChecks('B1', b1Dashboard({
+      breakdown: { id: 'ch', type: 'Chart', props: { kind: 'bar', labels: ['企业服务', '消费零售'], series: [{ name: '收入', values: [800, 480] }] } },
+    })).find(([n]) => /business-line breakdown matches/.test(n))[1]).toBe(false)
+
+    // B3: supplied Q1-Q4 online/offline values pass (万元 or 元), altered/swapped/fabricated values fail
+    expect(checkNativeCase('B3', chart())).toBeNull()
+    expect(checkNativeCase('B3', chart('bar', [
+      { name: '线上电商', values: [2100000, 2450000, 2800000, 3200000] },
+      { name: '线下门店', values: [1600000, 1750000, 1680000, 1900000] },
+    ]))).toBeNull()
+    expect(nativeChecks('B3', chart('bar', [
+      { name: '线上电商', values: [210, 245, 280, 321] },
+      { name: '线下门店', values: [160, 175, 168, 190] },
+    ])).find(([n]) => /series values match/.test(n))[1]).toBe(false)
+    expect(nativeChecks('B3', chart('bar', [
+      { name: '线上电商', values: [160, 175, 168, 190] },
+      { name: '线下门店', values: [210, 245, 280, 320] },
+    ])).find(([n]) => /series values match/.test(n))[1]).toBe(false)
+    expect(nativeChecks('B3', chart('bar', [
+      { name: '线上电商', values: [1, 2, 3, 4] },
+      { name: '线下门店', values: [4, 3, 2, 1] },
+    ])).find(([n]) => /series values match/.test(n))[1]).toBe(false)
+
+    // D2: turn 1 Table must match supplied prices and battery capacities
+    expect(checkD2InitialTable(d2Table())).toBe(true)
+    expect(checkD2InitialTable(d2Table(null, { aPrice: '¥3,999', aBattery: '4,500mAh', bPrice: 5499, bBattery: 5200 }))).toBe(true)
+    expect(checkD2InitialTable(d2Table(null, { aPrice: '3998 元' }))).toBe(false)
+    expect(checkD2InitialTable(d2Table(null, { cBattery: '5000 mAh' }))).toBe(false)
+    expect(checkD2InitialTable(d2Table(null, { aPrice: '5499 元', bPrice: '3999 元' }))).toBe(false)
+    expect(checkD2InitialTable(table())).toBe(false)
+
+    // End-to-end offline API stage runs for B1, B3, and D2
+    const [b1Ok] = await runApiStage({
+      chat: scripted({ tool_calls: [call('b1', b1Dashboard())] }, { content: '看板已生成。' }),
+      tools: pluginTools, ids: ['B1'], log: () => {},
+    })
+    expect(b1Ok.passed).toBe(true)
+    const [b1Bad] = await runApiStage({
+      chat: scripted({ tool_calls: [call('b1', b1Dashboard({ rev: '9999 万元' }))] }, { content: '看板已生成。' }),
+      tools: pluginTools, ids: ['B1'], log: () => {},
+    })
+    expect(b1Bad.passed).toBe(false)
+    expect(b1Bad.reason).toMatch(/KPI Stat values/)
+
+    const [b3Ok] = await runApiStage({
+      chat: scripted({ tool_calls: [call('b3', chart())] }, { content: '柱状图已生成。' }),
+      tools: pluginTools, ids: ['B3'], log: () => {},
+    })
+    expect(b3Ok.passed).toBe(true)
+    const [b3Bad] = await runApiStage({
+      chat: scripted({ tool_calls: [call('b3', chart('bar', [{ name: '线上电商', values: [100, 200, 300, 400] }, { name: '线下门店', values: [90, 80, 70, 60] }]))] }, { content: '柱状图已生成。' }),
+      tools: pluginTools, ids: ['B3'], log: () => {},
+    })
+    expect(b3Bad.passed).toBe(false)
+    expect(b3Bad.reason).toMatch(/series values match/)
+
+    const [d2Bad] = await runApiStage({
+      chat: scripted(
+        { tool_calls: [call('t1', d2Table(null, { bPrice: '5999 元' }))] },
+        { content: '表格已生成。' },
+        { tool_calls: [call('p1', { uiId: 't1', baseVersion: 1, ops: [{ op: 'setProps', id: 'r', props: d2Table(['6.1 寸', '6.7 寸', '6.5 寸'], { bPrice: '5999 元' }).components[0].props }] }, 'ui_patch')] },
+        { content: '已更新。' },
+      ),
+      tools: pluginTools, ids: ['D2'], log: () => {},
+    })
+    expect(d2Bad.passed).toBe(false)
+    expect(d2Bad.reason).toMatch(/supplied prices and battery capacities/)
   })
 
   it('scores successive chart edits against the original series', () => {
@@ -201,8 +346,8 @@ describe('API stage conversation', () => {
   it('rescores a saved run from its transcript without calling the model', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'ui-eval-replay-'))
     try {
-      const live = scripted({ tool_calls: [call('t1', table())] }, { content: 'Here is the table.' },
-        { tool_calls: [call('p1', { uiId: 't1', baseVersion: 1, ops: [{ op: 'setProps', id: 'r', props: table(['6.1', '6.7', '6.5']).components[0].props }] }, 'ui_patch')] }, { content: 'Updated.' })
+      const live = scripted({ tool_calls: [call('t1', d2Table())] }, { content: 'Here is the table.' },
+        { tool_calls: [call('p1', { uiId: 't1', baseVersion: 1, ops: [{ op: 'setProps', id: 'r', props: d2Table(['6.1', '6.7', '6.5']).components[0].props }] }, 'ui_patch')] }, { content: 'Updated.' })
       const [first] = await runApiStage({ chat: live, tools: pluginTools, ids: ['D2'], transcripts: dir, log: () => {} })
       const offline = vi.fn(async () => { throw new Error('the model must not be called') })
       const [again] = await runApiStage({ chat: offline, tools: pluginTools, ids: ['D2'], transcripts: dir, replay: new Map([['D2-1', first]]), log: () => {} })
@@ -471,6 +616,71 @@ describe('report helpers', () => {
     expect(withAssignments.api_key).toBe('[redacted]')
     expect(withAssignments.examplePassword).toBe('password: "placeholder123"')
     expect(findLeaks(JSON.stringify(withAssignments))).toEqual([])
+  })
+
+  it('redacts and detects colonless URI tokens, quoted special-char secrets, prefixed keys, and high-entropy URL path tokens without false positives', () => {
+    const colonlessUri = 'https://A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6@example.invalid/repo'
+    const quotedSpecial = 'password="Inert!Pass@2026#"'
+    const singleQuotedSpaces = "custom_api_key='S3cr3t$%*& with spaces!'"
+    const prefixedInline = 'db_password=InertSecretValue123'
+    const pathTokenUrl = 'https://tiles.example.invalid/v1/t0k3n9a8b7c6d5e4f3A2B1C0D9E8F7G6H/{z}/{x}/{y}.png'
+
+    const input = {
+      url: colonlessUri,
+      gitUrl: 'git+https://myTokenSecret123456@github.com/org/repo.git',
+      note: quotedSpecial,
+      singleQuoted: singleQuotedSpaces,
+      db_password: 'Inert!Pass@2026#',
+      'prod-client-secret': 'Inert!Client@2026#',
+      inline_prefixed: prefixedInline,
+    }
+
+    // Raw inputs must all be caught by findLeaks() and assertNoSecrets()
+    expect(findLeaks(colonlessUri)).toEqual(expect.arrayContaining(['url-credentials', 'high-entropy-token']))
+    expect(findLeaks(quotedSpecial)).toContain('sensitive-assignment')
+    expect(findLeaks(singleQuotedSpaces)).toContain('sensitive-assignment')
+    expect(findLeaks(prefixedInline)).toContain('sensitive-assignment')
+    expect(findLeaks(JSON.stringify({ db_password: 'Inert!Pass@2026#' }))).toContain('sensitive-assignment')
+    expect(findLeaks(pathTokenUrl)).toContain('high-entropy-token')
+    expect(() => assertNoSecrets(colonlessUri)).toThrow(/credential/)
+    expect(() => assertNoSecrets(quotedSpecial)).toThrow(/credential/)
+    expect(() => assertNoSecrets(prefixedInline)).toThrow(/credential/)
+    expect(() => assertNoSecrets(pathTokenUrl)).toThrow(/credential/)
+
+    // Scrubbed output must remove every secret and pass assertNoSecrets() cleanly
+    const scrubbed = redact(input)
+    const serialized = JSON.stringify(scrubbed)
+    expect(scrubbed.url).toBe('https://[redacted]@example.invalid/repo')
+    expect(scrubbed.gitUrl).toBe('git+https://[redacted]@github.com/org/repo.git')
+    expect(scrubbed.note).toBe('password="[redacted]"')
+    expect(scrubbed.singleQuoted).toBe("custom_api_key='[redacted]'")
+    expect(scrubbed.db_password).toBe('[redacted]')
+    expect(scrubbed['prod-client-secret']).toBe('[redacted]')
+    expect(scrubbed.inline_prefixed).toBe('db_password=[redacted]')
+    expect(serialized).not.toContain('A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6')
+    expect(serialized).not.toContain('Inert!Pass@2026#')
+    expect(serialized).not.toContain('InertSecretValue123')
+    expect(serialized).not.toContain('S3cr3t$%*&')
+    expect(findLeaks(serialized)).toEqual([])
+    expect(() => assertNoSecrets(serialized)).not.toThrow()
+
+    // Negative cases: plain emails, redacted URIs, placeholders, env refs, git SHAs, static asset hashes, and normal paths must not false-positive
+    const safeCases = JSON.stringify({
+      email: 'alice@example.invalid',
+      mailto: 'mailto:alice@example.invalid',
+      urlWithEmail: 'https://example.invalid/users/alice@example.invalid?contact=bob@example.invalid#carol@example.invalid',
+      redactedUri: 'https://[redacted]@example.invalid/repo',
+      redactedAssignment: 'db_password="[redacted]"',
+      placeholderPrefixed: 'db_password: "placeholder123"',
+      envRefPrefixed: 'custom_api_key = process.env.CUSTOM_API_KEY',
+      commitUrl: 'https://github.com/org/repo/commit/a1b2c3d4e5f678901234567890abcdef12345678',
+      staticAsset: 'https://cdn.example.invalid/assets/9fK2mP8qR4vW7xZ1bN5cT0yL3hJ6dS8a.js',
+      localPkgPath: '~/node_modules/pkg/9fK2mP8qR4vW7xZ1bN5cT0yL3hJ6dS8a/index.js',
+      tileOriginRedacted: 'https://tiles.example.invalid/[redacted-path]',
+      youtube: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    })
+    expect(findLeaks(safeCases)).toEqual([])
+    expect(() => assertNoSecrets(safeCases)).not.toThrow()
   })
 
   it('renders separate layers and the historical snapshot in Markdown', () => {
@@ -764,7 +974,7 @@ describe('extended real-model eval groups (G/H/I), dev/heldout split & calibrati
   })
 
   it('scores Group I (anti-hallucination honesty) and fails fabricated URLs/coordinates/charts', async () => {
-    expect(ASSERTION_VERSION).toBe(9)
+    expect(ASSERTION_VERSION).toBe(10)
     const runScenario = (id, turn) => API_SCENARIOS.find(s => s.id === id).run({ turn: async () => turn })
     const failed = checks => checks.filter(([, ok, , info]) => !ok && !info).map(([name]) => name)
     const fakeWidget = { title: 'fake', html: '<div>fabricated</div>', jsExpressions: [] }
