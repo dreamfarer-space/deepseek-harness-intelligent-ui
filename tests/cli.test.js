@@ -647,4 +647,107 @@ describe('cli diagnose (privacy-redacted diagnostics export)', () => {
     expect(serialized).not.toContain('__proto__')
     expect(serialized).not.toContain('tok_9fK2mP8q')
   })
+
+  it('redacts mapTileUrl path segments to prevent path-embedded API key leaks and fails closed if bypassed', () => {
+    const dir = home()
+    const dshHome = path.join(dir, '.dsh')
+    const webDir = path.join(dshHome, 'profiles', 'web')
+    mkdirSync(webDir, { recursive: true })
+    const pathToken = 't0k3n9a8b7c6d5e4f3A2B1C0D9E8F7G6H'
+    const mapTileUrl = `https://tiles.example.invalid/v1/${pathToken}/{z}/{x}/{y}.png`
+    writeFileSync(path.join(webDir, 'cordis.patch.yml'), [
+      '- id: intelligent-ui',
+      '  config:',
+      `    mapTileUrl: "${mapTileUrl}"`,
+      '    mapTileAttribution: "© Tiles"',
+    ].join('\n'))
+
+    const { run } = fakeRun({ dsh: '0.2.0-rc.2', pnpm: '10.33.0' })
+    const { bundle, json } = diagnose(parseArgs(['diagnose', '--json']), {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: dir,
+    })
+
+    expect(bundle.selfCheck.zeroSecretLeaks).toBe(true)
+    expect(bundle.profile.cordisPatch.entries[0].config.mapTileUrl).toBe('https://tiles.example.invalid/[redacted-path]')
+    expect(json).not.toContain(pathToken)
+    expect(findLeaks(json, [pathToken], { checkHomePath: true, home: dir })).toEqual([])
+
+    // Root-only HTTPS mapTileUrl keeps origin; non-HTTPS / userinfo / query still fall back to [redacted-url]
+    const rootSummary = summarizeCordisPatch([
+      '- id: intelligent-ui',
+      '  config:',
+      '    mapTileUrl: "https://tile.openstreetmap.org/"',
+    ].join('\n'))
+    expect(rootSummary.entries[0].config.mapTileUrl).toBe('https://tile.openstreetmap.org')
+
+    const httpSummary = summarizeCordisPatch([
+      '- id: intelligent-ui',
+      '  config:',
+      '    mapTileUrl: "http://tiles.example.invalid/{z}/{x}/{y}.png"',
+    ].join('\n'))
+    expect(httpSummary.entries[0].config.mapTileUrl).toBe('[redacted-url]')
+
+    // Fail-closed check: if a path-embedded high-entropy URL token reaches diagnose output unredacted, diagnose must throw
+    writeFileSync(path.join(webDir, 'cordis.patch.yml'), [
+      '- id: intelligent-ui',
+      '  config:',
+      `    mapTileAttribution: "${mapTileUrl}"`,
+    ].join('\n'))
+    expect(() => diagnose(parseArgs(['diagnose']), {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: dir,
+    })).toThrow(/high-entropy-token/)
+  })
+
+  it('scrubs colonless URI tokens, quoted special-char passwords, and prefixed keys in diagnose --out', () => {
+    const dir = home()
+    const dshHome = path.join(dir, '.dsh')
+    const webDir = path.join(dshHome, 'profiles', 'web')
+    mkdirSync(webDir, { recursive: true })
+    const outFile = path.join(dir, 'out', 'hardened-diag.json')
+
+    const uriToken = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6'
+    const specialPass = 'Inert!Pass@2026#'
+    const prefixedVal = 'InertSecretValue123'
+    writeFileSync(path.join(webDir, 'cordis.patch.yml'), [
+      '- id: intelligent-ui',
+      '  config:',
+      `    mapTileAttribution: "https://${uriToken}@example.invalid/r password=\\"${specialPass}\\" db_password=${prefixedVal}"`,
+    ].join('\n'))
+
+    const { run } = fakeRun({ dsh: '0.2.0-rc.2', pnpm: '10.33.0' })
+    const io = quiet()
+    const code = main(['diagnose', '--out', outFile], {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: dir,
+      ...io,
+    })
+    expect(code).toBe(0)
+    const written = readFileSync(outFile, 'utf8')
+    const parsed = JSON.parse(written)
+    expect(parsed.selfCheck.zeroSecretLeaks).toBe(true)
+    expect(written).not.toContain(uriToken)
+    expect(written).not.toContain(specialPass)
+    expect(written).not.toContain(prefixedVal)
+
+    // Verify fail-closed when redactor is bypassed
+    const blockedOut = path.join(dir, 'out', 'blocked-diag.json')
+    const blockedCode = main(['diagnose', '--out', blockedOut], {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: dir,
+      ...quiet(),
+      _redact: v => v,
+    })
+    expect(blockedCode).toBe(1)
+    expect(existsSync(blockedOut)).toBe(false)
+  })
 })

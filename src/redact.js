@@ -30,8 +30,8 @@ const SECRET_REPLACEMENTS = [
   [/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{12,}/gi, '$1 [redacted]'],
   // Extended URL query parameters
   [new RegExp(`([?&](?:${QUERY_SECRET_KEYS})=)[^&\\s"'#]+`, 'gi'), '$1[redacted]'],
-  // Generic URI credentials across schemes (e.g. https://, postgres://, redis://:pass@, git+https://)
-  [/([a-z][a-z0-9+.-]*:\/\/)[^/\s@:]*:[^/\s@]+@/gi, '$1[redacted]@'],
+  // Generic URI credentials across schemes (e.g. https://token@, https://user:pass@, postgres://, redis://:pass@, git+https://)
+  [/([a-z][a-z0-9+.-]*:\/\/)[^/\s?#"'@]+@/gi, '$1[redacted]@'],
 ];
 
 const LEAK_DETECTORS = [
@@ -48,20 +48,22 @@ const LEAK_DETECTORS = [
   ['jwt-token', /\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}/],
   ['auth-header', /\b(?:Bearer|Basic|Token)\s+(?!\[redacted\])[A-Za-z0-9._~+/=-]{12,}/i],
   ['url-query-token', new RegExp(`[?&](?:${QUERY_SECRET_KEYS})=(?!\\[redacted\\])[^&\\s"'#]+`, 'i')],
-  ['url-credentials', /[a-z][a-z0-9+.-]*:\/\/(?!\[redacted\]@)[^/\s@:]*:[^/\s@]+@/i],
+  ['url-credentials', /[a-z][a-z0-9+.-]*:\/\/(?!\[redacted\]@)[^/\s?#"'@]+@/i],
 ];
 
 const SENSITIVE_ASSIGNMENT_KEYS = 'api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|bot[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|webhook[_-]?secret|password|passwd|session[_-]?secret|signing[_-]?secret|bearer[_-]?token';
 
-const SENSITIVE_KEY_EXACT_RE = new RegExp(`^(?:${SENSITIVE_ASSIGNMENT_KEYS})$`, 'i');
+const SENSITIVE_KEY_PREFIX = '(?:[A-Za-z0-9]+[_-])*';
+
+const SENSITIVE_KEY_EXACT_RE = new RegExp(`^${SENSITIVE_KEY_PREFIX}(?:${SENSITIVE_ASSIGNMENT_KEYS})$`, 'i');
 
 const SENSITIVE_ASSIGNMENT_SCAN_RE = new RegExp(
-  `(?<![A-Za-z0-9_-])(["']?(?:${SENSITIVE_ASSIGNMENT_KEYS})["']?\\s*[:=]\\s*)(["']?)([A-Za-z0-9._~+/=-]{8,})\\2`,
+  `(?<![A-Za-z0-9_-])(["']?${SENSITIVE_KEY_PREFIX}(?:${SENSITIVE_ASSIGNMENT_KEYS})["']?\\s*[:=]\\s*)(?:"([^"\\r\\n]{8,})"|'([^'\\r\\n]{8,})'|([A-Za-z0-9._~+/=-]{8,}))`,
   'gi',
 );
 
 const SAFE_ASSIGNMENT_LITERALS = new Set([
-  'true', 'false', 'null', 'undefined', 'redacted', 'masked', 'hidden', 'none', 'empty', 'anonymous', 'public',
+  'true', 'false', 'null', 'undefined', 'redacted', '[redacted]', '[redacted-url]', '[local-path]', 'masked', 'hidden', 'none', 'empty', 'anonymous', 'public',
 ]);
 
 const CODE_ENV_REF_RE = /^(?:process\.env|import\.meta\.env|os\.environ|env|config|options|opts|settings|this|props|state|ctx|req|res)\.[A-Za-z0-9_.-]+$/i;
@@ -82,8 +84,10 @@ function isSafeAssignmentValue(value) {
 }
 
 function scrubSensitiveAssignments(str) {
-  return str.replace(SENSITIVE_ASSIGNMENT_SCAN_RE, (match, prefix, quote, value) => {
+  return str.replace(SENSITIVE_ASSIGNMENT_SCAN_RE, (match, prefix, dq, sq, uq) => {
+    const value = dq ?? sq ?? uq ?? '';
     if (isSafeAssignmentValue(value)) return match;
+    const quote = dq !== undefined ? '"' : sq !== undefined ? "'" : '';
     return `${prefix}${quote}[redacted]${quote}`;
   });
 }
@@ -92,7 +96,8 @@ function hasSensitiveAssignment(str) {
   SENSITIVE_ASSIGNMENT_SCAN_RE.lastIndex = 0;
   let m;
   while ((m = SENSITIVE_ASSIGNMENT_SCAN_RE.exec(str)) !== null) {
-    if (!isSafeAssignmentValue(m[3])) return true;
+    const value = m[2] ?? m[3] ?? m[4] ?? '';
+    if (!isSafeAssignmentValue(value)) return true;
   }
   return false;
 }
@@ -149,14 +154,39 @@ function shannonEntropy(str) {
   return entropy;
 }
 
+const HEX_HASH_RE = /^[0-9a-f]{32,}$/i;
+const STATIC_ASSET_EXT_RE = /^\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|eot|wasm)\b/i;
+const LOCAL_PATH_PREFIX_RE = /^(?:[A-Za-z]:[\\/]|~\/|\/(?:Users|home|tmp|var|usr|opt|etc|app|nix\/store|private|Volumes)\/|(?:\.{0,2}\/)?(?:node_modules|\.pnpm|\.cache|dist|build)\/)/;
+
+function isKnownNonSecretPathToken(text, matchIndex, token) {
+  if (HEX_HASH_RE.test(token)) return true;
+  const afterSlice = text.slice(matchIndex + token.length, matchIndex + token.length + 12);
+  if (STATIC_ASSET_EXT_RE.test(afterSlice)) return true;
+  let spanStart = matchIndex;
+  while (spanStart > 0 && !/[\s"'`<>()[\]{},;]/.test(text[spanStart - 1])) {
+    spanStart--;
+  }
+  const spanPrefix = text.slice(spanStart, matchIndex);
+  if (/:\/\//.test(spanPrefix)) return false;
+  return LOCAL_PATH_PREFIX_RE.test(spanPrefix);
+}
+
 function hasHighEntropyToken(text) {
   const re = /\b[A-Za-z0-9_-]{32,}\b/g;
   let m;
   while ((m = re.exec(text)) !== null) {
     const token = m[0];
     const before = m.index > 0 ? text.slice(Math.max(0, m.index - 4), m.index) : '';
-    // Skip URL path segments and query video/resource IDs
-    if (before.endsWith('/') || before.endsWith('://') || before.endsWith('v=')) continue;
+    const afterChar = text[m.index + token.length] ?? '';
+    // Skip URL hostnames (after :// unless followed by @ userinfo), query video IDs (v=),
+    // and known non-secret path segments (git SHAs, static assets, local/package paths).
+    if (before.endsWith('://')) {
+      if (afterChar !== '@') continue;
+    } else if (before.endsWith('/')) {
+      if (isKnownNonSecretPathToken(text, m.index, token)) continue;
+    } else if (before.endsWith('v=')) {
+      continue;
+    }
     if (UUID_RE.test(token)) continue;
     if (KNOWN_NON_SECRET_ID_RE.test(token)) continue;
     if (isLikelyIdentifier(token)) continue;

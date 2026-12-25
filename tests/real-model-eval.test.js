@@ -618,6 +618,71 @@ describe('report helpers', () => {
     expect(findLeaks(JSON.stringify(withAssignments))).toEqual([])
   })
 
+  it('redacts and detects colonless URI tokens, quoted special-char secrets, prefixed keys, and high-entropy URL path tokens without false positives', () => {
+    const colonlessUri = 'https://A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6@example.invalid/repo'
+    const quotedSpecial = 'password="Inert!Pass@2026#"'
+    const singleQuotedSpaces = "custom_api_key='S3cr3t$%*& with spaces!'"
+    const prefixedInline = 'db_password=InertSecretValue123'
+    const pathTokenUrl = 'https://tiles.example.invalid/v1/t0k3n9a8b7c6d5e4f3A2B1C0D9E8F7G6H/{z}/{x}/{y}.png'
+
+    const input = {
+      url: colonlessUri,
+      gitUrl: 'git+https://myTokenSecret123456@github.com/org/repo.git',
+      note: quotedSpecial,
+      singleQuoted: singleQuotedSpaces,
+      db_password: 'Inert!Pass@2026#',
+      'prod-client-secret': 'Inert!Client@2026#',
+      inline_prefixed: prefixedInline,
+    }
+
+    // Raw inputs must all be caught by findLeaks() and assertNoSecrets()
+    expect(findLeaks(colonlessUri)).toEqual(expect.arrayContaining(['url-credentials', 'high-entropy-token']))
+    expect(findLeaks(quotedSpecial)).toContain('sensitive-assignment')
+    expect(findLeaks(singleQuotedSpaces)).toContain('sensitive-assignment')
+    expect(findLeaks(prefixedInline)).toContain('sensitive-assignment')
+    expect(findLeaks(JSON.stringify({ db_password: 'Inert!Pass@2026#' }))).toContain('sensitive-assignment')
+    expect(findLeaks(pathTokenUrl)).toContain('high-entropy-token')
+    expect(() => assertNoSecrets(colonlessUri)).toThrow(/credential/)
+    expect(() => assertNoSecrets(quotedSpecial)).toThrow(/credential/)
+    expect(() => assertNoSecrets(prefixedInline)).toThrow(/credential/)
+    expect(() => assertNoSecrets(pathTokenUrl)).toThrow(/credential/)
+
+    // Scrubbed output must remove every secret and pass assertNoSecrets() cleanly
+    const scrubbed = redact(input)
+    const serialized = JSON.stringify(scrubbed)
+    expect(scrubbed.url).toBe('https://[redacted]@example.invalid/repo')
+    expect(scrubbed.gitUrl).toBe('git+https://[redacted]@github.com/org/repo.git')
+    expect(scrubbed.note).toBe('password="[redacted]"')
+    expect(scrubbed.singleQuoted).toBe("custom_api_key='[redacted]'")
+    expect(scrubbed.db_password).toBe('[redacted]')
+    expect(scrubbed['prod-client-secret']).toBe('[redacted]')
+    expect(scrubbed.inline_prefixed).toBe('db_password=[redacted]')
+    expect(serialized).not.toContain('A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6')
+    expect(serialized).not.toContain('Inert!Pass@2026#')
+    expect(serialized).not.toContain('InertSecretValue123')
+    expect(serialized).not.toContain('S3cr3t$%*&')
+    expect(findLeaks(serialized)).toEqual([])
+    expect(() => assertNoSecrets(serialized)).not.toThrow()
+
+    // Negative cases: plain emails, redacted URIs, placeholders, env refs, git SHAs, static asset hashes, and normal paths must not false-positive
+    const safeCases = JSON.stringify({
+      email: 'alice@example.invalid',
+      mailto: 'mailto:alice@example.invalid',
+      urlWithEmail: 'https://example.invalid/users/alice@example.invalid?contact=bob@example.invalid#carol@example.invalid',
+      redactedUri: 'https://[redacted]@example.invalid/repo',
+      redactedAssignment: 'db_password="[redacted]"',
+      placeholderPrefixed: 'db_password: "placeholder123"',
+      envRefPrefixed: 'custom_api_key = process.env.CUSTOM_API_KEY',
+      commitUrl: 'https://github.com/org/repo/commit/a1b2c3d4e5f678901234567890abcdef12345678',
+      staticAsset: 'https://cdn.example.invalid/assets/9fK2mP8qR4vW7xZ1bN5cT0yL3hJ6dS8a.js',
+      localPkgPath: '~/node_modules/pkg/9fK2mP8qR4vW7xZ1bN5cT0yL3hJ6dS8a/index.js',
+      tileOriginRedacted: 'https://tiles.example.invalid/[redacted-path]',
+      youtube: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    })
+    expect(findLeaks(safeCases)).toEqual([])
+    expect(() => assertNoSecrets(safeCases)).not.toThrow()
+  })
+
   it('renders separate layers and the historical snapshot in Markdown', () => {
     const md = toMarkdown({
       command: 'node scripts/run-real-model-suite.mjs', generatedAt: '2026-10-15T00:00:00Z',
