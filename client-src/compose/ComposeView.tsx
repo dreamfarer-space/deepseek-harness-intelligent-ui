@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react'
-import { BridgeGuard } from '../bridge.ts'
 import { CLOSED_POLICY, PENDING_POLICY, policyFromMeta } from '../policy.ts'
 import { BlueprintFrame } from '../blueprint.tsx'
 import { HeadButton, Problem, Shell, useThrottled } from '../shell.tsx'
@@ -9,20 +8,21 @@ import { argsRawOf, interrupted, refused, resultText, type ToolViewProps } from 
 import { readComposeBlocks, readComposeTitle, type ComposeBlock } from './blocks.ts'
 import { isSuperseded, useLatestUiVersion, useUiVersionsRevision } from '../versions.ts'
 import { Markdown } from './Markdown.tsx'
-import { indexNodes } from '../catalog/RenderView.tsx'
+import {
+  EMPTY_NODES,
+  blockUiId,
+  collectTreesBindings,
+  createBlockEnv,
+  indexCatalogBlockNodes,
+  useSurfaceEnv,
+} from '../catalog/surface.ts'
 import { ChoiceGroup } from '../catalog/choice-group.tsx'
 import { renderNode, type RenderEnv, type UiNode } from '../catalog/components.tsx'
-import { collectBindings, useComputedContext } from '../catalog/computed-context.ts'
+import { useComputedContext } from '../catalog/computed-context.ts'
 import { useLiveScope } from '../catalog/live-scope.ts'
 import { WidgetWithErrors } from '../widget/WidgetWithErrors.tsx'
 
-/**
- * Stable identity of a catalog block: derived from the composition call id and
- * the block id, exactly like the Host derives it for `ui_patch`.
- */
-export function blockUiId(callId: string, blockId: string): string {
-  return `${callId}#${blockId}`
-}
+export { blockUiId } from '../catalog/surface.ts'
 
 /** Copy the answer's prose in order; UI blocks become a one-line pointer. */
 export function copyText(blocks: ComposeBlock[]): string {
@@ -66,12 +66,14 @@ function WidgetBlock(props: { block: ComposeBlock; env: RenderEnv; settled: bool
 function CatalogBlock(props: { block: ComposeBlock; env: RenderEnv; nodes: ReadonlyMap<string, UiNode>; sendNewSessionPrompt?: ToolViewProps['sendNewSessionPrompt'] }) {
   const { block, env, nodes, sendNewSessionPrompt } = props
   const callId = blockUiId(env.callId ?? '', block.id)
-  const blockEnv = useMemo<RenderEnv>(() => ({
-    ...env, nodes, callId,
-    sendNewSession: sendNewSessionPrompt
+  const blockEnv = useMemo<RenderEnv>(() => createBlockEnv(
+    env,
+    block.id,
+    nodes,
+    sendNewSessionPrompt
       ? (text, nodeId, uiId) => sendNewSessionPrompt(text, uiId ?? callId, nodeId)
       : undefined,
-  }), [env, nodes, callId, sendNewSessionPrompt])
+  ), [env, block.id, nodes, callId, sendNewSessionPrompt])
   if (typeof block.root !== 'string' || block.root === '') {
     return <div className="diui-node-error">{env.t('node.missing', { id: String(block.root ?? '') })}</div>
   }
@@ -113,26 +115,12 @@ export function ComposeView(props: ToolViewProps) {
   // One shared context for the whole answer (Issue #84, Phase 2): every block's
   // form fields land in one pool and every block's `computed` array is evaluated
   // against it, so a slider in block 1 drives a chart or table in block 2.
-  const nodesByBlock = useMemo(() => {
-    const out = new Map<string, Map<string, UiNode>>()
-    for (const b of blocks) if (b.type === 'catalog') out.set(b.id, indexNodes(b.components))
-    return out
-  }, [blocks])
-  const bindings = useMemo(() => {
-    const all = new Map<string, unknown>()
-    // A block whose ui_patch produced a newer version is a pointer here: its
-    // inputs are gone from this answer and its live copy (the `ui_patch` card)
-    // publishes instead. Collecting its fields would resurrect a value the page
-    // no longer has an input for.
-    for (const b of blocks) {
-      if (b.type !== 'catalog') continue
-      if (isSuperseded(blockUiId(props.callId ?? '', b.id))) continue
-      const nodes = nodesByBlock.get(b.id)
-      if (!nodes) continue
-      for (const [key, value] of collectBindings(nodes.values(), b.root)) if (!all.has(key)) all.set(key, value)
-    }
-    return all
-  }, [blocks, nodesByBlock, versions, props.callId])
+  const nodesByBlock = useMemo(() => indexCatalogBlockNodes(blocks), [blocks])
+  const bindings = useMemo(() => collectTreesBindings(
+    blocks
+      .filter(b => b.type === 'catalog' && !isSuperseded(blockUiId(props.callId ?? '', b.id)))
+      .map(b => ({ nodes: nodesByBlock.get(b.id) ?? EMPTY_NODES, root: b.root })),
+  ), [blocks, nodesByBlock, versions, props.callId])
   const computedSpecs = useMemo(
     () => blocks.filter(b => b.type === 'catalog' && Array.isArray(b.computed)).map(b => b.computed as unknown[]),
     [blocks],
@@ -155,14 +143,14 @@ export function ComposeView(props: ToolViewProps) {
     () => props.phase === 'result' ? (stopped ? CLOSED_POLICY : policyFromMeta(block?.meta)) : PENDING_POLICY,
     [props.phase, stopped, block?.meta],
   )
-  const guard = useMemo(() => new BridgeGuard({ policy, armDelayMs: 0, minIntervalMs: 1000 }), [policy])
   const [sending, setSending] = useState(false)
   const [copied, setCopied] = useState(false)
   const { t } = props
   const heading = title || t('compose.title')
   const settled = props.phase === 'result' && !stopped
-  const env = useMemo<RenderEnv>(() => ({
-    controlled: props.controlled, sessionId: props.sessionId,
+  const { env, guard } = useSurfaceEnv({
+    controlled: props.controlled,
+    sessionId: props.sessionId,
     nodes: EMPTY_NODES,
     streaming: !settled,
     stopped,
@@ -170,10 +158,9 @@ export function ComposeView(props: ToolViewProps) {
     callId: props.callId,
     computed,
     policy,
-    send: settled
-      ? async (text) => { await props.sendPrompt(guard.admitPrompt(text)) }
-      : () => Promise.reject(new Error(t('render.notReady'))),
-  }), [props.controlled, props.sessionId, settled, stopped, t, props.callId, computed, policy, props.sendPrompt, guard])
+    sendPrompt: props.sendPrompt,
+    ready: settled,
+  })
   const sendNewSessionPrompt = useMemo<ToolViewProps['sendNewSessionPrompt']>(
     () => settled && props.sendNewSessionPrompt
       ? async (text, uiId, nodeId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), uiId, nodeId) }
@@ -288,6 +275,3 @@ function BlockItem(props: { block: ComposeBlock; env: RenderEnv; settled: boolea
   }
   return <CatalogBlock block={block} env={env} nodes={props.nodes} sendNewSessionPrompt={props.sendNewSessionPrompt} />
 }
-
-/** Placeholder nodes for non-catalog blocks (kept stable so memoization holds). */
-const EMPTY_NODES: ReadonlyMap<string, UiNode> = new Map()

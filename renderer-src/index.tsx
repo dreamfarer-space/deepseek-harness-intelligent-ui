@@ -3,20 +3,28 @@
  * Contract: mount(element, {sendPrompt, onHeight}), render(snapshot), setTheme(), dispose().
  * No DSH session, Remote credentials or RPC APIs enter the renderer.
  */
-import { useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
+import { useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { catalogRevision, subscribeCatalog } from '../src/catalog/extensions.js'
 import { validateTree } from '../src/catalog/catalog.js'
 import { validateWidget } from '../src/tools/widget-validation.js'
-import { BridgeGuard } from '../client-src/bridge.ts'
 import { BlueprintFrame } from '../client-src/blueprint.tsx'
 import { DEFAULT_POLICY, PENDING_POLICY, policyFromMeta } from '../client-src/policy.ts'
 import { STYLES } from '../client-src/styles.ts'
 import { themePalette } from '../client-src/theme.ts'
 import { en, zh } from '../client-src/locales.ts'
-import { renderNode, type UiNode, type RenderEnv } from '../client-src/catalog/components.tsx'
+import { renderNode, type RenderEnv } from '../client-src/catalog/components.tsx'
+import {
+  EMPTY_NODES,
+  blockUiId,
+  collectTreesBindings,
+  createBlockEnv,
+  indexCatalogBlockNodes,
+  indexNodes,
+  useSurfaceEnv,
+} from '../client-src/catalog/surface.ts'
 import { ChoiceGroup } from '../client-src/catalog/choice-group.tsx'
-import { collectBindings, useComputedContext } from '../client-src/catalog/computed-context.ts'
+import { useComputedContext } from '../client-src/catalog/computed-context.ts'
 import { WidgetWithErrors } from '../client-src/widget/WidgetWithErrors.tsx'
 import { Markdown } from '../client-src/compose/Markdown.tsx'
 import type { WidgetPolicy } from '../client-src/policy.ts'
@@ -63,24 +71,11 @@ const readDefinition = (value: unknown): Record<string, unknown> | undefined =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 
-/** Index a catalog tree's components by id (first definition wins). */
-function treeNodes(list: unknown): Map<string, UiNode> {
-  const map = new Map<string, UiNode>()
-  if (Array.isArray(list)) {
-    for (const node of list) {
-      if (!isRecord(node) || typeof node.id !== 'string' || typeof node.type !== 'string') continue
-      if (!map.has(node.id as string)) map.set(node.id as string, node as unknown as UiNode)
-    }
-  }
-  return map
-}
-
 function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableUiArtifact; host: RendererHost; theme: 'light' | 'dark'; locale?: string }) {
   const catalogVersion = useSyncExternalStore(subscribeCatalog, catalogRevision, catalogRevision)
   const definition = readDefinition(artifact.definition)
   const streaming = artifact.streaming === true
   const policy = useMemo(() => streaming ? PENDING_POLICY : policyFromMeta({ policy: artifact.policy ?? DEFAULT_POLICY }), [streaming, artifact.policy])
-  const guard = useMemo(() => new BridgeGuard({ policy, armDelayMs: 200, minIntervalMs: 1000 }), [policy])
   const activeLocale = locale || host.locale || 'en'
   const dict = activeLocale.toLowerCase().startsWith('zh') ? zh : en
   const t = useMemo<Translate>(() => ((key: keyof typeof zh, vars?: Record<string, string | number>) => {
@@ -110,42 +105,21 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
         : (artifact.kind === 'composition' && !Array.isArray(definition.blocks))
           ? 'Unsupported or invalid UI definition: composition blocks must be an array'
           : 'Unsupported or invalid UI definition'
-  const nodes = useMemo(() => new Map<string, UiNode>(
-    Array.isArray(definition?.components)
-      ? definition.components.filter((node): node is UiNode =>
-          !!node && typeof node === 'object' && typeof node.id === 'string' && typeof node.type === 'string'
-        ).map(node => [node.id, node])
-      : [],
-  ), [definition])
+  const nodes = useMemo(() => indexNodes(definition?.components), [definition])
   // Linkage (Issue #84, Phase 2): one field pool and one evaluated `computed`
   // context per artifact, shared by every catalog block of a composition.
   const blocks = useMemo(
     () => (Array.isArray(definition?.blocks) ? definition.blocks.filter(isRecord) : []),
     [definition],
   )
-  const blockNodes = useMemo(() => {
-    const out = new Map<string, Map<string, UiNode>>()
-    for (const block of blocks) {
-      if (block.type === 'catalog' && typeof block.id === 'string') out.set(block.id, treeNodes(block.components))
-    }
-    return out
-  }, [blocks])
-  const bindings = useMemo(() => {
-    const all = new Map<string, unknown>()
-    // A composition shares one pool across its catalog blocks; a declarative
-    // artifact renders its own single tree into the same pool. Either way only
-    // nodes reachable from a tree's root can publish a value.
-    const trees: { nodes: Map<string, UiNode>; root: unknown }[] = artifact.kind === 'composition'
+  const blockNodes = useMemo(() => indexCatalogBlockNodes(blocks), [blocks])
+  const bindings = useMemo(() => collectTreesBindings(
+    artifact.kind === 'composition'
       ? blocks
         .filter(block => block.type === 'catalog' && typeof block.id === 'string')
-        .map(block => ({ nodes: blockNodes.get(block.id as string) ?? new Map<string, UiNode>(), root: block.root }))
-      : [{ nodes, root: definition?.root }]
-    for (const tree of trees) {
-      const root = typeof tree.root === 'string' ? tree.root : undefined
-      for (const [key, value] of collectBindings(tree.nodes.values(), root)) if (!all.has(key)) all.set(key, value)
-    }
-    return all
-  }, [artifact.kind, blocks, blockNodes, definition, nodes])
+        .map(block => ({ nodes: blockNodes.get(block.id as string) ?? EMPTY_NODES, root: block.root }))
+      : [{ nodes, root: definition?.root }],
+  ), [artifact.kind, blocks, blockNodes, definition, nodes])
   const computedSpecs = useMemo(
     () => artifact.kind === 'composition'
       ? blocks.filter(block => Array.isArray(block.computed)).map(block => block.computed as unknown[])
@@ -153,26 +127,32 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
     [artifact.kind, blocks, definition],
   )
   const computed = useComputedContext(artifact.uiId, bindings, computedSpecs)
-  const env = useMemo<RenderEnv>(() => ({
-    nodes, streaming, t, callId: artifact.uiId, policy,
+  const { env } = useSurfaceEnv({
+    nodes,
+    streaming,
+    t,
+    callId: artifact.uiId,
     computed,
-    controlled: host.controlled, sessionId: host.sessionId,
-    send: streaming
-      ? () => Promise.reject(new Error(t('render.notReady')))
-      : text => host.sendPrompt(guard.admitPrompt(text)),
-  }), [nodes, streaming, t, artifact.uiId, policy, computed, host, guard])
+    policy,
+    controlled: host.controlled,
+    sessionId: host.sessionId,
+    sendPrompt: host.sendPrompt,
+    ready: !streaming,
+    armDelayMs: 200,
+    minIntervalMs: 1000,
+  })
   const blockEnvs = useMemo(() => {
     const out = new Map<string, RenderEnv>()
     for (const block of blocks) {
       if (block.type === 'catalog') {
         const blockId = String(block.id)
         if (!out.has(blockId)) {
-          out.set(blockId, { ...env, nodes: blockNodes.get(blockId) ?? new Map(), callId: `${artifact.uiId}#${blockId}` })
+          out.set(blockId, createBlockEnv(env, blockId, blockNodes.get(blockId) ?? EMPTY_NODES))
         }
       }
     }
     return out
-  }, [blocks, blockNodes, env, artifact.uiId])
+  }, [blocks, blockNodes, env])
   const wrapChoices = (content: ReactNode) => (
     <ChoiceGroup
       scope="surface"
@@ -244,7 +224,7 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
                                   t={t}
                                   controlled={host.controlled}
                                   sessionId={host.sessionId}
-                                  callId={`${artifact.uiId}#${block.id}`}
+                                  callId={blockUiId(artifact.uiId, String(block.id))}
                                   title={typeof block.title === 'string' ? block.title : 'Widget'}
                                   mode={streaming ? 'preview' : 'final'}
                                   persist={false}
