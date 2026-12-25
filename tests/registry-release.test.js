@@ -145,6 +145,7 @@ describe('registry release verification', () => {
 
   it.each([
     { path: 'package/../../escape', type: 'File' },
+    { path: 'package/sub\\escape', type: 'File' },
     { path: 'package/link', type: 'SymbolicLink', linkpath: '/etc/passwd' },
   ])('rejects unsafe archive entries: $path ($type)', async entry => {
     const header = new Header({ ...entry, size: 0, mode: 0o644 })
