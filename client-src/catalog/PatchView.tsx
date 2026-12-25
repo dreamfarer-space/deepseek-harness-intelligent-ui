@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react'
-import { BridgeGuard } from '../bridge.ts'
 import { useStashOnDrop } from '../interrupted.ts'
 import { PENDING_POLICY, policyFromMeta } from '../policy.ts'
 import { HeadButton, Problem, Shell } from '../shell.tsx'
@@ -8,11 +7,11 @@ import { parseArgs, scanPartialObject } from '../stream/partial-json.ts'
 import { patchedUiOf } from '../turn.ts'
 import { argsRawOf, interrupted, refused, resultText, type ToolViewProps } from '../types/dsh.ts'
 import { useLatestUiVersion } from '../versions.ts'
-import { renderNode, type RenderEnv } from './components.tsx'
+import { renderNode } from './components.tsx'
 import { ChoiceGroup } from './choice-group.tsx'
 import { collectBindings, useComputedContext } from './computed-context.ts'
 import { useLiveScope } from './live-scope.ts'
-import { indexNodes } from './RenderView.tsx'
+import { indexNodes, useSurfaceEnv } from './surface.ts'
 
 /** Stable empty list: a fresh array each render would re-register the surface. */
 const EMPTY_KEYS: readonly string[] = Object.freeze([])
@@ -46,7 +45,6 @@ export function PatchView(props: ToolViewProps) {
     () => props.phase === 'result' ? policyFromMeta(block?.meta) : PENDING_POLICY,
     [props.phase, block?.meta],
   )
-  const guard = useMemo(() => new BridgeGuard({ policy, armDelayMs: 0, minIntervalMs: 1000 }), [policy])
   // A patch replaces the whole tree, `computed` included: the new formulas are
   // evaluated against the same shared state pool as the version they replace.
   // The snapshot's `scope` names the fields sibling blocks publish, so a
@@ -85,8 +83,9 @@ export function PatchView(props: ToolViewProps) {
   const [sending, setSending] = useState(false)
   const { t } = props
   const title = ui?.title || latest?.title || t('render.title')
-  const env = useMemo<RenderEnv>(() => ({
-    controlled: props.controlled, sessionId: props.sessionId,
+  const { env } = useSurfaceEnv({
+    controlled: props.controlled,
+    sessionId: props.sessionId,
     nodes,
     streaming: false,
     t,
@@ -94,11 +93,11 @@ export function PatchView(props: ToolViewProps) {
     callId: ui?.uiId,
     computed,
     policy,
-    sendNewSession: props.sendNewSessionPrompt && ui
-      ? async (text, nodeId, uiId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), uiId ?? ui.uiId, nodeId) }
-      : undefined,
-    send: async (text) => { await props.sendPrompt(guard.admitPrompt(text)) },
-  }), [props.controlled, props.sessionId, nodes, t, ui, computed, policy, props.sendNewSessionPrompt, props.sendPrompt, guard])
+    sendPrompt: props.sendPrompt,
+    sendNewSessionPrompt: ui ? props.sendNewSessionPrompt : undefined,
+    ready: true,
+    newSessionUiId: ui?.uiId,
+  })
 
   if (!block) return <Shell kind="render" title={title} state="generating" status={t('patch.updating')} />
   if (refused(block)) {

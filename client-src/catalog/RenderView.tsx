@@ -1,28 +1,18 @@
 import { useMemo, useState } from 'react'
-import { BridgeGuard } from '../bridge.ts'
 import { CLOSED_POLICY, PENDING_POLICY, policyFromMeta } from '../policy.ts'
 import { BlueprintFrame } from '../blueprint.tsx'
 import { HeadButton, Problem, Shell, useThrottled } from '../shell.tsx'
 import { parseArgs, scanPartialObject } from '../stream/partial-json.ts'
 import { useStashOnDrop } from '../interrupted.ts'
 import { argsRawOf, interrupted, refused, resultText, type ToolViewProps } from '../types/dsh.ts'
-import { renderNode, type RenderEnv, type UiNode } from './components.tsx'
+import { renderNode, type UiNode } from './components.tsx'
+import { EMPTY_NODES, indexNodes, useSurfaceEnv } from './surface.ts'
 import { ChoiceGroup } from './choice-group.tsx'
 import { collectBindings, useComputedContext } from './computed-context.ts'
 import { usePartialArguments } from '../stream/args.ts'
 import { useLatestUiVersion } from '../versions.ts'
 
-function isNode(v: unknown): v is UiNode {
-  return !!v && typeof v === 'object' && typeof (v as UiNode).id === 'string' && typeof (v as UiNode).type === 'string'
-}
-
-export function indexNodes(list: unknown): Map<string, UiNode> {
-  const map = new Map<string, UiNode>()
-  if (Array.isArray(list)) for (const n of list) if (isNode(n) && !map.has(n.id)) map.set(n.id, n)
-  return map
-}
-
-const EMPTY_NODES: ReadonlyMap<string, UiNode> = new Map()
+export { indexNodes } from './surface.ts'
 
 interface Tree { title?: string; root?: string; nodes: Map<string, UiNode>; computed: readonly unknown[]; complete: boolean }
 
@@ -91,7 +81,6 @@ export function RenderView(props: ToolViewProps) {
     () => props.phase === 'result' ? (stopped ? CLOSED_POLICY : policyFromMeta(block?.meta)) : PENDING_POLICY,
     [props.phase, stopped, block?.meta],
   )
-  const guard = useMemo(() => new BridgeGuard({ policy, armDelayMs: 0, minIntervalMs: 1000 }), [policy])
   const [sending, setSending] = useState(false)
   // A later ui_patch shows this UI's newer version; this copy becomes a pointer.
   const latest = useLatestUiVersion(props.phase === 'result' ? props.callId : undefined)
@@ -99,8 +88,9 @@ export function RenderView(props: ToolViewProps) {
   const title = tree?.title || t('render.title')
 
   const settled = props.phase === 'result' && !stopped
-  const env = useMemo<RenderEnv>(() => ({
-    controlled: props.controlled, sessionId: props.sessionId,
+  const { env } = useSurfaceEnv({
+    controlled: props.controlled,
+    sessionId: props.sessionId,
     nodes: tree?.nodes ?? EMPTY_NODES,
     streaming: !settled,
     stopped,
@@ -108,13 +98,10 @@ export function RenderView(props: ToolViewProps) {
     callId: props.callId,
     computed,
     policy,
-    sendNewSession: settled && props.sendNewSessionPrompt
-      ? async (text, nodeId, uiId) => { await props.sendNewSessionPrompt!(guard.admitPrompt(text), uiId ?? props.callId, nodeId) }
-      : undefined,
-    send: settled
-      ? async (text) => { await props.sendPrompt(guard.admitPrompt(text)) }
-      : () => Promise.reject(new Error(t('render.notReady'))),
-  }), [props.controlled, props.sessionId, tree?.nodes, settled, stopped, t, props.callId, computed, policy, props.sendNewSessionPrompt, props.sendPrompt, guard])
+    sendPrompt: props.sendPrompt,
+    sendNewSessionPrompt: props.sendNewSessionPrompt,
+    ready: settled,
+  })
 
   if (block && refused(block)) {
     return (
