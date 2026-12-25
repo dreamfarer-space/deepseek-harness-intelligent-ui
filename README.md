@@ -124,7 +124,7 @@ https://github.com/user-attachments/assets/75900041-3880-4e21-97f8-21bfd41872ad
 
 ## 🚀 Quick start
 
-You need [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) **0.1.7 – 0.3.x** (`>=0.1.7-rc.1 <0.4.0-0`) and Node.js ≥ 22.13 (DSH `0.2.2`–`0.2.3-alpha.1` requires `>=24.9.0`; DSH `>=0.2.3-alpha.2` / `0.3.0` requires `^24.22.3 || >=26.13.1`; see [compatibility](docs/compatibility.md)), on Windows, Linux or macOS. Nothing is compiled during install: the package ships its prebuilt browser bundle and has no install scripts.
+You need [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) **0.1.7 – 0.4.x** (`>=0.1.7-rc.1 <0.5.0-0`) and Node.js ≥ 22.13 (DSH `0.2.2`–`0.2.3-alpha.1` requires `>=24.9.0`; DSH `>=0.2.3-alpha.2` / `0.3.0` / `0.4.0` requires `^24.22.3 || >=26.13.1`; see [compatibility](docs/compatibility.md)), on Windows, Linux or macOS. Nothing is compiled during install: the package ships its prebuilt browser bundle and has no install scripts.
 
 ```sh
 dsh plugin --profile web add deepseek-harness-intelligent-ui

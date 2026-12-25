@@ -55,9 +55,11 @@ describe('cli version gate', () => {
     expect(isSupportedDsh('0.3.0-alpha.1')).toBe(true)
     expect(isSupportedDsh('0.3.0-rc.1')).toBe(true)
     expect(isSupportedDsh('0.3.0')).toBe(true)
+    expect(isSupportedDsh('0.4.0-alpha.1')).toBe(true)
+    expect(isSupportedDsh('0.4.0')).toBe(true)
     expect(isSupportedDsh('0.1.5-rc.3')).toBe(false)
-    expect(isSupportedDsh('0.4.0-alpha.1')).toBe(false)
-    expect(isSupportedDsh('0.4.0')).toBe(false)
+    expect(isSupportedDsh('0.5.0-alpha.1')).toBe(false)
+    expect(isSupportedDsh('0.5.0')).toBe(false)
   })
   it('validates Node.js versions strictly without coercing prereleases or malformed strings', () => {
     const dsh030Range = '^24.22.3 || >=26.13.1'
@@ -184,12 +186,12 @@ describe('cli commands', () => {
     mkdirSync(path.join(dir, 'profiles', 'web'), { recursive: true })
     writeFileSync(path.join(dir, 'profiles', 'web', 'package.json'), JSON.stringify({ dependencies: { [NAME]: '0.2.18' } }))
 
-    const { run, calls } = fakeRun({ dsh: '0.4.0' })
+    const { run, calls } = fakeRun({ dsh: '0.5.0' })
     const io = quiet()
     expect(main(['uninstall'], { run, env: { DSH_HOME: dir }, nodeVersion: '24.22.3', ...io })).toBe(0)
     expect(calls.at(-1)).toEqual(['dsh', 'plugin', '--profile', 'web', 'remove', NAME])
     const text = io.out.join('\n')
-    expect(text).toMatch(/warn\s+dsh 0\.4\.0 is outside the supported range/)
+    expect(text).toMatch(/warn\s+dsh 0\.5\.0 is outside the supported range/)
     expect(text).toMatch(/proceeding with removal anyway/)
     expect(text).not.toMatch(/FAIL/)
     expect(text).not.toMatch(/allow-version/)
@@ -209,13 +211,13 @@ describe('cli commands', () => {
     expect(text022).toMatch(/proceeding with removal anyway/)
     expect(text022).not.toMatch(/FAIL/)
 
-    const fDry = fakeRun({ dsh: '0.4.0' })
+    const fDry = fakeRun({ dsh: '0.5.0' })
     const ioDry = quiet()
     expect(main(['uninstall', '--dry-run'], { run: fDry.run, env: { DSH_HOME: dir }, nodeVersion: '22.13.0', ...ioDry })).toBe(0)
     expect(fDry.calls.some(c => c.includes('remove'))).toBe(false)
     const textDry = ioDry.out.join('\n')
-    expect(textDry).toMatch(/warn\s+Node\.js 22\.13\.0 is older than 24\.22\.3 \(required by dsh 0\.4\.0\)/)
-    expect(textDry).toMatch(/warn\s+dsh 0\.4\.0 is outside the supported range/)
+    expect(textDry).toMatch(/warn\s+Node\.js 22\.13\.0 is older than 24\.22\.3 \(required by dsh 0\.5\.0\)/)
+    expect(textDry).toMatch(/warn\s+dsh 0\.5\.0 is outside the supported range/)
     expect(textDry).toMatch(/> dsh plugin --profile web remove deepseek-harness-intelligent-ui/)
     expect(textDry).not.toMatch(/FAIL/)
   })
@@ -239,16 +241,16 @@ describe('cli commands', () => {
   })
 
   it('install and doctor remain strictly gated on incompatible DSH and Node versions', () => {
-    const fDsh = fakeRun({ dsh: '0.4.0' })
+    const fDsh = fakeRun({ dsh: '0.5.0' })
     const ioInstallDsh = quiet()
     expect(main(['install'], { run: fDsh.run, env: { DSH_HOME: home() }, nodeVersion: '24.22.3', ...ioInstallDsh })).toBe(1)
     expect(fDsh.calls.some(c => c.includes('add'))).toBe(false)
-    expect(ioInstallDsh.out.join('\n')).toMatch(/FAIL\s+dsh 0\.4\.0 is outside the supported range/)
+    expect(ioInstallDsh.out.join('\n')).toMatch(/FAIL\s+dsh 0\.5\.0 is outside the supported range/)
     expect(ioInstallDsh.out.join('\n')).toMatch(/allow-version/)
 
     const ioDoctorDsh = quiet()
-    expect(main(['doctor'], { run: fakeRun({ dsh: '0.4.0' }).run, env: { DSH_HOME: home() }, nodeVersion: '24.22.3', ...ioDoctorDsh })).toBe(1)
-    expect(ioDoctorDsh.out.join('\n')).toMatch(/FAIL\s+dsh 0\.4\.0 is outside the supported range/)
+    expect(main(['doctor'], { run: fakeRun({ dsh: '0.5.0' }).run, env: { DSH_HOME: home() }, nodeVersion: '24.22.3', ...ioDoctorDsh })).toBe(1)
+    expect(ioDoctorDsh.out.join('\n')).toMatch(/FAIL\s+dsh 0\.5\.0 is outside the supported range/)
 
     const fNode = fakeRun({ dsh: '0.2.2-rc.1' })
     const ioInstallNode = quiet()
@@ -646,5 +648,108 @@ describe('cli diagnose (privacy-redacted diagnostics export)', () => {
     expect(serialized).not.toContain('other.internal')
     expect(serialized).not.toContain('__proto__')
     expect(serialized).not.toContain('tok_9fK2mP8q')
+  })
+
+  it('redacts mapTileUrl path segments to prevent path-embedded API key leaks and fails closed if bypassed', () => {
+    const dir = home()
+    const dshHome = path.join(dir, '.dsh')
+    const webDir = path.join(dshHome, 'profiles', 'web')
+    mkdirSync(webDir, { recursive: true })
+    const pathToken = 't0k3n9a8b7c6d5e4f3A2B1C0D9E8F7G6H'
+    const mapTileUrl = `https://tiles.example.invalid/v1/${pathToken}/{z}/{x}/{y}.png`
+    writeFileSync(path.join(webDir, 'cordis.patch.yml'), [
+      '- id: intelligent-ui',
+      '  config:',
+      `    mapTileUrl: "${mapTileUrl}"`,
+      '    mapTileAttribution: "© Tiles"',
+    ].join('\n'))
+
+    const { run } = fakeRun({ dsh: '0.2.0-rc.2', pnpm: '10.33.0' })
+    const { bundle, json } = diagnose(parseArgs(['diagnose', '--json']), {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: dir,
+    })
+
+    expect(bundle.selfCheck.zeroSecretLeaks).toBe(true)
+    expect(bundle.profile.cordisPatch.entries[0].config.mapTileUrl).toBe('https://tiles.example.invalid/[redacted-path]')
+    expect(json).not.toContain(pathToken)
+    expect(findLeaks(json, [pathToken], { checkHomePath: true, home: dir })).toEqual([])
+
+    // Root-only HTTPS mapTileUrl keeps origin; non-HTTPS / userinfo / query still fall back to [redacted-url]
+    const rootSummary = summarizeCordisPatch([
+      '- id: intelligent-ui',
+      '  config:',
+      '    mapTileUrl: "https://tile.openstreetmap.org/"',
+    ].join('\n'))
+    expect(rootSummary.entries[0].config.mapTileUrl).toBe('https://tile.openstreetmap.org')
+
+    const httpSummary = summarizeCordisPatch([
+      '- id: intelligent-ui',
+      '  config:',
+      '    mapTileUrl: "http://tiles.example.invalid/{z}/{x}/{y}.png"',
+    ].join('\n'))
+    expect(httpSummary.entries[0].config.mapTileUrl).toBe('[redacted-url]')
+
+    // Fail-closed check: if a path-embedded high-entropy URL token reaches diagnose output unredacted, diagnose must throw
+    writeFileSync(path.join(webDir, 'cordis.patch.yml'), [
+      '- id: intelligent-ui',
+      '  config:',
+      `    mapTileAttribution: "${mapTileUrl}"`,
+    ].join('\n'))
+    expect(() => diagnose(parseArgs(['diagnose']), {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: dir,
+    })).toThrow(/high-entropy-token/)
+  })
+
+  it('scrubs colonless URI tokens, quoted special-char passwords, and prefixed keys in diagnose --out', () => {
+    const dir = home()
+    const dshHome = path.join(dir, '.dsh')
+    const webDir = path.join(dshHome, 'profiles', 'web')
+    mkdirSync(webDir, { recursive: true })
+    const outFile = path.join(dir, 'out', 'hardened-diag.json')
+
+    const uriToken = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6'
+    const specialPass = 'Inert!Pass@2026#'
+    const prefixedVal = 'InertSecretValue123'
+    writeFileSync(path.join(webDir, 'cordis.patch.yml'), [
+      '- id: intelligent-ui',
+      '  config:',
+      `    mapTileAttribution: "https://${uriToken}@example.invalid/r password=\\"${specialPass}\\" db_password=${prefixedVal}"`,
+    ].join('\n'))
+
+    const { run } = fakeRun({ dsh: '0.2.0-rc.2', pnpm: '10.33.0' })
+    const io = quiet()
+    const code = main(['diagnose', '--out', outFile], {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: dir,
+      ...io,
+    })
+    expect(code).toBe(0)
+    const written = readFileSync(outFile, 'utf8')
+    const parsed = JSON.parse(written)
+    expect(parsed.selfCheck.zeroSecretLeaks).toBe(true)
+    expect(written).not.toContain(uriToken)
+    expect(written).not.toContain(specialPass)
+    expect(written).not.toContain(prefixedVal)
+
+    // Verify fail-closed when redactor is bypassed
+    const blockedOut = path.join(dir, 'out', 'blocked-diag.json')
+    const blockedCode = main(['diagnose', '--out', blockedOut], {
+      run,
+      env: { DSH_HOME: dshHome },
+      nodeVersion: '22.13.0',
+      home: dir,
+      ...quiet(),
+      _redact: v => v,
+    })
+    expect(blockedCode).toBe(1)
+    expect(existsSync(blockedOut)).toBe(false)
   })
 })

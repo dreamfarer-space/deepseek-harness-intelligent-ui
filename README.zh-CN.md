@@ -124,7 +124,7 @@ https://github.com/user-attachments/assets/75900041-3880-4e21-97f8-21bfd41872ad
 
 ## 🚀 快速开始
 
-需要 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) **0.1.7 – 0.3.x**（`>=0.1.7-rc.1 <0.4.0-0`）和 Node.js ≥ 22.13（DSH `0.2.2`–`0.2.3-alpha.1` 需要 `>=24.9.0`；DSH `>=0.2.3-alpha.2` / `0.3.0` 需要 `^24.22.3 || >=26.13.1`；详见[兼容性文档](docs/compatibility.md)），Windows、Linux、macOS 均可。安装不需要编译：npm 包自带预构建的浏览器端 bundle，没有任何安装脚本。
+需要 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) **0.1.7 – 0.4.x**（`>=0.1.7-rc.1 <0.5.0-0`）和 Node.js ≥ 22.13（DSH `0.2.2`–`0.2.3-alpha.1` 需要 `>=24.9.0`；DSH `>=0.2.3-alpha.2` / `0.3.0` / `0.4.0` 需要 `^24.22.3 || >=26.13.1`；详见[兼容性文档](docs/compatibility.md)），Windows、Linux、macOS 均可。安装不需要编译：npm 包自带预构建的浏览器端 bundle，没有任何安装脚本。
 
 ```sh
 dsh plugin --profile web add deepseek-harness-intelligent-ui
