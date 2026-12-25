@@ -26,10 +26,10 @@ tags so maintenance hotfixes never hijack GitHub's Latest release); an existing
 different attachment fails instead of being overwritten.
 
 The supported DSH prerelease peer ranges include the explicitly supported
-0.2.0–0.2.4 and 0.3.0–0.3.2 prerelease lines (and the matching cordis 4.0.6,
-4.1.0, 4.2.0, 4.2.1 and 4.3.0 prerelease ranges) so ordinary npm co-installation
-and DSH's own compatibility gate agree on those versions. CI checks both semver
-behaviors.
+0.2.0–0.2.4, 0.3.0–0.3.2 and 0.4.0–0.4.2 prerelease lines (and the matching
+cordis 4.0.6, 4.1.0, 4.2.0, 4.2.1, 4.2.2 and 4.3.0 prerelease ranges) so
+ordinary npm co-installation and DSH's own compatibility gate agree on those
+versions. CI checks both semver behaviors.
 
 ## npm Trusted Publishing
 
