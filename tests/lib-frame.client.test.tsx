@@ -263,6 +263,7 @@ describe('catalog Mermaid LibFrame loading state', () => {
         kind: 'declarative',
         uiId: 'p-mermaid-zh',
         version: 1,
+        policy: DEFAULT_POLICY,
         definition: {
           root: 'd',
           components: [{ id: 'd', type: 'Mermaid', props: { code: 'flowchart LR\n  A-->B' } }],
@@ -278,6 +279,7 @@ describe('catalog Mermaid LibFrame loading state', () => {
         kind: 'declarative',
         uiId: 'p-mermaid-en',
         version: 1,
+        policy: DEFAULT_POLICY,
         definition: {
           root: 'd',
           components: [{ id: 'd', type: 'Mermaid', props: { code: 'flowchart LR\n  A-->B' } }],

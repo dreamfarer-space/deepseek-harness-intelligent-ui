@@ -1,4 +1,4 @@
-import { fromFrame } from './fixtures/widget-channel.ts'
+import { channelFor, fromFrame } from './fixtures/widget-channel.ts'
 // @vitest-environment jsdom
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -247,5 +247,119 @@ describe('portable declarative linkage', () => {
     act(() => renderer.render({ kind: 'declarative', uiId: 'portable-2', version: 1, definition: orphaned }))
     expect(host.querySelector('input')).toBeNull()
     expect(host.querySelector('[role=progressbar]')!.getAttribute('aria-valuenow')).toBe('0')
+  })
+})
+
+describe('portable renderer fail-closed policy enforcement', () => {
+  const imageArtifact = (uiId: string, policy?: unknown): PortableUiArtifact => ({
+    kind: 'declarative',
+    uiId,
+    version: 1,
+    definition: {
+      root: 'img',
+      components: [
+        { id: 'img', type: 'Image', props: { src: 'https://disallowed.invalid/marker.png', alt: 'Marker photo' } },
+      ],
+    },
+    ...(policy !== undefined ? { policy: policy as PortableUiArtifact['policy'] } : {}),
+  })
+
+  const widgetArtifact = (uiId: string, policy?: unknown): PortableUiArtifact => ({
+    kind: 'widget',
+    uiId,
+    version: 1,
+    title: 'Policy Widget',
+    definition: { html: '<p>inert</p>' },
+    ...(policy !== undefined ? { policy: policy as PortableUiArtifact['policy'] } : {}),
+  })
+
+  it.each([
+    ['omitted', undefined],
+    ['null', null],
+    ['array', []],
+    ['primitive', 'malformed'],
+  ])('fails closed when artifact.policy is %s (no default CDN CSP, no <img>, openLink blocked)', async (label, badPolicy) => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    try {
+      act(() => renderer.render(widgetArtifact(`fc-widget-${label}`, badPolicy)))
+      const frame = host.querySelector('iframe')!
+      expect(frame).not.toBeNull()
+      const srcDoc = frame.getAttribute('srcdoc')!
+      expect(srcDoc).not.toContain('https://esm.sh')
+      expect(srcDoc).not.toContain('https://cdn.jsdelivr.net')
+      expect(srcDoc).not.toContain('https://unpkg.com')
+
+      const port = channelFor(frame)
+      await act(async () => {
+        fromFrame(frame, { type: 'rpc', id: 1, method: 'openLink', params: { url: 'https://example.com/path' } })
+      })
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result',
+        id: 1,
+        ok: false,
+        error: expect.stringMatching(/not allowed/),
+      }))
+
+      act(() => renderer.render(imageArtifact(`fc-img-${label}`, badPolicy)))
+      expect(host.querySelector('img')).toBeNull()
+      const fallback = host.querySelector('.diui-photo-fallback')
+      expect(fallback).not.toBeNull()
+      expect(fallback?.getAttribute('data-pending')).toBeNull()
+    } finally {
+      openSpy.mockRestore()
+    }
+  })
+
+  it('honors an explicit artifact.policy for CDN CSP, declarative Image, and openLink', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const explicitPolicy: PortableUiArtifact['policy'] = {
+      cdn: ['https://cdn.approved.example'],
+      allowNetwork: false,
+      maxHeight: 2400,
+      sendPromptMaxChars: 4000,
+      openLinkOrigins: ['https://links.approved.example'],
+      mapTiles: null,
+      allowMedia: true,
+      mediaOrigins: ['https://disallowed.invalid'],
+    }
+    try {
+      act(() => renderer.render(widgetArtifact('explicit-widget', explicitPolicy)))
+      const frame = host.querySelector('iframe')!
+      expect(frame).not.toBeNull()
+      const srcDoc = frame.getAttribute('srcdoc')!
+      expect(srcDoc).toContain('https://cdn.approved.example')
+      expect(srcDoc).not.toContain('https://esm.sh')
+
+      const port = channelFor(frame)
+      await act(async () => {
+        fromFrame(frame, { type: 'rpc', id: 2, method: 'openLink', params: { url: 'https://links.approved.example/docs' } })
+      })
+      expect(openSpy).toHaveBeenCalledWith('https://links.approved.example/docs', '_blank', 'noopener,noreferrer')
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result',
+        id: 2,
+        ok: true,
+        value: { opened: true },
+      }))
+
+      await act(async () => {
+        fromFrame(frame, { type: 'rpc', id: 3, method: 'openLink', params: { url: 'https://unapproved.invalid/docs' } })
+      })
+      expect(openSpy).toHaveBeenCalledTimes(1)
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result',
+        id: 3,
+        ok: false,
+        error: expect.stringMatching(/not an allowed origin/),
+      }))
+
+      act(() => renderer.render(imageArtifact('explicit-img', explicitPolicy)))
+      const img = host.querySelector<HTMLImageElement>('img')
+      expect(img).not.toBeNull()
+      expect(img?.getAttribute('src')).toBe('https://disallowed.invalid/marker.png')
+    } finally {
+      openSpy.mockRestore()
+    }
   })
 })
