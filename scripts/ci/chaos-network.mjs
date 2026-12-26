@@ -207,6 +207,7 @@ async function main() {
           uiId: 'chaos-media-partial',
           version: 1,
           title: 'Partial Media Failure',
+          policy: { cdn: [], allowNetwork: false, maxHeight: 2400, sendPromptMaxChars: 4000, openLinkOrigins: [], mapTiles: null, allowMedia: true, mediaOrigins: [] },
           definition: {
             root: 's',
             components: [
