@@ -268,6 +268,48 @@ describe('expr.js anti-DoS (<20ms) & computed precision/isolation', () => {
     expect(maxMs).toBeLessThan(20)
   })
 
+  it('scans deeply nested, hostile-key, and mismatched partial JSON safely within 20ms', () => {
+    const beforeProtoKeys = Object.keys(Object.prototype)
+
+    // 5,000-level alternating nesting must not overflow the call stack.
+    const deep5000 = '{"a":['.repeat(5000)
+    const scanned5000 = scanPartialObject(deep5000)
+    expect(Object.getPrototypeOf(scanned5000)).toBeNull()
+    expect(scanned5000.a?.complete).toBe(false)
+
+    // 800-level alternating nesting must stay linear and finish well under 20ms.
+    const deep800 = '{"a":['.repeat(800)
+    const t0 = performance.now()
+    const scanned800 = scanPartialObject(deep800)
+    const elapsed = performance.now() - t0
+    expect(elapsed).toBeLessThan(20)
+    expect(Object.getPrototypeOf(scanned800)).toBeNull()
+    expect(scanned800.a?.complete).toBe(false)
+
+    // "__proto__" key must remain a plain own property on a null-prototype object.
+    const protoScanned = scanPartialObject('{"__proto__":{"polluted":true},"ok":1}')
+    expect(Object.getPrototypeOf(protoScanned)).toBeNull()
+    expect(Object.hasOwn(protoScanned, '__proto__')).toBe(true)
+    expect(protoScanned['__proto__']).toEqual({ value: { polluted: true }, complete: true })
+    expect(protoScanned.ok).toEqual({ value: 1, complete: true })
+    expect(protoScanned.constructor).toBeUndefined()
+    expect(protoScanned.toString).toBeUndefined()
+    expect(Object.keys(Object.prototype)).toEqual(beforeProtoKeys)
+    expect(({}).polluted).toBeUndefined()
+
+    // Mismatched brackets must never produce false complete matches.
+    const mismatched = scanPartialObject('{"a":[1,2},"b":3}')
+    expect(mismatched.a?.complete).toBe(false)
+    expect(mismatched.b).toBeUndefined()
+    const nestedMismatch = scanPartialObject('{"a":{"b":[1,2}}')
+    expect(nestedMismatch.a?.complete).toBe(false)
+
+    // Escaped quotes and brackets inside strings must not corrupt bracket indexing.
+    const escaped = scanPartialObject('{"a":"x\\"}]\\\\","b":[1,2]}')
+    expect(escaped.a).toEqual({ value: 'x"}]\\', complete: true })
+    expect(escaped.b).toEqual({ value: [1, 2], complete: true, completeItems: 2 })
+  })
+
   it('isolates broken/cyclic/div-by-zero formulas and keeps null/empty distinct from 0', () => {
     const spec = [
       { id: 'healthy', expr: 'price * qty', format: { style: 'decimal', maximumFractionDigits: 2 } },
