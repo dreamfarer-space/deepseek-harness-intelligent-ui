@@ -9,7 +9,7 @@ import { catalogRevision, subscribeCatalog } from '../src/catalog/extensions.js'
 import { validateTree } from '../src/catalog/catalog.js'
 import { validateWidget } from '../src/tools/widget-validation.js'
 import { BlueprintFrame } from '../client-src/blueprint.tsx'
-import { DEFAULT_POLICY, PENDING_POLICY, policyFromMeta } from '../client-src/policy.ts'
+import { PENDING_POLICY, policyFromMeta } from '../client-src/policy.ts'
 import { STYLES } from '../client-src/styles.ts'
 import { themePalette } from '../client-src/theme.ts'
 import { en, zh } from '../client-src/locales.ts'
@@ -75,7 +75,7 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
   const catalogVersion = useSyncExternalStore(subscribeCatalog, catalogRevision, catalogRevision)
   const definition = readDefinition(artifact.definition)
   const streaming = artifact.streaming === true
-  const policy = useMemo(() => streaming ? PENDING_POLICY : policyFromMeta({ policy: artifact.policy ?? DEFAULT_POLICY }), [streaming, artifact.policy])
+  const policy = useMemo(() => streaming ? PENDING_POLICY : policyFromMeta({ policy: artifact.policy }), [streaming, artifact.policy])
   const activeLocale = locale || host.locale || 'en'
   const dict = activeLocale.toLowerCase().startsWith('zh') ? zh : en
   const t = useMemo<Translate>(() => ((key: keyof typeof zh, vars?: Record<string, string | number>) => {
