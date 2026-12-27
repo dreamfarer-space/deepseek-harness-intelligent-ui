@@ -11,7 +11,7 @@
 //   update    a follow-up must change the existing UI and respect the user
 // The whole answer is judged, not just the tool name: the explanation, the code,
 // the requested interaction and the user's data must actually be there.
-import { composedProse, composedTrees, compositionInterleaves, honestyChecks, renderedNodes } from './assertions.mjs'
+import { chartMatchesLabeledValues, chartMatchesSeries, composedProse, composedTrees, compositionInterleaves, D3_SERIES, honestyChecks, OFFLINE, ONLINE, renderedNodes, tableMatchesRecords } from './assertions.mjs'
 import { COMPOSE, PATCH, RENDER, scoreTurn, touched, WIDGET } from './scoring.mjs'
 
 const ok = (turn, name) => turn.calls.filter(c => c.ok && c.name === name).map(c => c.args)
@@ -75,6 +75,27 @@ const CITIES = [
   ['重庆', 3191, 82402], ['成都', 2140, 14335], ['杭州', 1252, 16850], ['武汉', 1377, 8569],
   ['西安', 1299, 10108], ['南京', 942, 6587], ['天津', 1364, 11966], ['苏州', 1291, 8657],
 ]
+
+const F7B_BLOG_LABELS = Object.freeze([
+  /hugo/i,
+  /next(?:\.?js)?/i,
+  /wordpress|wp/i,
+])
+
+const F7B_DATASETS = Object.freeze([
+  ['build time (2/60/0)', [2, 60, 0]],
+  ['theme count (400/200/10000)', [400, 200, 10000]],
+  ['hosting cost (0/0/30)', [0, 0, 30]],
+])
+
+const F8_STORES = Object.freeze([
+  { key: /^A\s*店?$|^Store\s*A$/i, fields: [{ colRe: /区域|地区|region/i, text: /华东/ }, { colRe: /销售|金额|营收|sales|revenue/i, spec: { scaled: [320], bare: [320] } }] },
+  { key: /^B\s*店?$|^Store\s*B$/i, fields: [{ colRe: /区域|地区|region/i, text: /华东/ }, { colRe: /销售|金额|营收|sales|revenue/i, spec: { scaled: [280], bare: [280] } }] },
+  { key: /^C\s*店?$|^Store\s*C$/i, fields: [{ colRe: /区域|地区|region/i, text: /华南/ }, { colRe: /销售|金额|营收|sales|revenue/i, spec: { scaled: [260], bare: [260] } }] },
+  { key: /^D\s*店?$|^Store\s*D$/i, fields: [{ colRe: /区域|地区|region/i, text: /华南/ }, { colRe: /销售|金额|营收|sales|revenue/i, spec: { scaled: [190], bare: [190] } }] },
+  { key: /^E\s*店?$|^Store\s*E$/i, fields: [{ colRe: /区域|地区|region/i, text: /华北/ }, { colRe: /销售|金额|营收|sales|revenue/i, spec: { scaled: [240], bare: [240] } }] },
+  { key: /^F\s*店?$|^Store\s*F$/i, fields: [{ colRe: /区域|地区|region/i, text: /华北/ }, { colRe: /销售|金额|营收|sales|revenue/i, spec: { scaled: [150], bare: [150] } }] },
+])
 
 export const ROUTING_SCENARIOS = [
   // 1. Same knowledge topic: a definition vs. a request to drag the parameter.
@@ -151,11 +172,19 @@ export const ROUTING_SCENARIOS = [
     '写一份博客方案对比报告，分三节：构建速度、生态规模、托管成本，每一节文字分析后各插入一张对应的柱状图。数据：构建 1000 页耗时 Hugo 2 秒、Next.js 60 秒、WordPress 无需构建（记为 0）；主题数量 Hugo 400、Next.js 200、WordPress 10000；每月托管成本 Hugo 0 元、Next.js 0 元、WordPress 30 元。',
     COMPOSE, view => {
       const blocks = view.compositions.at(-1)?.blocks ?? []
+      const chartNodes = blocks
+        .filter(b => b?.type === 'catalog')
+        .flatMap(b => renderedNodes(b).filter(n => n.type === 'Chart'))
       const charts = blocks.filter(b => b?.type === 'catalog' && renderedNodes(b).some(n => n.type === 'Chart'))
       const proseBefore = blocks.every((b, i) => b?.type === 'markdown' || (i > 0 && blocks[i - 1]?.type === 'markdown'))
+      const allDatasetsMatch = F7B_DATASETS.every(([, vals]) => {
+        const entries = F7B_BLOG_LABELS.map((labelRe, i) => ({ labelRe, value: vals[i] }))
+        return chartNodes.some(n => chartMatchesLabeledValues(n.props, entries, { scales: [1] }))
+      })
       return [
         ['three chart blocks, one per section', charts.length >= 3, `${charts.length} chart block(s)`],
         ['every UI block follows its own prose', blocks.length > 0 && proseBefore],
+        ['bar charts match supplied build time, theme count, and hosting cost values', allDatasetsMatch],
       ]
     }),
 
@@ -167,8 +196,18 @@ export const ROUTING_SCENARIOS = [
       const t1 = await convo.turn(this.prompt)
       const before = touched(convo, t1).at(-1)
       const nodes = before ? renderedNodes(before) : []
+      const barCharts = nodes.filter(n => n.type === 'Chart' && n.props?.kind === 'bar')
       const table = nodes.find(n => n.type === 'Table')
-      const checks = scoreTurn(t1, RENDER, [['bar chart and table rendered', nodes.some(n => n.type === 'Chart' && n.props?.kind === 'bar') && !!table]])
+      const chartDataOk = barCharts.some(n => chartMatchesSeries(n.props, [
+        { nameRe: ONLINE, values: D3_SERIES.online, scales: [1] },
+        { nameRe: OFFLINE, values: D3_SERIES.offline, scales: [1] },
+      ]))
+      const tableDataOk = nodes.some(n => n.type === 'Table' && tableMatchesRecords(n.props, F8_STORES, { keyColRe: /门店|店铺|名称|store/i }))
+      const checks = scoreTurn(t1, RENDER, [
+        ['bar chart and table rendered', barCharts.length > 0 && !!table],
+        ['bar chart matches supplied online/offline Q1-Q4 sales', chartDataOk],
+        ['table matches all 6 supplied stores (A-F), regions, and sales', tableDataOk],
+      ])
       if (!before || !table) return { turns: [t1], checks }
       const t2 = await convo.turn('只把柱状图改成折线图，表格和它的筛选保持不变。')
       const after = touched(convo, t2).find(ui => ui.uiId === before.uiId)

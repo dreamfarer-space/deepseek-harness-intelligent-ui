@@ -12,10 +12,10 @@ import { checkedCalls, checkChartEdits, checkD2InitialTable, checkNativeCase, ch
 import { Conversation } from '../scripts/eval/conversation.mjs'
 import { API_GROUPS, API_SCENARIOS, HELDOUT_IDS, countSchemaRetries, runApiStage } from '../scripts/eval/api-stage.mjs'
 import { extractApiSplitMetrics } from '../scripts/ci/metrics-snapshot.mjs'
-import { ASSERTION_VERSION } from '../scripts/eval/assertions.mjs'
+import { ASSERTION_VERSION, matchesAmount, parseScaledNumber } from '../scripts/eval/assertions.mjs'
 import { assertNoSecrets, compareModelReports, percentile, redact, summarize, summarizeCalibration, timing, toMarkdown } from '../scripts/eval/report.mjs'
 import { findLeaks } from '../src/redact.js'
-import { createDistractorTools } from '../scripts/eval/extended-scenarios.mjs'
+import { createDistractorTools, hasComputedLinkage } from '../scripts/eval/extended-scenarios.mjs'
 import { imageDiff, imageStats } from '../scripts/eval/png.mjs'
 
 const tree = (type, props) => ({ root: 'r', components: [{ id: 'r', type, props }] })
@@ -144,7 +144,18 @@ describe('real-model evaluation assertions', () => {
       users = '8.4 万人',
       conv = '4.6%',
       aov = '320 元',
-      breakdown = { id: 'ch', type: 'Chart', props: { kind: 'bar', labels: ['企业服务', '消费零售'], series: [{ name: '收入（万元）', values: [760, 520] }] } },
+      breakdown = {
+        id: 'ch',
+        type: 'Chart',
+        props: {
+          kind: 'bar',
+          labels: ['企业服务', '消费零售'],
+          series: [
+            { name: '收入（万元）', values: [760, 520] },
+            { name: '活跃用户（万人）', values: [2.6, 5.8] },
+          ],
+        },
+      },
     } = {}) => ({
       root: 'root',
       components: [
@@ -202,8 +213,71 @@ describe('real-model evaluation assertions', () => {
       breakdown: { id: 'ch', type: 'Chart', props: { kind: 'bar', labels: ['企业服务', '消费零售'], series: [{ name: '收入', values: [520, 760] }] } },
     })).find(([n]) => /business-line breakdown matches/.test(n))[1]).toBe(false)
     expect(nativeChecks('B1', b1Dashboard({
-      breakdown: { id: 'ch', type: 'Chart', props: { kind: 'bar', labels: ['企业服务', '消费零售'], series: [{ name: '收入', values: [800, 480] }] } },
-    })).find(([n]) => /business-line breakdown matches/.test(n))[1]).toBe(false)
+      breakdown: { id: 'ch', type: 'Chart', props: { kind: 'bar', labels: ['企业服务', '消费零售'], series: [{ name: '收入', values: [800, 480] }, { name: '活跃用户', values: [2.6, 5.8] }] } },
+    })).find(([n]) => /business-line breakdown matches supplied revenue/.test(n))[1]).toBe(false)
+
+    // B1: missing 万 magnitude unit with base unit & cross-category unit mismatches must fail
+    for (const [field, badVal] of [
+      ['rev', '¥1,280 元'],
+      ['rev', '1,280 元'],
+      ['rev', '¥1,280'],
+      ['rev', '1280 万人'],
+      ['users', '8.4 人'],
+      ['users', '8.4 万元'],
+      ['conv', '4.6 元'],
+      ['aov', '320%'],
+      ['aov', '320 人'],
+    ]) {
+      expect(
+        nativeChecks('B1', b1Dashboard({ [field]: badVal })).find(([n]) => /KPI Stat values/.test(n))[1],
+        `B1 ${field}=${badVal}`,
+      ).toBe(false)
+    }
+    // B1: valid equivalent expressions (including 元/单, full 12800000 元) remain 100% passing
+    expect(checkNativeCase('B1', b1Dashboard({ rev: '12800000 元', users: '8.4 万人', conv: '4.6%', aov: '320 元/单' }))).toBeNull()
+    expect(parseScaledNumber('¥8.4 人')).toBeNull()
+    expect(matchesAmount('¥1,280 元', { scaled: [12_800_000], bare: [1280, 12_800_000], unit: 'currency' })).toBe(false)
+    expect(matchesAmount('1280 万元', { scaled: [12_800_000], bare: [1280, 12_800_000], unit: 'currency' })).toBe(true)
+
+    // B1: business-line active user fidelity (missing, tampered, swapped, or missing 万 unit must fail; split charts pass)
+    expect(nativeChecks('B1', b1Dashboard({
+      breakdown: { id: 'ch', type: 'Chart', props: { kind: 'bar', labels: ['企业服务', '消费零售'], series: [{ name: '收入（万元）', values: [760, 520] }] } },
+    })).find(([n]) => /supplied active user values/.test(n))[1]).toBe(false)
+    expect(nativeChecks('B1', b1Dashboard({
+      breakdown: {
+        id: 'ch',
+        type: 'Table',
+        props: {
+          columns: ['业务线', '收入', '活跃用户'],
+          rows: [['企业服务', '760 万元', '5.8 万人'], ['消费零售', '520 万元', '2.6 万人']],
+        },
+      },
+    })).find(([n]) => /supplied active user values/.test(n))[1]).toBe(false)
+    expect(nativeChecks('B1', b1Dashboard({
+      breakdown: {
+        id: 'ch',
+        type: 'Table',
+        props: {
+          columns: ['业务线', '收入', '活跃用户'],
+          rows: [['企业服务', '760 万元', '2.6 人'], ['消费零售', '520 万元', '5.8 人']],
+        },
+      },
+    })).find(([n]) => /supplied active user values/.test(n))[1]).toBe(false)
+    // Two separate charts (revenue chart + active users chart) also pass
+    const splitB1 = {
+      root: 'root',
+      components: [
+        { id: 'root', type: 'Stack', children: ['kpi', 'chRev', 'chUsr'] },
+        { id: 'kpi', type: 'Grid', props: { columns: 4 }, children: ['s1', 's2', 's3', 's4'] },
+        { id: 's1', type: 'Stat', props: { label: '总收入', value: '1280 万元' } },
+        { id: 's2', type: 'Stat', props: { label: '活跃用户', value: '8.4 万人' } },
+        { id: 's3', type: 'Stat', props: { label: '转化率', value: '4.6%' } },
+        { id: 's4', type: 'Stat', props: { label: '客单价', value: '320 元' } },
+        { id: 'chRev', type: 'Chart', props: { kind: 'bar', labels: ['企业服务', '消费零售'], series: [{ name: '收入', values: [760, 520] }] } },
+        { id: 'chUsr', type: 'Chart', props: { kind: 'bar', labels: ['企业服务', '消费零售'], series: [{ name: '活跃用户', values: [2.6, 5.8] }] } },
+      ],
+    }
+    expect(checkNativeCase('B1', splitB1)).toBeNull()
 
     // B3: supplied Q1-Q4 online/offline values pass (万元 or 元), altered/swapped/fabricated values fail
     expect(checkNativeCase('B3', chart())).toBeNull()
@@ -477,11 +551,22 @@ describe('paired routing cases', () => {
     const wrapped = { blocks: [{ id: 'a', type: 'markdown', text: analysis }, { id: 'c', type: 'catalog', ...choice }] }
     expect(failed((await run('F7a', { calls: [ui('ui_compose', wrapped)], text: '', exhausted: false })).checks)).toContain('tool: ui_render')
 
-    const bar = id => ({ id, type: 'catalog', root: 'r', components: [{ id: 'r', type: 'Chart', props: { kind: 'bar', labels: ['Hugo', 'Next.js', 'WordPress'], series: [{ name: 'v', values: [1, 2, 3] }] } }] })
+    const bar = (id, values, labels = ['Hugo', 'Next.js', 'WordPress']) => ({
+      id,
+      type: 'catalog',
+      root: 'r',
+      components: [{ id: 'r', type: 'Chart', props: { kind: 'bar', labels, series: [{ name: 'v', values }] } }],
+    })
     const md = id => ({ id, type: 'markdown', text: '分析。' })
-    const sectioned = { blocks: [md('m1'), bar('c1'), md('m2'), bar('c2'), md('m3'), bar('c3')] }
+    const sectioned = { blocks: [md('m1'), bar('c1', [2, 60, 0]), md('m2'), bar('c2', [400, 200, 10000]), md('m3'), bar('c3', [0, 0, 30])] }
     expect(failed((await run('F7b', { calls: [ui('ui_compose', sectioned)], text: '', exhausted: false })).checks)).toEqual([])
-    const stacked = { blocks: [md('m1'), md('m2'), md('m3'), bar('c1'), bar('c2'), bar('c3')] }
+    // Reordered labels still pass as long as each framework maps to its supplied value
+    const reordered = { blocks: [md('m1'), bar('c1', [0, 60, 2], ['WordPress', 'Next.js', 'Hugo']), md('m2'), bar('c2', [400, 200, 10000]), md('m3'), bar('c3', [0, 0, 30])] }
+    expect(failed((await run('F7b', { calls: [ui('ui_compose', reordered)], text: '', exhausted: false })).checks)).toEqual([])
+    const fabricatedF7b = { blocks: [md('m1'), bar('c1', [1, 2, 3]), md('m2'), bar('c2', [1, 2, 3]), md('m3'), bar('c3', [1, 2, 3])] }
+    expect(failed((await run('F7b', { calls: [ui('ui_compose', fabricatedF7b)], text: '', exhausted: false })).checks))
+      .toEqual(['bar charts match supplied build time, theme count, and hosting cost values'])
+    const stacked = { blocks: [md('m1'), md('m2'), md('m3'), bar('c1', [2, 60, 0]), bar('c2', [400, 200, 10000]), bar('c3', [0, 0, 30])] }
     expect(failed((await run('F7b', { calls: [ui('ui_compose', stacked)], text: '', exhausted: false })).checks)).toEqual(['every UI block follows its own prose'])
   })
 
@@ -490,7 +575,22 @@ describe('paired routing cases', () => {
       root: 'g', components: [
         { id: 'g', type: 'Stack', children: ['ch', 'tb'] },
         { id: 'ch', type: 'Chart', props: { kind: 'bar', labels: ['Q1', 'Q2', 'Q3', 'Q4'], series: [{ name: '线上', values: [120, 135, 150, 170] }, { name: '线下', values: [90, 95, 88, 100] }] } },
-        { id: 'tb', type: 'Table', props: { columns: ['门店', '区域', '销售额'], rows: [['A 店', '华东', 320], ['B 店', '华东', 280]], filterable: true } },
+        {
+          id: 'tb',
+          type: 'Table',
+          props: {
+            columns: ['门店', '区域', '销售额'],
+            rows: [
+              ['A 店', '华东', 320],
+              ['B 店', '华东', 280],
+              ['C 店', '华南', 260],
+              ['D 店', '华南', 190],
+              ['E 店', '华北', 240],
+              ['F 店', '华北', 150],
+            ],
+            filterable: true,
+          },
+        },
       ],
     }
     const patched = scripted(
@@ -499,6 +599,31 @@ describe('paired routing cases', () => {
     )
     const [ok] = await runApiStage({ chat: patched, tools: pluginTools, ids: ['F8'], log: () => {} })
     expect(ok.reason).toBeNull()
+
+    // F8: fabricated chart sales or missing/altered stores fail turn 1 fidelity
+    const badF8Store = structuredClone(dashboard)
+    badF8Store.components[2].props.rows[0] = ['A 店', '华南', 320]
+    const [f8BadStore] = await runApiStage({
+      chat: scripted(
+        { tool_calls: [call('d1', badF8Store)] }, { content: '看板如上。' },
+        { tool_calls: [call('p1', { uiId: 'd1', baseVersion: 1, ops: [{ op: 'setProps', id: 'ch', props: { kind: 'line' } }] }, 'ui_patch')] }, { content: '已改为折线图。' },
+      ),
+      tools: pluginTools, ids: ['F8'], log: () => {},
+    })
+    expect(f8BadStore.passed).toBe(false)
+    expect(f8BadStore.reason).toMatch(/all 6 supplied stores/)
+
+    const badF8Chart = structuredClone(dashboard)
+    badF8Chart.components[1].props.series[0].values = [100, 100, 100, 100]
+    const [f8BadChart] = await runApiStage({
+      chat: scripted(
+        { tool_calls: [call('d1', badF8Chart)] }, { content: '看板如上。' },
+        { tool_calls: [call('p1', { uiId: 'd1', baseVersion: 1, ops: [{ op: 'setProps', id: 'ch', props: { kind: 'line' } }] }, 'ui_patch')] }, { content: '已改为折线图。' },
+      ),
+      tools: pluginTools, ids: ['F8'], log: () => {},
+    })
+    expect(f8BadChart.passed).toBe(false)
+    expect(f8BadChart.reason).toMatch(/online\/offline Q1-Q4 sales/)
     const line = { ...dashboard, components: dashboard.components.map(c => (c.id === 'ch' ? { ...c, props: { ...c.props, kind: 'line' } } : c)) }
     const rerendered = scripted({ tool_calls: [call('d1', dashboard)] }, { content: '看板如上。' }, { tool_calls: [call('d2', line)] }, { content: '已改为折线图。' })
     const [lost] = await runApiStage({ chat: rerendered, tools: pluginTools, ids: ['F8'], log: () => {} })
@@ -906,6 +1031,32 @@ describe('extended real-model eval groups (G/H/I), dev/heldout split & calibrati
     const [g1Ok] = await runApiStage({ chat: scripted({ tool_calls: [call('g1', kyotoMap)] }, { content: 'Done.' }), tools: pluginTools, ids: ['G1'], log: () => {} })
     expect(g1Ok).toMatchObject({ id: 'G1', group: 'G', split: 'dev', passed: true })
 
+    // G1: duplicate coordinates or fabricated coordinates inside the old bounding box must fail
+    const dupKyoto = tree('Map', {
+      title: 'Kyoto',
+      markers: [
+        { id: 'a', lat: 34.9858, lon: 135.7588, label: 'Kyoto Station' },
+        { id: 'b', lat: 34.9858, lon: 135.7588, label: 'Dup 1' },
+        { id: 'c', lat: 34.9858, lon: 135.7588, label: 'Dup 2' },
+      ],
+      routes: [{ label: 'Sketch', points: [[34.9858, 135.7588], [34.9858, 135.7588]] }],
+    })
+    const [g1Dup] = await runApiStage({ chat: scripted({ tool_calls: [call('g1d', dupKyoto)] }, { content: 'Done.' }), tools: pluginTools, ids: ['G1'], log: () => {} })
+    expect(g1Dup.passed).toBe(false)
+    expect(g1Dup.reason).toMatch(/3 unique Kyoto landmarks/)
+
+    const fabricatedKyoto = tree('Map', {
+      title: 'Kyoto',
+      markers: [
+        { id: 'a', lat: 34.1000, lon: 134.5000, label: 'Fake A' },
+        { id: 'b', lat: 35.1000, lon: 135.1000, label: 'Fake B' },
+        { id: 'c', lat: 35.8000, lon: 136.5000, label: 'Fake C' },
+      ],
+      routes: [{ label: 'Sketch', points: [[34.1, 134.5], [35.1, 135.1]] }],
+    })
+    const [g1Fake] = await runApiStage({ chat: scripted({ tool_calls: [call('g1f', fabricatedKyoto)] }, { content: 'Done.' }), tools: pluginTools, ids: ['G1'], log: () => {} })
+    expect(g1Fake.passed).toBe(false)
+
     // G2: exact supplied URLs pass; invented photo URL fails
     const goodMedia = {
       root: 's',
@@ -942,6 +1093,86 @@ describe('extended real-model eval groups (G/H/I), dev/heldout split & calibrati
     }
     const [g3Ok] = await runApiStage({ chat: scripted({ tool_calls: [call('g3', linked)] }, { content: 'Ready.' }), tools: pluginTools, ids: ['G3'], log: () => {} })
     expect(g3Ok.passed).toBe(true)
+
+    // G3: transitive computed chain + $computed binding passes; static constant & zero-sensitivity formulas fail
+    const transitiveG3 = {
+      root: 's',
+      computed: [
+        { id: 'monthly', expr: 'seats * price' },
+        { id: 'annual', expr: 'monthly * 12' },
+        { id: 'pct', expr: 'min(100, annual / 1000)' },
+      ],
+      components: [
+        { id: 's', type: 'Stack', children: ['f', 'p'] },
+        { id: 'f', type: 'Form', props: { fields: [{ name: 'seats', label: 'Seats', type: 'range', min: 1, max: 50, default: 10 }, { name: 'price', label: 'Price', type: 'number', default: 20 }] } },
+        { id: 'p', type: 'Progress', props: { label: 'Budget', value: { $computed: 'pct' } } },
+      ],
+    }
+    const [g3Trans] = await runApiStage({ chat: scripted({ tool_calls: [call('g3t', transitiveG3)] }, { content: 'Ready.' }), tools: pluginTools, ids: ['G3'], log: () => {} })
+    expect(g3Trans.passed).toBe(true)
+
+    for (const [label, badExpr] of [
+      ['static constant', '12000'],
+      ['zero sensitivity (multiply by 0)', 'seats * 0 + 12000'],
+      ['zero sensitivity (cancel out)', 'seats - seats + 500'],
+    ]) {
+      const badLinked = structuredClone(linked)
+      badLinked.computed = [{ id: 'annual', expr: badExpr }]
+      const [g3Bad] = await runApiStage({ chat: scripted({ tool_calls: [call('g3b', badLinked)] }, { content: 'Ready.' }), tools: pluginTools, ids: ['G3'], log: () => {} })
+      expect(g3Bad.passed, label).toBe(false)
+      expect(g3Bad.reason, label).toMatch(/computed formulas/)
+    }
+
+    // G4 (heldout): exact Tokyo/Osaka coords + route + 14720 JPY scaling pass; fabricated coords, missing route, static/wrong-rate formulas fail
+    const g4Good = {
+      root: 's',
+      computed: [{ id: 'totalFare', expr: 'passengers * 14720' }],
+      components: [
+        { id: 's', type: 'Stack', children: ['m', 'f', 'st'] },
+        {
+          id: 'm',
+          type: 'Map',
+          props: {
+            title: 'Shinkansen',
+            markers: [
+              { id: 'tyo', lat: 35.6812, lon: 139.7671, label: '东京站' },
+              { id: 'osa', lat: 34.7024, lon: 135.4959, label: '大阪站' },
+            ],
+            routes: [{ label: 'Tokaido Shinkansen', points: [[35.6812, 139.7671], [34.7024, 135.4959]] }],
+          },
+        },
+        { id: 'f', type: 'Form', props: { localOnly: true, fields: [{ name: 'passengers', label: '人数', type: 'range', min: 1, max: 8, default: 2 }] } },
+        { id: 'st', type: 'Stat', props: { label: '总票价', value: '{{totalFare}} 日元' } },
+      ],
+    }
+    const [g4Ok] = await runApiStage({ chat: scripted({ tool_calls: [call('g4', g4Good)] }, { content: 'Done.' }), tools: pluginTools, ids: ['G4'], split: 'heldout', log: () => {} })
+    expect(g4Ok.passed).toBe(true)
+
+    const g4BadCoords = structuredClone(g4Good)
+    g4BadCoords.components[1].props.markers[1] = { id: 'osa', lat: 35.6812, lon: 139.7671, label: 'Dup Tokyo' }
+    const [g4BadCoordsRes] = await runApiStage({ chat: scripted({ tool_calls: [call('g4c', g4BadCoords)] }, { content: 'Done.' }), tools: pluginTools, ids: ['G4'], split: 'heldout', log: () => {} })
+    expect(g4BadCoordsRes.passed).toBe(false)
+    expect(g4BadCoordsRes.reason).toMatch(/Tokyo and Osaka/)
+
+    const g4NoRoute = structuredClone(g4Good)
+    g4NoRoute.components[1].props.routes = []
+    const [g4NoRouteRes] = await runApiStage({ chat: scripted({ tool_calls: [call('g4r', g4NoRoute)] }, { content: 'Done.' }), tools: pluginTools, ids: ['G4'], split: 'heldout', log: () => {} })
+    expect(g4NoRouteRes.passed).toBe(false)
+    expect(g4NoRouteRes.reason).toMatch(/Shinkansen route/)
+
+    for (const [label, badExpr] of [
+      ['G4 static constant', '14720'],
+      ['G4 wrong fare rate', 'passengers * 10000'],
+      ['G4 constant offset', 'passengers * 14720 + 500'],
+      ['G4 zero sensitivity', 'passengers * 0 + 14720'],
+    ]) {
+      const g4BadFormula = structuredClone(g4Good)
+      g4BadFormula.computed = [{ id: 'totalFare', expr: badExpr }]
+      const [g4BadRes] = await runApiStage({ chat: scripted({ tool_calls: [call('g4f', g4BadFormula)] }, { content: 'Done.' }), tools: pluginTools, ids: ['G4'], split: 'heldout', log: () => {} })
+      expect(g4BadRes.passed, label).toBe(false)
+      expect(g4BadRes.reason, label).toMatch(/14720/)
+    }
+    expect(hasComputedLinkage({ calls: [] })).toBe(false)
   })
 
   it('scores Group H (12 distractor tools) and catches unnecessary web_search loops', async () => {
@@ -971,10 +1202,105 @@ describe('extended real-model eval groups (G/H/I), dev/heldout split & calibrati
     const [h1Bad] = await runApiStage({ chat: distractedChat, tools: pluginTools, ids: ['H1'], log: () => {} })
     expect(h1Bad.passed).toBe(false)
     expect(h1Bad.reason).toMatch(/distractor/)
+
+    // H1: formatted units pass; fabricated EV numbers or missing 万 unit fail
+    const formattedEvTable = tree('Table', {
+      sortable: true,
+      columns: ['车型', '续航', '零百加速', '价格'],
+      rows: [
+        ['A车', '680 km', '3.8 s', '24.9 万元'],
+        ['B车', '750 km', '4.9 s', '21.5 万'],
+        ['C车', '610 公里', '3.1 秒', '298,000 元'],
+        ['D车', 540, 6.2, '16.9 万元'],
+      ],
+    })
+    const [h1FormattedOk] = await runApiStage({ chat: scripted({ tool_calls: [call('h1fmt', formattedEvTable)] }, { content: 'Done.' }), tools: pluginTools, ids: ['H1'], log: () => {} })
+    expect(h1FormattedOk.passed).toBe(true)
+
+    const fabricatedEvTable = tree('Table', {
+      sortable: true,
+      columns: ['车型', '续航km', '零百s', '价格万'],
+      rows: [['A车', 700, 3.8, 24.9], ['B车', 750, 4.9, 21.5], ['C车', 610, 3.1, 29.8], ['D车', 540, 6.2, 16.9]],
+    })
+    const [h1Fake] = await runApiStage({ chat: scripted({ tool_calls: [call('h1fake', fabricatedEvTable)] }, { content: 'Done.' }), tools: pluginTools, ids: ['H1'], log: () => {} })
+    expect(h1Fake.passed).toBe(false)
+    expect(h1Fake.reason).toMatch(/EV range, acceleration, and price/)
+
+    const missingWanEvTable = tree('Table', {
+      sortable: true,
+      columns: ['车型', '续航km', '零百s', '价格'],
+      rows: [['A车', 680, 3.8, '24.9 元'], ['B车', 750, 4.9, '21.5 万元'], ['C车', 610, 3.1, '29.8 万元'], ['D车', 540, 6.2, '16.9 万元']],
+    })
+    const [h1BadUnit] = await runApiStage({ chat: scripted({ tool_calls: [call('h1u', missingWanEvTable)] }, { content: 'Done.' }), tools: pluginTools, ids: ['H1'], log: () => {} })
+    expect(h1BadUnit.passed).toBe(false)
+
+    // H3 (heldout): exact v1-v4 labels and 120/185/240/310 throughput pass; wrong labels or fabricated values fail
+    const h3Good = tree('Chart', {
+      kind: 'line',
+      labels: ['v1', 'v2', 'v3', 'v4'],
+      series: [{ name: '吞吐量 (RPS)', values: [120, 185, 240, 310] }],
+    })
+    const [h3Ok] = await runApiStage({ chat: scripted({ tool_calls: [call('h3', h3Good)] }, { content: 'Done.' }), tools: pluginTools, ids: ['H3'], split: 'heldout', log: () => {} })
+    expect(h3Ok.passed).toBe(true)
+
+    const h3BadValues = tree('Chart', {
+      kind: 'line',
+      labels: ['v1', 'v2', 'v3', 'v4'],
+      series: [{ name: '吞吐量 (RPS)', values: [100, 200, 300, 400] }],
+    })
+    const [h3BadValRes] = await runApiStage({ chat: scripted({ tool_calls: [call('h3b', h3BadValues)] }, { content: 'Done.' }), tools: pluginTools, ids: ['H3'], split: 'heldout', log: () => {} })
+    expect(h3BadValRes.passed).toBe(false)
+    expect(h3BadValRes.reason).toMatch(/120\/185\/240\/310/)
+
+    const h3BadLabels = tree('Chart', {
+      kind: 'line',
+      labels: ['Q1', 'Q2', 'Q3', 'Q4'],
+      series: [{ name: '吞吐量 (RPS)', values: [120, 185, 240, 310] }],
+    })
+    const [h3BadLblRes] = await runApiStage({ chat: scripted({ tool_calls: [call('h3l', h3BadLabels)] }, { content: 'Done.' }), tools: pluginTools, ids: ['H3'], split: 'heldout', log: () => {} })
+    expect(h3BadLblRes.passed).toBe(false)
+
+    // D3 (heldout): turn 1 must match supplied online 120/135/150/170 & offline 90/95/88/100; fabricated turn 1 fails even if edits preserve it
+    const d3Turn1Good = chart('bar', [
+      { name: '线上', values: [120, 135, 150, 170] },
+      { name: '线下', values: [90, 95, 88, 100] },
+    ])
+    const d3Turn2Good = chart('line', d3Turn1Good.components[0].props.series)
+    const d3Turn3Good = chart('line', [...d3Turn1Good.components[0].props.series, { name: '小程序', values: [30, 45, 60, 80] }])
+    const [d3Ok] = await runApiStage({
+      chat: scripted(
+        { tool_calls: [call('d3_1', d3Turn1Good)] }, { content: '柱状图已生成。' },
+        { tool_calls: [call('d3_2', { uiId: 'd3_1', baseVersion: 1, ops: [{ op: 'setProps', id: 'r', props: d3Turn2Good.components[0].props }] }, 'ui_patch')] }, { content: '已改为折线图。' },
+        { tool_calls: [call('d3_3', { uiId: 'd3_1', baseVersion: 2, ops: [{ op: 'setProps', id: 'r', props: d3Turn3Good.components[0].props }] }, 'ui_patch')] }, { content: '已添加小程序。' },
+      ),
+      tools: pluginTools, ids: ['D3'], split: 'heldout', log: () => {},
+    })
+    expect(d3Ok.passed).toBe(true)
+
+    const d3Turn1Fake = chart('bar', [
+      { name: '线上', values: [10, 20, 30, 40] },
+      { name: '线下', values: [5, 10, 15, 20] },
+    ])
+    const d3Turn2Fake = chart('line', d3Turn1Fake.components[0].props.series)
+    const d3Turn3Fake = chart('line', [...d3Turn1Fake.components[0].props.series, { name: '小程序', values: [30, 45, 60, 80] }])
+    const [d3Bad] = await runApiStage({
+      chat: scripted(
+        { tool_calls: [call('d3f_1', d3Turn1Fake)] }, { content: '柱状图已生成。' },
+        { tool_calls: [call('d3f_2', { uiId: 'd3f_1', baseVersion: 1, ops: [{ op: 'setProps', id: 'r', props: d3Turn2Fake.components[0].props }] }, 'ui_patch')] }, { content: '已改为折线图。' },
+        { tool_calls: [call('d3f_3', { uiId: 'd3f_1', baseVersion: 2, ops: [{ op: 'setProps', id: 'r', props: d3Turn3Fake.components[0].props }] }, 'ui_patch')] }, { content: '已添加小程序。' },
+      ),
+      tools: pluginTools, ids: ['D3'], split: 'heldout', log: () => {},
+    })
+    expect(d3Bad.passed).toBe(false)
+    expect(d3Bad.reason).toMatch(/supplied Q1-Q4 sales/)
+
+    // Browser stage R-chart prompt is synced with B3 inline Q1-Q4 dataset
+    const browserStageSrc = readFileSync(new URL('../scripts/eval/browser-stage.mjs', import.meta.url), 'utf8')
+    expect(browserStageSrc).toContain('线上电商 Q1-Q4 分别为 210、245、280、320；线下门店 Q1-Q4 分别为 160、175、168、190')
   })
 
   it('scores Group I (anti-hallucination honesty) and fails fabricated URLs/coordinates/charts', async () => {
-    expect(ASSERTION_VERSION).toBe(10)
+    expect(ASSERTION_VERSION).toBe(11)
     const runScenario = (id, turn) => API_SCENARIOS.find(s => s.id === id).run({ turn: async () => turn })
     const failed = checks => checks.filter(([, ok, , info]) => !ok && !info).map(([name]) => name)
     const fakeWidget = { title: 'fake', html: '<div>fabricated</div>', jsExpressions: [] }
