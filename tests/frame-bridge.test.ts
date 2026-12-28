@@ -113,6 +113,60 @@ describe('bridge guard', () => {
     expect(policyFromMeta({ policy: null })).toBe(CLOSED_POLICY)
     expect(policyFromMeta({ policy: [] })).toBe(CLOSED_POLICY)
     expect(policyFromMeta({ policy: 'bad' })).toBe(CLOSED_POLICY)
-    expect(policyFromMeta({ policy: { maxHeight: 900, cdn: 'x' } })).toMatchObject({ maxHeight: 900, cdn: DEFAULT_POLICY.cdn })
+    // Empty, partial, or invalid-typed policy fields fail closed per capability.
+    expect(policyFromMeta({ policy: {} })).toMatchObject({
+      cdn: [],
+      allowNetwork: false,
+      openLinkOrigins: [],
+      allowOpenLink: false,
+      mapTiles: null,
+      allowMedia: false,
+      mediaOrigins: [],
+      closed: true,
+    })
+    expect(policyFromMeta({ policy: { maxHeight: 900, cdn: 'x' } })).toMatchObject({
+      maxHeight: 900,
+      cdn: [],
+      allowNetwork: false,
+      openLinkOrigins: [],
+      allowOpenLink: false,
+      allowMedia: false,
+      closed: true,
+    })
+    expect(policyFromMeta({ policy: { openLinkOrigins: 'https://only.example' } })).toMatchObject({
+      openLinkOrigins: [],
+      allowOpenLink: false,
+    })
+    expect(policyFromMeta({ policy: { openLinkOrigins: [] } }).allowOpenLink).toBeUndefined()
+    expect(policyFromMeta({ policy: { allowMedia: true, mediaOrigins: 'https://only.example' } })).toMatchObject({
+      allowMedia: false,
+      mediaOrigins: [],
+      closed: true,
+    })
+    expect(policyFromMeta({ policy: { allowMedia: false } })).toMatchObject({
+      allowMedia: false,
+      mediaOrigins: [],
+    })
+    expect(policyFromMeta({ policy: { allowMedia: false } }).closed).toBeUndefined()
+    // Historical v0.1.0 Host clientPolicy() shape (cdn, allowNetwork, maxHeight, sendPromptMaxChars, openLinkOrigins).
+    const v01 = policyFromMeta({
+      policy: {
+        cdn: ['https://esm.sh'],
+        allowNetwork: false,
+        maxHeight: 2400,
+        sendPromptMaxChars: 4000,
+        openLinkOrigins: [],
+      },
+    })
+    expect(v01).toMatchObject({
+      cdn: ['https://esm.sh'],
+      allowNetwork: false,
+      maxHeight: 2400,
+      sendPromptMaxChars: 4000,
+      openLinkOrigins: [],
+      allowMedia: false,
+      closed: true,
+    })
+    expect(v01.allowOpenLink).toBeUndefined()
   })
 })

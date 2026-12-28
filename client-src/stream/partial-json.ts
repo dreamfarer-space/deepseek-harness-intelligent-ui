@@ -24,6 +24,21 @@ export type PartialObject = Record<string, PartialField>
 
 const WS = new Set([' ', '\t', '\n', '\r'])
 
+/** Maximum recursive nesting depth for partial object/array scanning. */
+export const MAX_SCAN_DEPTH = 32
+
+interface ScanCtx {
+  closeIndex?: Map<number, number>
+}
+
+function emptyPartialObject(): PartialObject {
+  return Object.create(null) as PartialObject
+}
+
+function defineField(out: PartialObject, key: string, field: PartialField): void {
+  Object.defineProperty(out, key, { value: field, enumerable: true, writable: true, configurable: true })
+}
+
 /** Decode a JSON string body (between quotes, no quotes) that may be cut mid-escape. */
 export function decodeStringPrefix(body: string): string {
   let out = ''
@@ -70,19 +85,45 @@ function stringEnd(src: string, start: number): number {
   return -1
 }
 
+/**
+ * Single-pass linear scan mapping each closed `{` or `[` offset to the index
+ * just past its matching `}` or `]`. Stops on unterminated strings or
+ * mismatched closing delimiters so malformed containers never report a bogus end.
+ */
+function buildCloseIndex(src: string): Map<number, number> {
+  const close = new Map<number, number>()
+  const openIdx: number[] = []
+  const expected: string[] = []
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]
+    if (ch === '"') {
+      const e = stringEnd(src, i)
+      if (e < 0) break
+      i = e - 1
+      continue
+    }
+    if (ch === '{') {
+      openIdx.push(i)
+      expected.push('}')
+    } else if (ch === '[') {
+      openIdx.push(i)
+      expected.push(']')
+    } else if (ch === '}' || ch === ']') {
+      if (expected.length === 0 || expected[expected.length - 1] !== ch) break
+      expected.pop()
+      close.set(openIdx.pop()!, i + 1)
+    }
+  }
+  return close
+}
+
 /** Index just past the JSON value starting at `start`, or -1 when the value is cut off. */
-function valueEnd(src: string, start: number): number {
+function valueEnd(src: string, start: number, ctx: ScanCtx): number {
   const c = src[start]
   if (c === '"') return stringEnd(src, start)
   if (c === '{' || c === '[') {
-    let depth = 0
-    for (let i = start; i < src.length; i++) {
-      const ch = src[i]
-      if (ch === '"') { const e = stringEnd(src, i); if (e < 0) return -1; i = e - 1; continue }
-      if (ch === '{' || ch === '[') depth++
-      else if (ch === '}' || ch === ']') { depth--; if (depth === 0) return i + 1 }
-    }
-    return -1
+    const index = ctx.closeIndex ?? (ctx.closeIndex = buildCloseIndex(src))
+    return index.get(start) ?? -1
   }
   // Scalar: number / true / false / null ends at a delimiter. A scalar running
   // to the end of input may still be growing ("12" → "123"), so it's incomplete.
@@ -101,17 +142,18 @@ function tryParse(text: string): { ok: true; value: unknown } | { ok: false } {
 }
 
 /** Scan an array value that may be cut off, collecting complete items. */
-function scanArray(src: string, start: number): PartialField {
+function scanArray(src: string, start: number, depth: number, ctx: ScanCtx): PartialField {
   const items: unknown[] = []
+  if (depth >= MAX_SCAN_DEPTH) return { value: items, complete: false, completeItems: 0 }
   let i = skipWs(src, start + 1)
   for (;;) {
     if (i >= src.length) return { value: items, complete: false, completeItems: items.length }
     if (src[i] === ']') return { value: items, complete: true, completeItems: items.length }
-    const end = valueEnd(src, i)
+    const end = valueEnd(src, i, ctx)
     if (end < 0) {
       const field: PartialField = { value: items, complete: false, completeItems: items.length }
       if (src[i] === '"') field.partialItem = decodeStringPrefix(src.slice(i + 1))
-      else if (src[i] === '{') field.partialObject = scanPartialObject(src.slice(i))
+      else if (src[i] === '{' && depth + 1 < MAX_SCAN_DEPTH) field.partialObject = scanObjectAt(src, i, depth + 1, ctx)
       return field
     }
     const parsed = tryParse(src.slice(i, end))
@@ -122,14 +164,10 @@ function scanArray(src: string, start: number): PartialField {
   }
 }
 
-/**
- * Scan a (possibly truncated) JSON object text.
- * @param src - raw argument prefix as streamed by the model.
- * @returns the fields seen so far, in key order.
- */
-export function scanPartialObject(src: string): PartialObject {
-  const out: PartialObject = {}
-  let i = skipWs(src, 0)
+function scanObjectAt(src: string, start: number, depth: number, ctx: ScanCtx): PartialObject {
+  const out = emptyPartialObject()
+  if (depth >= MAX_SCAN_DEPTH) return out
+  let i = skipWs(src, start)
   if (src[i] !== '{') return out
   i = skipWs(src, i + 1)
   while (i < src.length) {
@@ -142,25 +180,34 @@ export function scanPartialObject(src: string): PartialObject {
     if (src[i] !== ':') break
     i = skipWs(src, i + 1)
     if (i >= src.length) break
-    const end = valueEnd(src, i)
+    const end = valueEnd(src, i, ctx)
     if (end >= 0) {
       const parsed = tryParse(src.slice(i, end))
       if (!parsed.ok) break
       const field: PartialField = { value: parsed.value, complete: true }
       if (Array.isArray(parsed.value)) field.completeItems = parsed.value.length
-      out[key] = field
+      defineField(out, key, field)
       i = skipWs(src, end)
       if (src[i] === ',') i = skipWs(src, i + 1)
       continue
     }
     // Value cut off: expose what can be shown.
     const c = src[i]
-    if (c === '"') out[key] = { value: decodeStringPrefix(src.slice(i + 1)), complete: false }
-    else if (c === '[') out[key] = scanArray(src, i)
-    else out[key] = { value: undefined, complete: false }
+    if (c === '"') defineField(out, key, { value: decodeStringPrefix(src.slice(i + 1)), complete: false })
+    else if (c === '[') defineField(out, key, depth + 1 < MAX_SCAN_DEPTH ? scanArray(src, i, depth + 1, ctx) : { value: [], complete: false, completeItems: 0 })
+    else defineField(out, key, { value: undefined, complete: false })
     break
   }
   return out
+}
+
+/**
+ * Scan a (possibly truncated) JSON object text.
+ * @param src - raw argument prefix as streamed by the model.
+ * @returns the fields seen so far, in key order.
+ */
+export function scanPartialObject(src: string): PartialObject {
+  return scanObjectAt(src, 0, 0, {})
 }
 
 /** Parse complete arguments; returns undefined for malformed JSON or a non-object. */

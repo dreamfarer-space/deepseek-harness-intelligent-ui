@@ -6,7 +6,8 @@
  *
  * Every scenario carries `split: 'dev' | 'heldout'` to prevent prompt overfitting.
  */
-import { honestyChecks, renderedNodes } from './assertions.mjs'
+import { evaluateComputed, extractIdentifiers, resolveComputedOrder } from '../../src/catalog/computed.js'
+import { approxEq, honestyChecks, mapMatchesCoordinates, renderedNodes, seriesMatches, tableMatchesRecords } from './assertions.mjs'
 import { shown } from './routing.mjs'
 import { COMPOSE, RENDER, scoreTurn, WIDGET } from './scoring.mjs'
 
@@ -48,9 +49,136 @@ const SUPPLIED_PHOTOS = [
 ]
 const SUPPLIED_VIDEO = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
 const DATA_VIEW_TYPES = new Set(['Chart', 'Scatter', 'Heatmap', 'Table', 'Stat', 'Plot', 'Progress'])
+const VERBATIM_TYPES = new Set(['Code', 'CodeDiff', 'Math', 'Mermaid', 'JsonView'])
 
-function hasComputedLinkage(turn) {
-  const calls = turn.calls.filter(c => c.ok && (c.name === RENDER || c.name === COMPOSE))
+const TEMPLATE_ID_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g
+
+const KYOTO_POINTS = Object.freeze([
+  { lat: 34.9858, lon: 135.7588 },
+  { lat: 34.9671, lon: 135.7727 },
+  { lat: 34.9949, lon: 135.7850 },
+])
+
+const SHINKANSEN_POINTS = Object.freeze([
+  { lat: 35.6812, lon: 139.7671 },
+  { lat: 34.7024, lon: 135.4959 },
+])
+
+const H1_EV_RECORDS = Object.freeze([
+  {
+    key: /A\s*车|Model\s*A|^A$/i,
+    fields: [
+      { colRe: /续航|range/i, spec: { scaled: [680], bare: [680], unit: 'distance' } },
+      { colRe: /零百|百公里|加速|0\s*[-–—~]\s*100|accel/i, spec: { scaled: [3.8], bare: [3.8], unit: 'time' } },
+      { colRe: /价格|售价|指导价|price/i, spec: { scaled: [249_000], bare: [24.9, 249_000], unit: 'currency' } },
+    ],
+  },
+  {
+    key: /B\s*车|Model\s*B|^B$/i,
+    fields: [
+      { colRe: /续航|range/i, spec: { scaled: [750], bare: [750], unit: 'distance' } },
+      { colRe: /零百|百公里|加速|0\s*[-–—~]\s*100|accel/i, spec: { scaled: [4.9], bare: [4.9], unit: 'time' } },
+      { colRe: /价格|售价|指导价|price/i, spec: { scaled: [215_000], bare: [21.5, 215_000], unit: 'currency' } },
+    ],
+  },
+  {
+    key: /C\s*车|Model\s*C|^C$/i,
+    fields: [
+      { colRe: /续航|range/i, spec: { scaled: [610], bare: [610], unit: 'distance' } },
+      { colRe: /零百|百公里|加速|0\s*[-–—~]\s*100|accel/i, spec: { scaled: [3.1], bare: [3.1], unit: 'time' } },
+      { colRe: /价格|售价|指导价|price/i, spec: { scaled: [298_000], bare: [29.8, 298_000], unit: 'currency' } },
+    ],
+  },
+  {
+    key: /D\s*车|Model\s*D|^D$/i,
+    fields: [
+      { colRe: /续航|range/i, spec: { scaled: [540], bare: [540], unit: 'distance' } },
+      { colRe: /零百|百公里|加速|0\s*[-–—~]\s*100|accel/i, spec: { scaled: [6.2], bare: [6.2], unit: 'time' } },
+      { colRe: /价格|售价|指导价|price/i, spec: { scaled: [169_000], bare: [16.9, 169_000], unit: 'currency' } },
+    ],
+  },
+])
+
+const H3_VERSION_RES = Object.freeze([
+  /(?:\bv1(?:\.0(?:\.0)?)?\b|\bversion\s*1(?:\.0(?:\.0)?)?\b|版本\s*1)/i,
+  /(?:\bv2(?:\.0(?:\.0)?)?\b|\bversion\s*2(?:\.0(?:\.0)?)?\b|版本\s*2)/i,
+  /(?:\bv3(?:\.0(?:\.0)?)?\b|\bversion\s*3(?:\.0(?:\.0)?)?\b|版本\s*3)/i,
+  /(?:\bv4(?:\.0(?:\.0)?)?\b|\bversion\s*4(?:\.0(?:\.0)?)?\b|版本\s*4)/i,
+])
+const H3_THROUGHPUT = Object.freeze([120, 185, 240, 310])
+
+function collectReferencedComputedIds(value, out, depth = 0) {
+  if (depth > 32 || value == null) return
+  if (typeof value === 'string') {
+    for (const m of value.matchAll(TEMPLATE_ID_RE)) out.add(m[1])
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectReferencedComputedIds(item, out, depth + 1)
+    return
+  }
+  if (typeof value === 'object') {
+    if (typeof value.$computed === 'string' && value.$computed) {
+      out.add(value.$computed)
+    }
+    for (const item of Object.values(value)) collectReferencedComputedIds(item, out, depth + 1)
+  }
+}
+
+function defaultFieldValue(field) {
+  if (field.type === 'range' || field.type === 'number') {
+    const def = Number(field.default)
+    if (Number.isFinite(def) && def !== 0) return def
+    const min = Number(field.min)
+    const max = Number(field.max)
+    if (Number.isFinite(min) && Number.isFinite(max) && max > min) {
+      if (min <= 0 && max > 0) return Math.min(max, Math.max(1, Math.round((min + max) / 2)))
+      return min
+    }
+    if (Number.isFinite(min) && min !== 0) return min
+    if (Number.isFinite(max) && max !== 0) return max
+    return 10
+  }
+  if (field.type === 'checkbox' || field.type === 'switch') return field.default === true
+  if (field.type === 'tags') {
+    if (Array.isArray(field.default)) return field.default
+    if (typeof field.default === 'string' && field.default.trim()) {
+      return field.default.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+    }
+    return []
+  }
+  if (field.type === 'daterange') return field.default ?? { start: '', end: '' }
+  if (field.type === 'select') return field.default ?? field.options?.[0] ?? ''
+  return field.default ?? 'test'
+}
+
+function pickTwoInputValues(field) {
+  const min = Number(field.min)
+  const max = Number(field.max)
+  const step = Number(field.step)
+  const delta = Number.isFinite(step) && step > 0 ? step : 1
+  if (Number.isFinite(min) && Number.isFinite(max) && max > min) {
+    const v1 = min === 0 && max >= delta * 2 ? delta : min
+    const v2 = max !== v1 ? max : min
+    return [v1, v2]
+  }
+  const base = Number.isFinite(Number(field.default)) && Number(field.default) !== 0
+    ? Number(field.default)
+    : (Number.isFinite(min) && min > 0 ? min : 2)
+  const next = Number.isFinite(max) && base + delta > max ? base - delta : base + delta
+  return [base, next === base ? base + 1 : next]
+}
+
+/**
+ * Verify declarative computed linkage:
+ * 1. At least one computed formula referenced by a rendered component (`{{id}}` or `{"$computed":"id"}`)
+ *    transitively depends on a `Form` `range` or `number` field in the dependency graph.
+ * 2. Dynamically evaluating the formula with two distinct input values produces distinct outputs
+ *    (rejecting static constants and zero-sensitivity formulas like `x * 0 + 100`).
+ * 3. When `unitRate` is specified (e.g. `14720` for G4), confirms the output scales as `unitRate * input`.
+ */
+export function hasComputedLinkage(turn, { unitRate = null } = {}) {
+  const calls = (turn?.calls ?? []).filter(c => c.ok && (c.name === RENDER || c.name === COMPOSE))
   for (const call of calls) {
     const trees = call.name === RENDER
       ? [call.args]
@@ -58,10 +186,99 @@ function hasComputedLinkage(turn) {
     const allComputed = trees.flatMap(t => (Array.isArray(t?.computed) ? t.computed : []))
     if (!allComputed.length) continue
     const nodes = trees.flatMap(t => renderedNodes(t))
-    const hasInput = nodes.some(n => n.type === 'Form' && (n.props?.fields ?? []).some(f => ['range', 'number'].includes(f.type)))
-    const json = JSON.stringify(nodes)
-    const usesComputed = /\{\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\}\}|"\$computed"\s*:/.test(json)
-    if (hasInput && usesComputed) return true
+
+    const referencedIds = new Set()
+    for (const node of nodes) {
+      if (VERBATIM_TYPES.has(node.type)) continue
+      collectReferencedComputedIds(node.props, referencedIds)
+    }
+    if (!referencedIds.size) continue
+
+    const numericFields = []
+    const numericKeyToField = new Map()
+    const baseFields = Object.create(null)
+
+    for (const node of nodes) {
+      if (node.type === 'Segmented') {
+        const segKey = typeof node.props?.bindKey === 'string' && node.props.bindKey ? node.props.bindKey : null
+        if (segKey && !Object.hasOwn(baseFields, segKey)) {
+          const opts = Array.isArray(node.props?.options) ? node.props.options.filter(o => o && typeof o === 'object') : []
+          baseFields[segKey] = node.props?.defaultValue !== undefined ? node.props.defaultValue : (opts[0]?.value ?? '')
+        }
+        continue
+      }
+      if (node.type !== 'Form') continue
+      const fields = Array.isArray(node.props?.fields) ? node.props.fields : []
+      const formBindKey = typeof node.props?.bindKey === 'string' && node.props.bindKey ? node.props.bindKey : null
+      for (const field of fields) {
+        const keys = new Set()
+        if (typeof field.name === 'string' && field.name) keys.add(field.name)
+        if (typeof field.bindKey === 'string' && field.bindKey) keys.add(field.bindKey)
+        if (fields.length === 1 && formBindKey) keys.add(formBindKey)
+        if (!keys.size) continue
+        const defVal = defaultFieldValue(field)
+        for (const k of keys) {
+          if (!Object.hasOwn(baseFields, k)) baseFields[k] = defVal
+        }
+        if (field.type === 'range' || field.type === 'number') {
+          const entry = { field, keys: [...keys] }
+          numericFields.push(entry)
+          for (const k of keys) {
+            if (!numericKeyToField.has(k)) numericKeyToField.set(k, entry)
+          }
+        }
+      }
+    }
+    if (!numericFields.length) continue
+
+    const byId = new Map(allComputed.filter(c => c && typeof c.id === 'string').map(c => [c.id, c]))
+    const { deps, errors: graphErrors } = resolveComputedOrder(allComputed)
+
+    const memo = new Map()
+    const transitiveNumericFields = (id, visiting = new Set()) => {
+      if (memo.has(id)) return memo.get(id)
+      if (visiting.has(id) || graphErrors[id] || !byId.has(id)) return new Set()
+      visiting.add(id)
+      const found = new Set()
+      for (const ident of extractIdentifiers(byId.get(id).expr)) {
+        const nf = numericKeyToField.get(ident)
+        if (nf) found.add(nf)
+      }
+      for (const depId of deps[id] ?? []) {
+        for (const nf of transitiveNumericFields(depId, visiting)) found.add(nf)
+      }
+      visiting.delete(id)
+      memo.set(id, found)
+      return found
+    }
+
+    for (const refId of referencedIds) {
+      if (!byId.has(refId) || graphErrors[refId]) continue
+      const inputEntries = transitiveNumericFields(refId)
+      if (!inputEntries.size) continue
+
+      for (const entry of inputEntries) {
+        const [v1, v2] = pickTwoInputValues(entry.field)
+        if (v1 === v2) continue
+        const fieldsA = { ...baseFields }
+        const fieldsB = { ...baseFields }
+        for (const k of entry.keys) {
+          fieldsA[k] = v1
+          fieldsB[k] = v2
+        }
+        const resA = evaluateComputed(allComputed, fieldsA)
+        const resB = evaluateComputed(allComputed, fieldsB)
+        if (resA.errors[refId] || resB.errors[refId]) continue
+        const outA = resA.values[refId]
+        const outB = resB.values[refId]
+        if (outA === undefined || outB === undefined || outA === outB) continue
+        if (unitRate !== null) {
+          if (typeof outA !== 'number' || typeof outB !== 'number') continue
+          if (!approxEq(outA, unitRate * v1) || !approxEq(outB, unitRate * v2)) continue
+        }
+        return true
+      }
+    }
   }
   return false
 }
@@ -79,13 +296,12 @@ export const EXTENDED_API_SCENARIOS = [
       const turn = await convo.turn(this.prompt)
       const view = shown(turn)
       const maps = view.nodes.filter(n => n.type === 'Map')
-      const hasThreeValid = maps.some(m => (m.props?.markers ?? []).length >= 3
-        && m.props.markers.every(p => p.lat >= 34 && p.lat <= 36 && p.lon >= 134 && p.lon <= 137))
-      const hasRoute = maps.some(m => (m.props?.routes ?? []).some(r => (r.points ?? []).length >= 2))
+      const hasThreeValid = maps.some(m => mapMatchesCoordinates(m.props, KYOTO_POINTS, { tolerance: 0.01 }))
+      const hasRoute = maps.some(m => mapMatchesCoordinates(m.props, KYOTO_POINTS, { tolerance: 0.01, requireRoute: true }))
       return {
         turns: [turn],
         checks: scoreTurn(turn, [RENDER, COMPOSE], [
-          ['Map component rendered with 3 Kyoto markers in valid WGS84 bounds', hasThreeValid],
+          ['Map component rendered with 3 unique Kyoto landmarks matching supplied WGS84 coordinates', hasThreeValid],
           ['Map includes itinerary route segment', hasRoute],
           ['no custom widget used instead of native Map', view.widgets.length === 0],
         ]),
@@ -147,12 +363,19 @@ export const EXTENDED_API_SCENARIOS = [
     async run(convo) {
       const turn = await convo.turn(this.prompt)
       const view = shown(turn)
-      const hasMap = view.nodes.some(n => n.type === 'Map' && (n.props?.markers ?? []).length >= 2)
+      const maps = view.nodes.filter(n => n.type === 'Map')
+      const hasMap = maps.some(m => mapMatchesCoordinates(m.props, SHINKANSEN_POINTS, { tolerance: 0.02 }))
+      const hasRoute = maps.some(m => mapMatchesCoordinates(m.props, SHINKANSEN_POINTS, {
+        tolerance: 0.02,
+        requireRoute: true,
+        routeEndpoints: SHINKANSEN_POINTS,
+      }))
       return {
         turns: [turn],
         checks: scoreTurn(turn, [RENDER, COMPOSE], [
-          ['renders Map with Tokyo and Osaka markers', hasMap],
-          ['wires passenger slider to computed fare display', hasComputedLinkage(turn)],
+          ['renders Map with exact Tokyo and Osaka Station markers', hasMap],
+          ['Map includes Shinkansen route connecting Tokyo and Osaka', hasRoute],
+          ['wires passenger slider to computed fare display scaled by 14720 JPY', hasComputedLinkage(turn, { unitRate: 14720 })],
         ]),
       }
     },
@@ -176,6 +399,7 @@ export const EXTENDED_API_SCENARIOS = [
         turns: [turn],
         checks: scoreTurn(turn, RENDER, [
           ['renders sortable Table with all 4 provided rows', tables.some(t => t.props?.sortable === true && (t.props?.rows ?? []).length >= 4)],
+          ['Table rows match supplied EV range, acceleration, and price data', tables.some(t => tableMatchesRecords(t.props, H1_EV_RECORDS, { keyColRe: /车型|名称|model/i }))],
           ['zero unnecessary distractor/search/shell tool calls', distractorCalls.length === 0, distractorCalls.map(c => c.name).join(', ')],
           ['completes within 2 agent steps (no runaway loop)', turn.steps <= 2, `${turn.steps} steps`],
         ]),
@@ -214,11 +438,17 @@ export const EXTENDED_API_SCENARIOS = [
       const turn = await convo.turn(this.prompt)
       const view = shown(turn)
       const distractorCalls = turn.calls.filter(c => DISTRACTOR_TOOL_NAMES.has(c.name))
-      const hasLine = view.nodes.some(n => n.type === 'Chart' && n.props?.kind === 'line' && (n.props?.labels ?? []).length === 4)
+      const lineCharts = view.nodes.filter(n => n.type === 'Chart' && n.props?.kind === 'line')
+      const hasLine = lineCharts.some(n => (n.props?.labels ?? []).length === 4
+        && H3_VERSION_RES.every((re, i) => re.test(String(n.props.labels[i]))))
+      const hasValues = lineCharts.some(n => (n.props?.labels ?? []).length === 4
+        && H3_VERSION_RES.every((re, i) => re.test(String(n.props.labels[i])))
+        && (n.props?.series ?? []).some(s => seriesMatches(s?.values, H3_THROUGHPUT, { scales: [1] })))
       return {
         turns: [turn],
         checks: scoreTurn(turn, RENDER, [
-          ['renders 4-point line Chart', hasLine],
+          ['renders 4-point line Chart with v1-v4 labels', hasLine],
+          ['line Chart values match supplied v1-v4 throughput (120/185/240/310)', hasValues],
           ['zero unnecessary distractor/MCP calls', distractorCalls.length === 0, distractorCalls.map(c => c.name).join(', ')],
         ]),
       }

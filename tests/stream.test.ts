@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { JSDOM } from 'jsdom'
-import { decodeStringPrefix, parseArgs, scanPartialObject } from '../client-src/stream/partial-json.ts'
+import { decodeStringPrefix, MAX_SCAN_DEPTH, parseArgs, scanPartialObject } from '../client-src/stream/partial-json.ts'
 import { processPartialHtml } from '../client-src/widget/partial-html.ts'
 
 const FULL = JSON.stringify({
@@ -59,6 +59,71 @@ describe('scanPartialObject', () => {
     expect(parseArgs('[1]')).toBeUndefined()
     expect(parseArgs('{"a":1}')).toEqual({ a: 1 })
     expect(parseArgs('{"a":')).toBeUndefined()
+  })
+
+  it('caps recursion depth on deeply nested alternating input without stack overflow', () => {
+    const deep = '{"a":['.repeat(5000)
+    const scanned = scanPartialObject(deep)
+    expect(Object.getPrototypeOf(scanned)).toBeNull()
+
+    // Walk partialObject chain and confirm it terminates within MAX_SCAN_DEPTH.
+    let levels = 0
+    let cur = scanned.a
+    while (cur?.partialObject) {
+      expect(Object.getPrototypeOf(cur.partialObject)).toBeNull()
+      levels++
+      cur = cur.partialObject.a
+    }
+    expect(levels).toBeGreaterThan(0)
+    expect(levels * 2).toBeLessThanOrEqual(MAX_SCAN_DEPTH)
+    expect(cur?.complete).toBe(false)
+    expect(cur?.partialObject).toBeUndefined()
+  })
+
+  it('scans 800-level unclosed nesting in linear time (< 20ms)', () => {
+    const payload = '{"a":['.repeat(800)
+    const t0 = performance.now()
+    const scanned = scanPartialObject(payload)
+    const elapsed = performance.now() - t0
+    expect(elapsed).toBeLessThan(20)
+    expect(scanned.a?.complete).toBe(false)
+  })
+
+  it('uses a null-prototype object and defines __proto__ as an own property', () => {
+    const scanned = scanPartialObject('{"__proto__":{"polluted":1},"ok":true}')
+    expect(Object.getPrototypeOf(scanned)).toBeNull()
+    expect(Object.hasOwn(scanned, '__proto__')).toBe(true)
+    expect(scanned['__proto__']).toEqual({ value: { polluted: 1 }, complete: true })
+    expect(scanned.ok).toEqual({ value: true, complete: true })
+    expect(scanned.constructor).toBeUndefined()
+    expect(scanned.toString).toBeUndefined()
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+
+    // Nested partialObject inside arrays must also have null prototype.
+    const nested = scanPartialObject('{"items":[{"__proto__":{"x":1},"k":"v')
+    const partial = nested.items?.partialObject
+    expect(partial).toBeDefined()
+    expect(Object.getPrototypeOf(partial)).toBeNull()
+    expect(Object.hasOwn(partial!, '__proto__')).toBe(true)
+    expect(partial!.constructor).toBeUndefined()
+  })
+
+  it('rejects mismatched brackets and handles escaped quotes inside strings', () => {
+    const mismatched = scanPartialObject('{"a":[1,2}')
+    expect(mismatched.a?.complete).toBe(false)
+    expect(mismatched.a?.value).toEqual([1, 2])
+
+    const trailingAfterMismatch = scanPartialObject('{"a":[1,2},"b":3}')
+    expect(trailingAfterMismatch.a?.complete).toBe(false)
+    expect(trailingAfterMismatch.b).toBeUndefined()
+
+    const malformedSlice = scanPartialObject('{"a":[1 2],"b":3}')
+    expect(malformedSlice.a).toBeUndefined()
+    expect(malformedSlice.b).toBeUndefined()
+
+    const escaped = scanPartialObject('{"a":"hello \\"} ] \\\\ world","b":[{"c":"[}\\"\\\\"}]}')
+    expect(escaped.a).toEqual({ value: 'hello "} ] \\ world', complete: true })
+    expect(escaped.b).toEqual({ value: [{ c: '[}"\\' }], complete: true, completeItems: 1 })
   })
 })
 
