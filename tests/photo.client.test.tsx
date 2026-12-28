@@ -29,7 +29,7 @@ afterEach(() => { act(() => root.unmount()); host.remove() })
 function show(type: string, props: Record<string, unknown>, policy?: Record<string, unknown>) {
   const args = { root: 'n', components: [{ id: 'n', type, props }] }
   act(() => root.render(<RenderView callId="p1" toolName="ui_render" phase="result" t={t} sendPrompt={vi.fn(async () => {})}
-    block={{ kind: 'tool-result', callId: 'p1', call: { name: 'ui_render', argsRaw: JSON.stringify(args) }, content: [], isError: false, meta: { ok: true, policy: policy ?? {} } }} />))
+    block={{ kind: 'tool-result', callId: 'p1', call: { name: 'ui_render', argsRaw: JSON.stringify(args) }, content: [], isError: false, meta: { ok: true, policy: policy ?? DEFAULT_POLICY } }} />))
 }
 const click = (el: Element) => act(() => { (el as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true })) })
 const fire = (el: Element, type: string) => act(() => { el.dispatchEvent(new Event(type)) })
@@ -74,7 +74,10 @@ describe('media policy', () => {
 
   it('reads media fields from persisted metadata', () => {
     expect(policyFromMeta({ policy: { mediaOrigins: ['https://a.example'], allowMedia: false } })).toMatchObject({ mediaOrigins: ['https://a.example'], allowMedia: false })
-    expect(policyFromMeta({ policy: {} })).toMatchObject({ mediaOrigins: [], allowMedia: true })
+    expect(policyFromMeta({ policy: { allowMedia: true } })).toMatchObject({ mediaOrigins: [], allowMedia: true })
+    expect(policyFromMeta({ policy: {} })).toMatchObject({ mediaOrigins: [], allowMedia: false, closed: true })
+    expect(checkMedia(FUJI.src, policyFromMeta({ policy: {} }))).toEqual({ ok: false, reason: 'unavailable' })
+    expect(checkMedia(FUJI.src, policyFromMeta({ policy: { allowMedia: true, mediaOrigins: 'https://only.example' } }))).toEqual({ ok: false, reason: 'unavailable' })
   })
 })
 
@@ -107,7 +110,7 @@ describe('Image rendering', () => {
   })
 
   it('never requests a source outside the media allowlist or in the offline bundle', () => {
-    show('Image', FUJI, { mediaOrigins: ['https://cdn.example.com'] })
+    show('Image', FUJI, { allowMedia: true, mediaOrigins: ['https://cdn.example.com'] })
     expect(host.querySelector('img')).toBeNull()
     expect(host.querySelector('.diui-photo-fallback')!.textContent).toContain(en['photo.blocked'])
     expect(host.querySelector('.diui-photo-fallback a')).toBeNull()
