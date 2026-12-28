@@ -13,7 +13,7 @@ type Renderer = (context: ExtensionRenderContext<any>) => ReactNode
 const renderers = new WeakMap<ComponentDefinition, Renderer>()
 
 /** Trusted browser installation only; no imports/URLs/code are read from model output. */
-export function registerComponentExtension<const M extends CatalogExtension>(manifest: M, installed: ExtensionRenderers<M>): ExtensionHandle {
+export function registerComponentExtension<const M extends CatalogExtension>(manifest: M, installed: ExtensionRenderers<NoInfer<M>>): ExtensionHandle {
   const names = manifest.components.map(c => c.name)
   if (!installed || Object.keys(installed).length !== names.length || names.some(name => !Object.hasOwn(installed, name) || typeof (installed as Record<string, unknown>)[name] !== 'function')) {
     throw new Error('Catalog extension: supply exactly one trusted renderer per component')
