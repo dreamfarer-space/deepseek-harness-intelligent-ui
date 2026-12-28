@@ -4,6 +4,44 @@ All notable changes to this project are documented here. Each `## [<version>]` s
 
 ## [Unreleased]
 
+## [0.2.20]
+
+### English
+
+#### Added
+
+- Verified DeepSeek Harness `0.3.0-rc.5`, `0.4.0-alpha.2`, `0.4.0-alpha.3`, and `0.4.0-rc.1` (with `@deepseek-ai/cordis@4.3.0` and `@deepseek-ai/schemastery@3.21.x`), expanded `TESTED_DSH_VERSIONS` and `@deepseek-ai/cordis` prerelease peer ranges (`4.3.1` / `4.4.0`), synced README DSH badges (`0.1.7 – 0.4.x`) and `docs/compatibility.md`, and stabilized CI/release macOS runners (`macos-15-intel` with a dedicated `compat-macos` `max-parallel: 2` matrix) (#154).
+- Unified inline numeric, dataset, and coordinate fidelity validators (`parseScaledNumber`, `matchesAmount`, `seriesMatches`, `chartMatchesSeries`, `chartMatchesLabeledValues`, `tableMatchesRecords`, `mapMatchesCoordinates`) plus runtime-aligned declarative computed dependency-graph verification (`hasComputedLinkage`, `ASSERTION_VERSION = 11`) across `B1`, `D2`, `D3`, `H3`, `G4`, `G3`, `G1`, `H1`, `F7b`, `F8`, and `R-chart` (#151).
+
+#### Changed
+
+- Extracted tool name constants into zero-dependency `src/tools/names.js` and pointed `src/compose/compose.js` at `src/tools/widget-validation.js`, severing implicit client bundle imports of `src/config.js`, `src/catalog/patch.js`, `@deepseek-ai/schemastery`, and `@deepseek-ai/cosmokit` (~24.6 kB smaller `client/client.js`, guarded by an esbuild metafile isolation test) (#150).
+
+#### Fixed
+
+- Enforced per-field fail-closed `policyFromMeta()` defaults for missing, empty, partial, or malformed `artifact.policy` objects in the standalone portable renderer and host views, updated `docs/portable-renderer.md` and `.d.ts` contract JSDoc, and aligned offline E2E fixtures (#149).
+- Hardened the streaming partial JSON scanner (`client-src/stream/partial-json.ts`) with `MAX_SCAN_DEPTH = 32` offset-based recursion, a lazy single-pass linear bracket close index (`buildCloseIndex`), and null-prototype own-property writes (`Object.create(null)` + `Object.defineProperty`) against stack overflow, quadratic stalls, and `__proto__` pollution (#148).
+- Hardened Windows `cmd.exe` argument escaping in `shellLine()` (doubling backslashes before `"`, `%`, and end-of-string, rejecting CR/LF/NUL control characters, and quoting `,` and `=`), fixed `normalizeInstallSpec()` for POSIX `//...` paths and non-allowlisted URI schemes, fixed `env` forwarding, and used `realpathSync.native` with case-insensitive `win32` comparison in `isEntry()` (#152).
+- Fixed inline renderer callback type inference in `registerComponentExtension(manifest, renderers)` via `ExtensionRenderers<NoInfer<M>>`, distributive `ComponentPropsForName<C, K>` (preserving union-named / `.map()` component manifests), and empty-manifest `Record<string, never>` guarding in `src/catalog/browser.d.ts` (#153).
+
+### 中文
+
+#### 新增
+
+- 完成 DeepSeek Harness `0.3.0-rc.5`、`0.4.0-alpha.2`、`0.4.0-alpha.3` 与 `0.4.0-rc.1`（搭载 `@deepseek-ai/cordis@4.3.0` 与 `@deepseek-ai/schemastery@3.21.x`）实测兼容验证，扩充 `TESTED_DSH_VERSIONS` 与 `@deepseek-ai/cordis` `4.3.1` / `4.4.0` 预发布 peer 范围，同步 README 顶栏兼容徽章（`0.1.7 – 0.4.x`）与 `docs/compatibility.md`，并加固 CI / Release 的 macOS runner 调度（切换至 `macos-15-intel` 并拆分 `compat-macos` `max-parallel: 2` 避免并发排队超时）(#154)。
+- 在离线评测断言层统一内联数值、数据集与坐标保真校验器（`parseScaledNumber`、`matchesAmount`、`seriesMatches`、`chartMatchesSeries`、`chartMatchesLabeledValues`、`tableMatchesRecords`、`mapMatchesCoordinates`）及与运行时语义对齐的声明式联动依赖图验证（`hasComputedLinkage`，`ASSERTION_VERSION = 11`），覆盖 `B1`、`D2`、`D3`、`H3`、`G4`、`G3`、`G1`、`H1`、`F7b`、`F8` 与 `R-chart` (#151)。
+
+#### 变更
+
+- 将工具名常量抽离至零依赖模块 `src/tools/names.js` 并让 `src/compose/compose.js` 直接复用 `src/tools/widget-validation.js`，切断浏览器端产物对 `src/config.js`、`src/catalog/patch.js`、`@deepseek-ai/schemastery` 与 `@deepseek-ai/cosmokit` 的隐式导入链（`client/client.js` 缩小约 24.6 kB，并新增 esbuild metafile 隔离测试守卫）(#150)。
+
+#### 修复
+
+- 将便携渲染器与宿主视图中的 `policyFromMeta()` 改为逐项能力字段 fail-closed，修复省略、空对象、部分字段或类型非法 `artifact.policy` 回退默认放行的问题，同步更新 `docs/portable-renderer.md`、`.d.ts` 契约注释与离线 E2E 夹具 (#149)。
+- 加固流式部分 JSON 扫描器（`client-src/stream/partial-json.ts`），引入 `MAX_SCAN_DEPTH = 32` 偏移量扫描、惰性单趟线性括号闭合索引（`buildCloseIndex`）与空原型自有属性写入（`Object.create(null)` + `Object.defineProperty`），消除深层嵌套栈溢出、二次复杂度阻塞与 `__proto__` 原型污染风险 (#148)。
+- 修复 Windows `shellLine()` 参数转义（转义 `"`/`%`/末尾引号前反斜杠、fail-closed 拦截 `\r`/`\n`/`\0`、对 `,` 与 `=` 加引号）、`normalizeInstallSpec()` 本地路径与通用协议归一化、子进程 `env` 透传以及 `isEntry()` 基于 `realpathSync.native` 的 Windows 入口大小写判定 (#152)。
+- 修复 `registerComponentExtension(manifest, renderers)` 内联渲染器回调参数类型推断，在 `src/catalog/browser.d.ts` 中引入 `ExtensionRenderers<NoInfer<M>>`、分布式 `ComponentPropsForName<C, K>`（兼容 `.map()` 联合组件名 manifest）及空 manifest `Record<string, never>` 防护 (#153)。
+
 ## [0.2.19]
 
 ### English
@@ -412,7 +450,8 @@ All notable changes to this project are documented here. Each `## [<version>]` s
   - The declarative component catalog (`ui_render`) and sandboxed streaming HTML widgets (`ui_render_widget`).
   - The `/ui` command and the guidance system-prompt section.
 
-[Unreleased]: https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/compare/v0.2.19...HEAD
+[Unreleased]: https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/compare/v0.2.20...HEAD
+[0.2.20]: https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/compare/v0.2.19...v0.2.20
 [0.2.19]: https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/compare/v0.2.18...v0.2.19
 [0.2.18]: https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/compare/v0.2.17...v0.2.18
 [0.2.17]: https://github.com/dreamfarer-space/deepseek-harness-intelligent-ui/compare/v0.2.16...v0.2.17
