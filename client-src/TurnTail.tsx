@@ -10,8 +10,7 @@ import { Shell } from './shell.tsx'
 import { presented, selectTurnResults, usePresentedBelow, type TurnTailOwner } from './turn.ts'
 import { type IntelligentUiInjected, type ToolResultNode, type ToolViewProps, type Translate } from './types/dsh.ts'
 import { WidgetView } from './widget/WidgetView.tsx'
-import { WIDGET_TOOL } from '../src/tools/widget.js'
-import { PATCH_TOOL } from '../src/tools/patch.js'
+import { PATCH_TOOL, WIDGET_TOOL } from '../src/tools/names.js'
 import { COMPOSE_TOOL } from '../src/compose/constants.js'
 
 type TailProps = TurnTailOwner & IntelligentUiInjected & { t: Translate }

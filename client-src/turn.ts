@@ -8,9 +8,7 @@
  * events, so Session replay reproduces the cards.
  */
 import { useSyncExternalStore } from 'react'
-import { PATCH_TOOL } from '../src/tools/patch.js'
-import { RENDER_TOOL } from '../src/tools/render.js'
-import { WIDGET_TOOL } from '../src/tools/widget.js'
+import { PATCH_TOOL, RENDER_TOOL, WIDGET_TOOL } from '../src/tools/names.js'
 import { COMPOSE_TOOL } from '../src/compose/constants.js'
 import { composeUiId, validateComposition } from '../src/compose/compose.js'
 import type { ToolResultNode } from './types/dsh.ts'
