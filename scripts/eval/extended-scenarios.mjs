@@ -49,6 +49,7 @@ const SUPPLIED_PHOTOS = [
 ]
 const SUPPLIED_VIDEO = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
 const DATA_VIEW_TYPES = new Set(['Chart', 'Scatter', 'Heatmap', 'Table', 'Stat', 'Plot', 'Progress'])
+const VERBATIM_TYPES = new Set(['Code', 'CodeDiff', 'Math', 'Mermaid', 'JsonView'])
 
 const TEMPLATE_ID_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g
 
@@ -65,44 +66,44 @@ const SHINKANSEN_POINTS = Object.freeze([
 
 const H1_EV_RECORDS = Object.freeze([
   {
-    key: /A车|Model\s*A|^A$/i,
+    key: /A\s*车|Model\s*A|^A$/i,
     fields: [
       { colRe: /续航|range/i, spec: { scaled: [680], bare: [680], unit: 'distance' } },
-      { colRe: /零百|加速|0-100|accel/i, spec: { scaled: [3.8], bare: [3.8], unit: 'time' } },
+      { colRe: /零百|百公里|加速|0\s*[-–—~]\s*100|accel/i, spec: { scaled: [3.8], bare: [3.8], unit: 'time' } },
       { colRe: /价格|售价|指导价|price/i, spec: { scaled: [249_000], bare: [24.9, 249_000], unit: 'currency' } },
     ],
   },
   {
-    key: /B车|Model\s*B|^B$/i,
+    key: /B\s*车|Model\s*B|^B$/i,
     fields: [
       { colRe: /续航|range/i, spec: { scaled: [750], bare: [750], unit: 'distance' } },
-      { colRe: /零百|加速|0-100|accel/i, spec: { scaled: [4.9], bare: [4.9], unit: 'time' } },
+      { colRe: /零百|百公里|加速|0\s*[-–—~]\s*100|accel/i, spec: { scaled: [4.9], bare: [4.9], unit: 'time' } },
       { colRe: /价格|售价|指导价|price/i, spec: { scaled: [215_000], bare: [21.5, 215_000], unit: 'currency' } },
     ],
   },
   {
-    key: /C车|Model\s*C|^C$/i,
+    key: /C\s*车|Model\s*C|^C$/i,
     fields: [
       { colRe: /续航|range/i, spec: { scaled: [610], bare: [610], unit: 'distance' } },
-      { colRe: /零百|加速|0-100|accel/i, spec: { scaled: [3.1], bare: [3.1], unit: 'time' } },
+      { colRe: /零百|百公里|加速|0\s*[-–—~]\s*100|accel/i, spec: { scaled: [3.1], bare: [3.1], unit: 'time' } },
       { colRe: /价格|售价|指导价|price/i, spec: { scaled: [298_000], bare: [29.8, 298_000], unit: 'currency' } },
     ],
   },
   {
-    key: /D车|Model\s*D|^D$/i,
+    key: /D\s*车|Model\s*D|^D$/i,
     fields: [
       { colRe: /续航|range/i, spec: { scaled: [540], bare: [540], unit: 'distance' } },
-      { colRe: /零百|加速|0-100|accel/i, spec: { scaled: [6.2], bare: [6.2], unit: 'time' } },
+      { colRe: /零百|百公里|加速|0\s*[-–—~]\s*100|accel/i, spec: { scaled: [6.2], bare: [6.2], unit: 'time' } },
       { colRe: /价格|售价|指导价|price/i, spec: { scaled: [169_000], bare: [16.9, 169_000], unit: 'currency' } },
     ],
   },
 ])
 
 const H3_VERSION_RES = Object.freeze([
-  /(?:\bv1(?:\.0)?\b|版本\s*1)/i,
-  /(?:\bv2(?:\.0)?\b|版本\s*2)/i,
-  /(?:\bv3(?:\.0)?\b|版本\s*3)/i,
-  /(?:\bv4(?:\.0)?\b|版本\s*4)/i,
+  /(?:\bv1(?:\.0(?:\.0)?)?\b|\bversion\s*1(?:\.0(?:\.0)?)?\b|版本\s*1)/i,
+  /(?:\bv2(?:\.0(?:\.0)?)?\b|\bversion\s*2(?:\.0(?:\.0)?)?\b|版本\s*2)/i,
+  /(?:\bv3(?:\.0(?:\.0)?)?\b|\bversion\s*3(?:\.0(?:\.0)?)?\b|版本\s*3)/i,
+  /(?:\bv4(?:\.0(?:\.0)?)?\b|\bversion\s*4(?:\.0(?:\.0)?)?\b|版本\s*4)/i,
 ])
 const H3_THROUGHPUT = Object.freeze([120, 185, 240, 310])
 
@@ -138,7 +139,15 @@ function defaultFieldValue(field) {
     if (Number.isFinite(max) && max !== 0) return max
     return 10
   }
-  if (field.type === 'checkbox' || field.type === 'switch') return field.default ?? true
+  if (field.type === 'checkbox' || field.type === 'switch') return field.default === true
+  if (field.type === 'tags') {
+    if (Array.isArray(field.default)) return field.default
+    if (typeof field.default === 'string' && field.default.trim()) {
+      return field.default.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+    }
+    return []
+  }
+  if (field.type === 'daterange') return field.default ?? { start: '', end: '' }
   if (field.type === 'select') return field.default ?? field.options?.[0] ?? ''
   return field.default ?? 'test'
 }
@@ -179,7 +188,10 @@ export function hasComputedLinkage(turn, { unitRate = null } = {}) {
     const nodes = trees.flatMap(t => renderedNodes(t))
 
     const referencedIds = new Set()
-    for (const node of nodes) collectReferencedComputedIds(node.props, referencedIds)
+    for (const node of nodes) {
+      if (VERBATIM_TYPES.has(node.type)) continue
+      collectReferencedComputedIds(node.props, referencedIds)
+    }
     if (!referencedIds.size) continue
 
     const numericFields = []
@@ -187,6 +199,14 @@ export function hasComputedLinkage(turn, { unitRate = null } = {}) {
     const baseFields = Object.create(null)
 
     for (const node of nodes) {
+      if (node.type === 'Segmented') {
+        const segKey = typeof node.props?.bindKey === 'string' && node.props.bindKey ? node.props.bindKey : null
+        if (segKey && !Object.hasOwn(baseFields, segKey)) {
+          const opts = Array.isArray(node.props?.options) ? node.props.options.filter(o => o && typeof o === 'object') : []
+          baseFields[segKey] = node.props?.defaultValue !== undefined ? node.props.defaultValue : (opts[0]?.value ?? '')
+        }
+        continue
+      }
       if (node.type !== 'Form') continue
       const fields = Array.isArray(node.props?.fields) ? node.props.fields : []
       const formBindKey = typeof node.props?.bindKey === 'string' && node.props.bindKey ? node.props.bindKey : null
@@ -197,11 +217,15 @@ export function hasComputedLinkage(turn, { unitRate = null } = {}) {
         if (fields.length === 1 && formBindKey) keys.add(formBindKey)
         if (!keys.size) continue
         const defVal = defaultFieldValue(field)
-        for (const k of keys) baseFields[k] = defVal
+        for (const k of keys) {
+          if (!Object.hasOwn(baseFields, k)) baseFields[k] = defVal
+        }
         if (field.type === 'range' || field.type === 'number') {
           const entry = { field, keys: [...keys] }
           numericFields.push(entry)
-          for (const k of keys) numericKeyToField.set(k, entry)
+          for (const k of keys) {
+            if (!numericKeyToField.has(k)) numericKeyToField.set(k, entry)
+          }
         }
       }
     }
@@ -272,8 +296,8 @@ export const EXTENDED_API_SCENARIOS = [
       const turn = await convo.turn(this.prompt)
       const view = shown(turn)
       const maps = view.nodes.filter(n => n.type === 'Map')
-      const hasThreeValid = maps.some(m => mapMatchesCoordinates(m.props, KYOTO_POINTS, { tolerance: 0.02 }))
-      const hasRoute = maps.some(m => mapMatchesCoordinates(m.props, KYOTO_POINTS, { tolerance: 0.02, requireRoute: true }))
+      const hasThreeValid = maps.some(m => mapMatchesCoordinates(m.props, KYOTO_POINTS, { tolerance: 0.01 }))
+      const hasRoute = maps.some(m => mapMatchesCoordinates(m.props, KYOTO_POINTS, { tolerance: 0.01, requireRoute: true }))
       return {
         turns: [turn],
         checks: scoreTurn(turn, [RENDER, COMPOSE], [

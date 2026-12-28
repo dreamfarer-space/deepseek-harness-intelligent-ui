@@ -12,7 +12,7 @@ import { checkedCalls, checkChartEdits, checkD2InitialTable, checkNativeCase, ch
 import { Conversation } from '../scripts/eval/conversation.mjs'
 import { API_GROUPS, API_SCENARIOS, HELDOUT_IDS, countSchemaRetries, runApiStage } from '../scripts/eval/api-stage.mjs'
 import { extractApiSplitMetrics } from '../scripts/ci/metrics-snapshot.mjs'
-import { ASSERTION_VERSION, matchesAmount, parseScaledNumber } from '../scripts/eval/assertions.mjs'
+import { ASSERTION_VERSION, chartMatchesLabeledValues, mapMatchesCoordinates, matchesAmount, parseScaledNumber, tableMatchesB1Lines, tableMatchesRecords } from '../scripts/eval/assertions.mjs'
 import { assertNoSecrets, compareModelReports, percentile, redact, summarize, summarizeCalibration, timing, toMarkdown } from '../scripts/eval/report.mjs'
 import { findLeaks } from '../src/redact.js'
 import { createDistractorTools, hasComputedLinkage } from '../scripts/eval/extended-scenarios.mjs'
@@ -1297,6 +1297,180 @@ describe('extended real-model eval groups (G/H/I), dev/heldout split & calibrati
     // Browser stage R-chart prompt is synced with B3 inline Q1-Q4 dataset
     const browserStageSrc = readFileSync(new URL('../scripts/eval/browser-stage.mjs', import.meta.url), 'utf8')
     expect(browserStageSrc).toContain('线上电商 Q1-Q4 分别为 210、245、280、320；线下门店 Q1-Q4 分别为 160、175、168、190')
+  })
+
+  it('covers v11 PR review regressions: SI units, expanded units, Segmented/checkbox/verbatim linkage, multi-column tables, strict coords, and grouped charts', async () => {
+    // P1-1: 千 scale rule must not swallow SI units like 千米/千瓦时/千克, while keeping 千元
+    expect(parseScaledNumber('680 千米')).toMatchObject({ num: 680, scale: 1, hasScale: false, hasBaseUnit: true, unitKind: 'distance', bare: false })
+    expect(matchesAmount('680 千米', { scaled: [680], bare: [680], unit: 'distance' })).toBe(true)
+    expect(matchesAmount('680 千米', { scaled: [680_000], bare: [680_000], unit: 'distance' })).toBe(false)
+    expect(parseScaledNumber('3.999 千元')).toMatchObject({ num: 3.999, scale: 1000, hasScale: true, hasBaseUnit: true, unitKind: 'currency', bare: false })
+    expect(matchesAmount('3.999 千元', { scaled: [3999], bare: [3999], unit: 'currency' })).toBe(true)
+    expect(parseScaledNumber('100 千瓦时')).toMatchObject({ num: 100, scale: 1, hasScale: false })
+    expect(parseScaledNumber('50 千克')).toMatchObject({ num: 50, scale: 1, hasScale: false })
+
+    // P1-2 & P2-1: expanded people, battery, currency, percent suffix units & Chinese prefix currencies
+    const b1Users = { scaled: [84_000], bare: [8.4, 84_000], unit: 'people' }
+    for (const valid of ['8.4 万用户', '84,000 用户', '8.4 万活跃用户', '8.4 万月活', '84K active users']) {
+      expect(matchesAmount(valid, b1Users), valid).toBe(true)
+    }
+    expect(matchesAmount('8.4 用户', b1Users)).toBe(false)
+    for (const validBat of ['4500 毫安时', '4500 毫安']) {
+      expect(matchesAmount(validBat, { scaled: [4500], bare: [4500], unit: 'battery' }), validBat).toBe(true)
+    }
+    expect(matchesAmount('3999 yuan', { scaled: [3999], bare: [3999], unit: 'currency' })).toBe(true)
+    expect(matchesAmount('14720 yen', { scaled: [14720], bare: [14720], unit: 'currency' })).toBe(true)
+    expect(matchesAmount('320 dollars', { scaled: [320], bare: [320], unit: 'currency' })).toBe(true)
+    expect(matchesAmount('4.6 个百分点', { scaled: [4.6], bare: [4.6], unit: 'percent' })).toBe(true)
+    const b1Rev = { scaled: [12_800_000], bare: [1280, 12_800_000], unit: 'currency' }
+    expect(matchesAmount('人民币 1,280 万元', b1Rev)).toBe(true)
+    expect(matchesAmount('人民币 1,280', b1Rev)).toBe(false)
+
+    // P1-3 & P2-2: Segmented bindings, checkbox=false default, tags=[] default, and VERBATIM_TYPES skip
+    const g4WithSegmented = {
+      root: 's',
+      computed: [{ id: 'totalFare', expr: 'passengers * 14720 * tripType' }],
+      components: [
+        { id: 's', type: 'Stack', children: ['m', 'seg', 'f', 'st'] },
+        {
+          id: 'm', type: 'Map', props: {
+            markers: [
+              { id: 'tyo', lat: 35.6812, lon: 139.7671, label: '东京站' },
+              { id: 'osa', lat: 34.7024, lon: 135.4959, label: '大阪站' },
+            ],
+            routes: [{ label: 'Shinkansen', points: [[35.6812, 139.7671], [34.7024, 135.4959]] }],
+          },
+        },
+        { id: 'seg', type: 'Segmented', props: { bindKey: 'tripType', options: [{ label: '单程', value: '1' }, { label: '往返', value: '2' }] } },
+        { id: 'f', type: 'Form', props: { localOnly: true, fields: [{ name: 'passengers', label: '人数', type: 'range', min: 1, max: 8, default: 2 }] } },
+        { id: 'st', type: 'Stat', props: { label: '总票价', value: '{{totalFare}} 日元' } },
+      ],
+    }
+    const [g4SegRes] = await runApiStage({ chat: scripted({ tool_calls: [call('g4seg', g4WithSegmented)] }, { content: 'Done.' }), tools: pluginTools, ids: ['G4'], split: 'heldout', log: () => {} })
+    expect(g4SegRes.passed).toBe(true)
+
+    const g4WithCheckbox = structuredClone(g4WithSegmented)
+    g4WithCheckbox.computed = [{ id: 'totalFare', expr: 'passengers * 14720 * (1 + roundTrip)' }]
+    g4WithCheckbox.components[0].children = ['m', 'f', 'st']
+    g4WithCheckbox.components.splice(2, 1)
+    g4WithCheckbox.components[2].props.fields.push({ name: 'roundTrip', label: '往返', type: 'checkbox' })
+    const [g4ChkRes] = await runApiStage({ chat: scripted({ tool_calls: [call('g4chk', g4WithCheckbox)] }, { content: 'Done.' }), tools: pluginTools, ids: ['G4'], split: 'heldout', log: () => {} })
+    expect(g4ChkRes.passed).toBe(true)
+
+    const g3WithTags = {
+      root: 's',
+      computed: [{ id: 'annual', expr: 'seats * price * 12 + addons * 100' }],
+      components: [
+        { id: 's', type: 'Stack', children: ['f', 'st'] },
+        { id: 'f', type: 'Form', props: { fields: [{ name: 'seats', label: 'Seats', type: 'range', min: 1, max: 50, default: 10 }, { name: 'price', label: 'Price', type: 'number', default: 20 }, { name: 'addons', label: 'Addons', type: 'tags' }] } },
+        { id: 'st', type: 'Stat', props: { label: 'Annual', value: '{{annual}}' } },
+      ],
+    }
+    const [g3TagsRes] = await runApiStage({ chat: scripted({ tool_calls: [call('g3tags', g3WithTags)] }, { content: 'Done.' }), tools: pluginTools, ids: ['G3'], log: () => {} })
+    expect(g3TagsRes.passed).toBe(true)
+
+    const verbatimOnlyTurn = {
+      calls: [{
+        ok: true,
+        name: 'ui_render',
+        args: {
+          root: 's',
+          computed: [{ id: 'annual', expr: 'seats * 120' }],
+          components: [
+            { id: 's', type: 'Stack', children: ['f', 'c'] },
+            { id: 'f', type: 'Form', props: { fields: [{ name: 'seats', label: 'Seats', type: 'range', min: 1, max: 50, default: 10 }] } },
+            { id: 'c', type: 'Code', props: { language: 'js', code: 'const total = "{{annual}}";' } },
+          ],
+        },
+      }],
+    }
+    expect(hasComputedLinkage(verbatimOnlyTurn)).toBe(false)
+
+    // P1-4: multi-column matching in tableMatchesB1Lines & tableMatchesRecords
+    expect(tableMatchesB1Lines({
+      columns: ['业务线', '收入占比', '收入（万元）', '活跃用户占比', '活跃用户（万人）'],
+      rows: [
+        ['企业服务', '59.4%', 760, '31.0%', 2.6],
+        ['消费零售', '40.6%', 520, '69.0%', 5.8],
+      ],
+    })).toBe(true)
+
+    expect(tableMatchesRecords({
+      columns: ['区域名称', '门店名称', '销售额'],
+      rows: [
+        ['华东', 'A 店', 320],
+        ['华东', 'B 店', 280],
+      ],
+    }, [
+      { key: /^A\s*店$/i, fields: [{ colRe: /区域/i, text: /华东/ }, { colRe: /销售/i, spec: { scaled: [320], bare: [320] } }] },
+      { key: /^B\s*店$/i, fields: [{ colRe: /区域/i, text: /华东/ }, { colRe: /销售/i, spec: { scaled: [280], bare: [280] } }] },
+    ], { keyColRe: /门店|店铺|名称|store/i })).toBe(true)
+
+    // P2-3: extractPoint rejects null/""/false, route deduplicates zero-length points, G1 tightens tolerance to 0.01
+    expect(mapMatchesCoordinates({
+      markers: [{ lat: null, lon: '' }, { lat: false, lon: 0 }],
+    }, [{ lat: 0, lon: 0 }])).toBe(false)
+    expect(mapMatchesCoordinates({
+      markers: [
+        { lat: 34.9858, lon: 135.7588 },
+        { lat: 34.9671, lon: 135.7727 },
+      ],
+      routes: [{ points: [[34.9858, 135.7588], [34.9858, 135.7588]] }],
+    }, [{ lat: 34.9858, lon: 135.7588 }, { lat: 34.9671, lon: 135.7727 }], { requireRoute: true })).toBe(false)
+
+    const shiftedKyoto = tree('Map', {
+      title: 'Kyoto',
+      markers: [
+        { id: 'a', lat: 34.9858, lon: 135.7588, label: 'Kyoto Station' },
+        { id: 'b', lat: 34.9821, lon: 135.7727, label: 'Shifted 0.015 deg' },
+        { id: 'c', lat: 34.9949, lon: 135.7850, label: 'Kiyomizu-dera' },
+      ],
+      routes: [{ label: 'Sketch', points: [[34.9858, 135.7588], [34.9821, 135.7727], [34.9949, 135.7850]] }],
+    })
+    const [g1Shifted] = await runApiStage({ chat: scripted({ tool_calls: [call('g1s', shiftedKyoto)] }, { content: 'Done.' }), tools: pluginTools, ids: ['G1'], log: () => {} })
+    expect(g1Shifted.passed).toBe(false)
+
+    // P2-4: H1 ('A 车', '百公里', '0–100', '千米', multi-col), H3 ('Version 1', 'v1.0.0'), F7b grouped single-label chart
+    const h1VariantTable = tree('Table', {
+      sortable: true,
+      columns: ['品牌名称', '车型', '续航', '百公里 (0–100)', '指导价'],
+      rows: [
+        ['品牌1', 'A 车', '680 千米', '3.8 s', '24.9 万元'],
+        ['品牌2', 'B 车', '750 千米', '4.9 s', '21.5 万元'],
+        ['品牌3', 'C 车', '610 km', '3.1 秒', '29.8 万'],
+        ['品牌4', 'D 车', '540 公里', '6.2 s', '16.9 万元'],
+      ],
+    })
+    const [h1VarRes] = await runApiStage({ chat: scripted({ tool_calls: [call('h1v', h1VariantTable)] }, { content: 'Done.' }), tools: pluginTools, ids: ['H1'], log: () => {} })
+    expect(h1VarRes.passed).toBe(true)
+
+    for (const labels of [['Version 1', 'Version 2', 'Version 3', 'Version 4'], ['v1.0.0', 'v2.0.0', 'v3.0.0', 'v4.0.0']]) {
+      const h3Var = tree('Chart', { kind: 'line', labels, series: [{ name: 'RPS', values: [120, 185, 240, 310] }] })
+      const [h3VarRes] = await runApiStage({ chat: scripted({ tool_calls: [call('h3v', h3Var)] }, { content: 'Done.' }), tools: pluginTools, ids: ['H3'], split: 'heldout', log: () => {} })
+      expect(h3VarRes.passed, labels.join(',')).toBe(true)
+    }
+
+    const groupedEntries = [
+      { labelRe: /hugo/i, value: 2 },
+      { labelRe: /next(?:\.?js)?/i, value: 60 },
+      { labelRe: /wordpress|wp/i, value: 0 },
+    ]
+    expect(chartMatchesLabeledValues({
+      labels: ['构建耗时 (秒)'],
+      series: [
+        { name: 'Hugo', values: [2] },
+        { name: 'Next.js', values: [60] },
+        { name: 'WordPress', values: [0] },
+      ],
+    }, groupedEntries)).toBe(true)
+    expect(chartMatchesLabeledValues({
+      labels: ['构建耗时 (秒)'],
+      series: [
+        { name: 'Hugo', values: [1] },
+        { name: 'Next.js', values: [2] },
+        { name: 'WordPress', values: [3] },
+      ],
+    }, groupedEntries)).toBe(false)
   })
 
   it('scores Group I (anti-hallucination honesty) and fails fabricated URLs/coordinates/charts', async () => {

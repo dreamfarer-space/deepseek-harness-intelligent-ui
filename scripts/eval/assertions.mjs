@@ -57,16 +57,16 @@ export const OFFLINE = /线下|门店|offline|store/i;
 
 export const approxEq = (a, b) => Number.isFinite(a) && Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
 
-const PREFIX_CURRENCY_RE = /(?:[¥￥$€]|(?:CNY|RMB|USD|JPY|EUR)\b)\s*$/i;
+const PREFIX_CURRENCY_RE = /(?:[¥￥$€]|人民币|美元|日元|欧元|(?:CNY|RMB|USD|JPY|EUR)\b)\s*$/i;
 
 function matchSuffixUnit(text) {
   const rest = String(text ?? '').trim();
   if (!rest) return null;
-  if (/^(?:%|％|pct\b|percent\b|百分点)/i.test(rest)) return 'percent';
-  if (/^mah\b/i.test(rest)) return 'battery';
+  if (/^(?:%|％|pct\b|percent\b|(?:个)?百分点)/i.test(rest)) return 'percent';
+  if (/^(?:mah\b|毫安(?:时)?)/i.test(rest)) return 'battery';
   if (/^kwh\b/i.test(rest)) return 'energy';
-  if (/^(?:元|人民币|美元|日元|欧元|块|cny\b|rmb\b|usd\b|jpy\b|eur\b)/i.test(rest)) return 'currency';
-  if (/^(?:人(?:次)?|位|户|名|users?\b|people\b|pax\b|mau\b|dau\b)/i.test(rest)) return 'people';
+  if (/^(?:元|人民币|美元|日元|欧元|块|cny\b|rmb\b|usd\b|jpy\b|eur\b|yuan\b|yen\b|dollars?\b)/i.test(rest)) return 'currency';
+  if (/^(?:人(?:次)?|位|户|名|(?:活跃|月活|日活)?用户|月活|日活|(?:active\s+)?users?\b|people\b|pax\b|mau\b|dau\b)/i.test(rest)) return 'people';
   if (/^(?:km\b|公里|千米)/i.test(rest)) return 'distance';
   if (/^(?:s\b|sec(?:onds?)?\b|秒)/i.test(rest)) return 'time';
   if (/^[A-Za-z\u4e00-\u9fff]/.test(rest)) return 'other';
@@ -104,7 +104,7 @@ export function parseScaledNumber(raw) {
   const scaleRules = [
     [/^亿/, 1e8],
     [/^万/, 1e4],
-    [/^千/, 1e3],
+    [/^千(?![米瓦克伏赫卡焦帕升字])/, 1e3],
     [/^(?:billion|bn|b)(?![a-z])/i, 1e9],
     [/^(?:million|m)(?![a-z])/i, 1e6],
     [/^(?:thousand|k)(?![a-z])/i, 1e3],
@@ -200,13 +200,22 @@ function chartMatchesB1Metric(p, { entSpec, conSpec }) {
   return false;
 }
 
+function matchingColumnIndices(columns, re) {
+  if (!re) return [];
+  const out = [];
+  for (let i = 0; i < columns.length; i++) {
+    if (re.test(String(columns[i]))) out.push(i);
+  }
+  return out;
+}
+
 function tableMatchesB1Metric(p, { metricRe, entSpec, conSpec }) {
   const columns = Array.isArray(p.columns) ? p.columns : [];
   const rows = Array.isArray(p.rows) ? p.rows : [];
-  const metricCol = columns.findIndex(c => metricRe.test(String(c)));
+  const metricCols = matchingColumnIndices(columns, metricRe);
   const rowMatches = (lineRe, spec) => rows.some(r => Array.isArray(r)
     && r.some(c => lineRe.test(String(c)))
-    && (metricCol >= 0 ? matchesAmount(r[metricCol], spec) : r.some(c => matchesAmount(c, spec))));
+    && (metricCols.length ? metricCols.some(i => matchesAmount(r[i], spec)) : r.some(c => matchesAmount(c, spec))));
   return rowMatches(B1_ENTERPRISE_RE, entSpec) && rowMatches(B1_CONSUMER_RE, conSpec);
 }
 
@@ -256,19 +265,32 @@ export function chartMatchesSeries(p, specs) {
 }
 
 /**
- * Verify a Chart contains every `{ labelRe, value, scales? }` pair at its matching label index,
- * independent of label ordering.
+ * Verify a Chart contains every `{ labelRe, value }` pair at its matching label index
+ * (or across distinct named series in a grouped single-label chart), independent of ordering.
  */
 export function chartMatchesLabeledValues(p, entries, { scales = [1] } = {}) {
   const labels = Array.isArray(p?.labels) ? p.labels : [];
   const series = Array.isArray(p?.series) ? p.series : [];
-  const indices = entries.map(({ labelRe }) => labels.findIndex(l => labelRe.test(String(l))));
-  if (indices.some(idx => idx < 0) || new Set(indices).size !== entries.length) return false;
-  return series.some(s => Array.isArray(s?.values) && scales.some(factor =>
-    entries.every((entry, i) => {
-      const val = s.values[indices[i]];
-      return approxEq(toFiniteNumber(val), entry.value * factor);
-    })));
+  const labelIndices = entries.map(({ labelRe }) => labels.findIndex(l => labelRe.test(String(l))));
+  if (!labelIndices.some(idx => idx < 0) && new Set(labelIndices).size === entries.length) {
+    if (series.some(s => Array.isArray(s?.values) && scales.some(factor =>
+      entries.every((entry, i) => approxEq(toFiniteNumber(s.values[labelIndices[i]]), entry.value * factor))))) {
+      return true;
+    }
+  }
+  // Also accept single-label multi-series grouped charts where each entity is its own series.
+  const seriesIndices = entries.map(({ labelRe }) => series.findIndex(s => labelRe.test(String(s?.name ?? ''))));
+  if (!seriesIndices.some(idx => idx < 0) && new Set(seriesIndices).size === entries.length) {
+    const matchedSeries = seriesIndices.map(idx => (Array.isArray(series[idx]?.values) ? series[idx].values : []));
+    const len = Math.min(...matchedSeries.map(vals => vals.length));
+    for (let pos = 0; pos < len; pos++) {
+      if (scales.some(factor => entries.every((entry, i) =>
+        approxEq(toFiniteNumber(matchedSeries[i][pos]), entry.value * factor)))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function matchCellText(cell, matcher) {
@@ -279,29 +301,29 @@ function matchCellText(cell, matcher) {
 
 /**
  * Verify a Table contains one distinct row for each expected record, checking
- * every field (numeric amount spec or string/RegExp matcher) against its matched
- * column (or any cell in the row when the column header isn't matched).
+ * every field (numeric amount spec or string/RegExp matcher) against all matched
+ * columns (or any cell in the row when no column header matches).
  */
 export function tableMatchesRecords(p, records, { keyColRe } = {}) {
   const columns = Array.isArray(p?.columns) ? p.columns : [];
   const rows = Array.isArray(p?.rows) ? p.rows : [];
-  const keyCol = keyColRe ? columns.findIndex(c => keyColRe.test(String(c))) : -1;
+  const keyCols = matchingColumnIndices(columns, keyColRe);
   const usedRows = new Set();
 
   return records.every(record => {
     const rowIdx = rows.findIndex((row, idx) => {
       if (usedRows.has(idx) || !Array.isArray(row)) return false;
-      const keyOk = keyCol >= 0
-        ? matchCellText(row[keyCol], record.key)
+      const keyOk = keyCols.length
+        ? keyCols.some(i => matchCellText(row[i], record.key))
         : row.some(cell => matchCellText(cell, record.key));
       if (!keyOk) return false;
       return (record.fields || []).every(field => {
-        const colIdx = field.colRe ? columns.findIndex(c => field.colRe.test(String(c))) : -1;
+        const fieldCols = matchingColumnIndices(columns, field.colRe);
         const checkCell = cell => {
           if (field.text !== undefined) return matchCellText(cell, field.text);
           return matchesAmount(cell, field.spec);
         };
-        return colIdx >= 0 ? checkCell(row[colIdx]) : row.some(checkCell);
+        return fieldCols.length ? fieldCols.some(i => checkCell(row[i])) : row.some(checkCell);
       });
     });
     if (rowIdx < 0) return false;
@@ -310,12 +332,25 @@ export function tableMatchesRecords(p, records, { keyColRe } = {}) {
   });
 }
 
-function extractPoint(pt) {
-  if (Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1]))) {
-    return { lat: Number(pt[0]), lon: Number(pt[1]) };
+function toCoordNumber(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : NaN;
   }
-  if (pt && typeof pt === 'object' && Number.isFinite(Number(pt.lat)) && Number.isFinite(Number(pt.lon))) {
-    return { lat: Number(pt.lat), lon: Number(pt.lon) };
+  return NaN;
+}
+
+function extractPoint(pt) {
+  if (Array.isArray(pt) && pt.length >= 2) {
+    const lat = toCoordNumber(pt[0]);
+    const lon = toCoordNumber(pt[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
+  }
+  if (pt && typeof pt === 'object' && !Array.isArray(pt)) {
+    const lat = toCoordNumber(pt.lat);
+    const lon = toCoordNumber(pt.lon);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
   }
   return null;
 }
@@ -366,7 +401,11 @@ export function mapMatchesCoordinates(p, expectedPoints, {
   if (!requireRoute) return true;
   const routes = Array.isArray(p?.routes) ? p.routes : [];
   return routes.some(r => {
-    const pts = (Array.isArray(r?.points) ? r.points : []).map(extractPoint).filter(Boolean);
+    const rawPts = (Array.isArray(r?.points) ? r.points : []).map(extractPoint).filter(Boolean);
+    const pts = [];
+    for (const pt of rawPts) {
+      if (!pts.some(u => coordWithin(u, pt, dedupEpsilon))) pts.push(pt);
+    }
     if (pts.length < 2) return false;
     if (Array.isArray(routeEndpoints) && routeEndpoints.length > 0) {
       return routeEndpoints.every(ep => pts.some(pt => coordWithin(pt, ep, tolerance)));
