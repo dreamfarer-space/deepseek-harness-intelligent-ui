@@ -8,10 +8,9 @@
 import { RESOURCE_MODE } from '../resource-mode.js';
 import { clientPolicy } from '../config.js';
 import { validateWidget, widgetSize } from './widget-validation.js';
+import { WIDGET_TOOL } from './names.js';
 
-export { validateWidget, widgetSize };
-
-export const WIDGET_TOOL = 'ui_render_widget';
+export { validateWidget, widgetSize, WIDGET_TOOL };
 
 /** Field order the streaming renderer depends on. */
 export const WIDGET_FIELDS = ['title', 'initialHeight', 'placeholderMessages', 'css', 'html', 'jsFunctions', 'jsExpressions'];
