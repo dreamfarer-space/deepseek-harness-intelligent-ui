@@ -10,7 +10,7 @@
  * @module deepseek-harness-intelligent-ui/compose
  */
 import { HARMLESS_NOTES, validateTree } from '../catalog/catalog.js';
-import { validateWidget, widgetSize } from '../tools/widget.js';
+import { validateWidget, widgetSize } from '../tools/widget-validation.js';
 import { COMPOSE_TOOL } from './constants.js';
 
 export { COMPOSE_TOOL };

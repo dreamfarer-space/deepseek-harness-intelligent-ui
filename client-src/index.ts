@@ -6,9 +6,7 @@
  * messages (through the same Session face the composer uses, so the message
  * echoes in the transcript immediately).
  */
-import { PATCH_TOOL } from '../src/tools/patch.js'
-import { RENDER_TOOL } from '../src/tools/render.js'
-import { WIDGET_TOOL } from '../src/tools/widget.js'
+import { PATCH_TOOL, RENDER_TOOL, WIDGET_TOOL } from '../src/tools/names.js'
 import { COMPOSE_TOOL } from '../src/compose/constants.js'
 import { PatchView } from './catalog/PatchView.tsx'
 import { RenderView } from './catalog/RenderView.tsx'
