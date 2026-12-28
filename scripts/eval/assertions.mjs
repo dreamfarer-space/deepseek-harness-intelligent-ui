@@ -3,7 +3,7 @@ import { validateWidget } from '../../src/tools/widget.js';
 import { validateComposition } from '../../src/compose/compose.js';
 
 /** Bump whenever a check changes: reports with different versions are not comparable. */
-export const ASSERTION_VERSION = 10;
+export const ASSERTION_VERSION = 11;
 
 /** Validate every call before constructing a follow-up tool-result history. */
 export function checkedCalls(message, config) {
@@ -51,18 +51,39 @@ export function renderedNodes(args) {
 }
 
 /** One quarter label: "Q1", "Q1 2025", "2025Q1", "第一季度", "1季度". */
-const QUARTER = /^(?:(?:20\d\d\s*)?Q\s*[1-4](?:\s*(?:20\d\d|[(（][^)）]*[)）]))?|[1-4](?:\s*季度)?|第?[一二三四1-4]季度)$/i;
-const ONLINE = /线上|电商|online|e-?commerce/i;
-const OFFLINE = /线下|门店|offline|store/i;
+export const QUARTER = /^(?:(?:20\d\d\s*)?Q\s*[1-4](?:\s*(?:20\d\d|[(（][^)）]*[)）]))?|[1-4](?:\s*季度)?|第?[一二三四1-4]季度)$/i;
+export const ONLINE = /线上|电商|online|e-?commerce/i;
+export const OFFLINE = /线下|门店|offline|store/i;
 
-const approxEq = (a, b) => Number.isFinite(a) && Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
+export const approxEq = (a, b) => Number.isFinite(a) && Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
+
+const PREFIX_CURRENCY_RE = /(?:[¥￥$€]|人民币|美元|日元|欧元|(?:CNY|RMB|USD|JPY|EUR)\b)\s*$/i;
+
+function matchSuffixUnit(text) {
+  const rest = String(text ?? '').trim();
+  if (!rest) return null;
+  if (/^(?:%|％|pct\b|percent\b|(?:个)?百分点)/i.test(rest)) return 'percent';
+  if (/^(?:mah\b|毫安(?:时)?)/i.test(rest)) return 'battery';
+  if (/^kwh\b/i.test(rest)) return 'energy';
+  if (/^(?:元|人民币|美元|日元|欧元|块|cny\b|rmb\b|usd\b|jpy\b|eur\b|yuan\b|yen\b|dollars?\b)/i.test(rest)) return 'currency';
+  if (/^(?:人(?:次)?|位|户|名|(?:活跃|月活|日活)?用户|月活|日活|(?:active\s+)?users?\b|people\b|pax\b|mau\b|dau\b)/i.test(rest)) return 'people';
+  if (/^(?:km\b|公里|千米)/i.test(rest)) return 'distance';
+  if (/^(?:s\b|sec(?:onds?)?\b|秒)/i.test(rest)) return 'time';
+  if (/^[A-Za-z\u4e00-\u9fff]/.test(rest)) return 'other';
+  return null;
+}
 
 /**
  * Parse a formatted numeric scalar (e.g. "¥1,280 万元", "84,000 人", "4.6%", "4,500 mAh")
- * into its base numeric value and scale factor, or null if not a single numeric value.
+ * into its base value, scale factor, and unit category, distinguishing bare numbers,
+ * base-unit values (e.g. "¥1,280 元", "8.4 人"), and scaled values (e.g. "1280 万元", "84K").
  */
-function parseScaledNumber(raw) {
-  if (typeof raw === 'number') return Number.isFinite(raw) ? { num: raw, scale: 1, explicitUnit: false } : null;
+export function parseScaledNumber(raw) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw)
+      ? { num: raw, scale: 1, hasScale: false, hasBaseUnit: false, unitKind: null, bare: true }
+      : null;
+  }
   if (typeof raw !== 'string') return null;
   const s = raw.trim();
   if (!s) return null;
@@ -70,65 +91,140 @@ function parseScaledNumber(raw) {
   if (!matches || matches.length !== 1) return null;
   const num = Number(matches[0].replace(/,/g, ''));
   if (!Number.isFinite(num)) return null;
-  const after = s.slice(s.indexOf(matches[0]) + matches[0].length).trim();
+
+  const numIdx = s.indexOf(matches[0]);
+  const before = s.slice(0, numIdx).trim();
+  const after = s.slice(numIdx + matches[0].length).trim();
+
+  const prefixUnitKind = PREFIX_CURRENCY_RE.test(before) ? 'currency' : null;
+
   let scale = 1;
-  let explicitUnit = false;
-  if (/^亿/.test(after)) { scale = 1e8; explicitUnit = true; }
-  else if (/^万/.test(after)) { scale = 1e4; explicitUnit = true; }
-  else if (/^(?:million|m)(?![a-z])/i.test(after)) { scale = 1e6; explicitUnit = true; }
-  else if (/^(?:thousand|k)(?![a-z])/i.test(after)) { scale = 1e3; explicitUnit = true; }
-  return { num, scale, explicitUnit };
+  let hasScale = false;
+  let rest = after;
+  const scaleRules = [
+    [/^亿/, 1e8],
+    [/^万/, 1e4],
+    [/^千(?![米瓦克伏赫卡焦帕升字])/, 1e3],
+    [/^(?:billion|bn|b)(?![a-z])/i, 1e9],
+    [/^(?:million|m)(?![a-z])/i, 1e6],
+    [/^(?:thousand|k)(?![a-z])/i, 1e3],
+  ];
+  for (const [re, factor] of scaleRules) {
+    const m = after.match(re);
+    if (m) {
+      scale = factor;
+      hasScale = true;
+      rest = after.slice(m[0].length).trim();
+      break;
+    }
+  }
+
+  const suffixUnitKind = matchSuffixUnit(rest);
+  if (prefixUnitKind && suffixUnitKind && prefixUnitKind !== suffixUnitKind) return null;
+
+  const unitKind = suffixUnitKind ?? prefixUnitKind;
+  const hasBaseUnit = unitKind !== null;
+  const bare = !hasScale && !hasBaseUnit;
+  return { num, scale, hasScale, hasBaseUnit, unitKind, bare };
 }
 
-function matchesAmount(raw, accepted) {
+/**
+ * Match a raw scalar against an accepted value specification:
+ * - Legacy array: `[1280, 12_800_000]`
+ * - Structured spec: `{ scaled: [12_800_000], bare: [1280, 12_800_000], unit: 'currency' }`
+ *
+ * Bare numbers (no scale, no base unit) match against `bare`; values carrying either
+ * a scale token or a base unit must match `scaled` at their actual magnitude and
+ * must not conflict with the expected `unit` category.
+ */
+export function matchesAmount(raw, spec) {
   const parsed = parseScaledNumber(raw);
   if (!parsed) return false;
-  const scaled = parsed.num * parsed.scale;
-  return parsed.explicitUnit
-    ? accepted.some(t => approxEq(scaled, t))
-    : accepted.some(t => approxEq(parsed.num, t));
+  if (Array.isArray(spec)) {
+    const scaled = parsed.num * parsed.scale;
+    return parsed.bare
+      ? spec.some(t => approxEq(parsed.num, t))
+      : spec.some(t => approxEq(scaled, t));
+  }
+  const { scaled = [], bare = scaled, unit = null } = spec || {};
+  if (unit && parsed.unitKind && parsed.unitKind !== unit) return false;
+  if (parsed.bare) return bare.some(t => approxEq(parsed.num, t));
+  const actual = parsed.num * parsed.scale;
+  return scaled.some(t => approxEq(actual, t));
 }
 
 const B1_KPIS = Object.freeze([
-  { labelRe: /收入|营收|revenue|gmv/i, accepted: [1280, 12_800_000] },
-  { labelRe: /活跃|月活|日活|active|(?<![a-z])[md]au(?![a-z])/i, accepted: [8.4, 84_000] },
-  { labelRe: /转化|conversion/i, accepted: [4.6] },
-  { labelRe: /客单|order value|aov|arpu/i, accepted: [320] },
+  { labelRe: /收入|营收|revenue|gmv/i, spec: { scaled: [12_800_000], bare: [1280, 12_800_000], unit: 'currency' } },
+  { labelRe: /活跃|月活|日活|active|(?<![a-z])[md]au(?![a-z])/i, spec: { scaled: [84_000], bare: [8.4, 84_000], unit: 'people' } },
+  { labelRe: /转化|conversion/i, spec: { scaled: [4.6], bare: [4.6], unit: 'percent' } },
+  { labelRe: /客单|order value|aov|arpu/i, spec: { scaled: [320], bare: [320], unit: 'currency' } },
 ]);
 
 const B1_ENTERPRISE_RE = /企业|enterprise|b2b/i;
 const B1_CONSUMER_RE = /消费|零售|consumer|retail|b2c/i;
 
-function chartMatchesB1Lines(p) {
+const B1_LINE_REVENUE = Object.freeze({
+  metricRe: /收入|营收|revenue|gmv/i,
+  entSpec: { scaled: [7_600_000], bare: [760, 7_600_000], unit: 'currency' },
+  conSpec: { scaled: [5_200_000], bare: [520, 5_200_000], unit: 'currency' },
+});
+
+const B1_LINE_USERS = Object.freeze({
+  metricRe: /活跃|用户|active|user|(?<![a-z])[md]au(?![a-z])/i,
+  entSpec: { scaled: [26_000], bare: [2.6, 26_000], unit: 'people' },
+  conSpec: { scaled: [58_000], bare: [5.8, 58_000], unit: 'people' },
+});
+
+function chartMatchesB1Metric(p, { entSpec, conSpec }) {
   const labels = Array.isArray(p.labels) ? p.labels : [];
   const series = Array.isArray(p.series) ? p.series : [];
   const entIdx = labels.findIndex(l => B1_ENTERPRISE_RE.test(String(l)));
   const conIdx = labels.findIndex(l => B1_CONSUMER_RE.test(String(l)));
   if (entIdx >= 0 && conIdx >= 0 && entIdx !== conIdx) {
     if (series.some(s => Array.isArray(s.values)
-      && matchesAmount(s.values[entIdx], [760, 7_600_000])
-      && matchesAmount(s.values[conIdx], [520, 5_200_000]))) {
+      && matchesAmount(s.values[entIdx], entSpec)
+      && matchesAmount(s.values[conIdx], conSpec))) {
       return true;
     }
   }
   const entSeries = series.find(s => B1_ENTERPRISE_RE.test(String(s.name)));
   const conSeries = series.find(s => B1_CONSUMER_RE.test(String(s.name)));
   if (entSeries && conSeries) {
-    return (entSeries.values || []).some(v => matchesAmount(v, [760, 7_600_000]))
-      && (conSeries.values || []).some(v => matchesAmount(v, [520, 5_200_000]));
+    const entVals = Array.isArray(entSeries.values) ? entSeries.values : [];
+    const conVals = Array.isArray(conSeries.values) ? conSeries.values : [];
+    const len = Math.min(entVals.length, conVals.length);
+    for (let i = 0; i < len; i++) {
+      if (matchesAmount(entVals[i], entSpec) && matchesAmount(conVals[i], conSpec)) return true;
+    }
   }
   return false;
 }
 
-function tableMatchesB1Lines(p) {
+function matchingColumnIndices(columns, re) {
+  if (!re) return [];
+  const out = [];
+  for (let i = 0; i < columns.length; i++) {
+    if (re.test(String(columns[i]))) out.push(i);
+  }
+  return out;
+}
+
+function tableMatchesB1Metric(p, { metricRe, entSpec, conSpec }) {
+  const columns = Array.isArray(p.columns) ? p.columns : [];
   const rows = Array.isArray(p.rows) ? p.rows : [];
-  const hasEnt = rows.some(r => Array.isArray(r)
-    && r.some(c => B1_ENTERPRISE_RE.test(String(c)))
-    && r.some(c => matchesAmount(c, [760, 7_600_000])));
-  const hasCon = rows.some(r => Array.isArray(r)
-    && r.some(c => B1_CONSUMER_RE.test(String(c)))
-    && r.some(c => matchesAmount(c, [520, 5_200_000])));
-  return hasEnt && hasCon;
+  const metricCols = matchingColumnIndices(columns, metricRe);
+  const rowMatches = (lineRe, spec) => rows.some(r => Array.isArray(r)
+    && r.some(c => lineRe.test(String(c)))
+    && (metricCols.length ? metricCols.some(i => matchesAmount(r[i], spec)) : r.some(c => matchesAmount(c, spec))));
+  return rowMatches(B1_ENTERPRISE_RE, entSpec) && rowMatches(B1_CONSUMER_RE, conSpec);
+}
+
+export function chartMatchesB1Lines(p) {
+  return chartMatchesB1Metric(p, B1_LINE_REVENUE) && chartMatchesB1Metric(p, B1_LINE_USERS);
+}
+
+export function tableMatchesB1Lines(p) {
+  return tableMatchesB1Metric(p, B1_LINE_REVENUE) && tableMatchesB1Metric(p, B1_LINE_USERS);
 }
 
 export const B3_SERIES = Object.freeze({
@@ -136,11 +232,187 @@ export const B3_SERIES = Object.freeze({
   offline: [160, 175, 168, 190],
 });
 
-const seriesMatches = (values, expected) =>
-  Array.isArray(values) && values.length === expected.length && (
-    values.every((v, i) => approxEq(Number(v), expected[i]))
-    || values.every((v, i) => approxEq(Number(v), expected[i] * 1e4))
-  );
+export const D3_SERIES = Object.freeze({
+  online: [120, 135, 150, 170],
+  offline: [90, 95, 88, 100],
+});
+
+function toFiniteNumber(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const parsed = parseScaledNumber(v);
+    if (parsed) return parsed.num * parsed.scale;
+  }
+  return NaN;
+}
+
+/**
+ * Verify a numeric chart series matches `expected` values (optionally allowing
+ * uniform scale factors such as `[1, 1e4]` for 万元 vs 元).
+ */
+export function seriesMatches(values, expected, { scales = [1] } = {}) {
+  if (!Array.isArray(values) || values.length !== expected.length) return false;
+  return scales.some(factor => values.every((v, i) => approxEq(toFiniteNumber(v), expected[i] * factor)));
+}
+
+/**
+ * Verify a Chart's series match every `{ nameRe, values, scales? }` specification.
+ */
+export function chartMatchesSeries(p, specs) {
+  const series = Array.isArray(p?.series) ? p.series : [];
+  return specs.every(({ nameRe, values, scales = [1] }) =>
+    series.some(s => (!nameRe || nameRe.test(String(s?.name ?? ''))) && seriesMatches(s?.values, values, { scales })));
+}
+
+/**
+ * Verify a Chart contains every `{ labelRe, value }` pair at its matching label index
+ * (or across distinct named series in a grouped single-label chart), independent of ordering.
+ */
+export function chartMatchesLabeledValues(p, entries, { scales = [1] } = {}) {
+  const labels = Array.isArray(p?.labels) ? p.labels : [];
+  const series = Array.isArray(p?.series) ? p.series : [];
+  const labelIndices = entries.map(({ labelRe }) => labels.findIndex(l => labelRe.test(String(l))));
+  if (!labelIndices.some(idx => idx < 0) && new Set(labelIndices).size === entries.length) {
+    if (series.some(s => Array.isArray(s?.values) && scales.some(factor =>
+      entries.every((entry, i) => approxEq(toFiniteNumber(s.values[labelIndices[i]]), entry.value * factor))))) {
+      return true;
+    }
+  }
+  // Also accept single-label multi-series grouped charts where each entity is its own series.
+  const seriesIndices = entries.map(({ labelRe }) => series.findIndex(s => labelRe.test(String(s?.name ?? ''))));
+  if (!seriesIndices.some(idx => idx < 0) && new Set(seriesIndices).size === entries.length) {
+    const matchedSeries = seriesIndices.map(idx => (Array.isArray(series[idx]?.values) ? series[idx].values : []));
+    const len = Math.min(...matchedSeries.map(vals => vals.length));
+    for (let pos = 0; pos < len; pos++) {
+      if (scales.some(factor => entries.every((entry, i) =>
+        approxEq(toFiniteNumber(matchedSeries[i][pos]), entry.value * factor)))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function matchCellText(cell, matcher) {
+  const text = String(cell ?? '').trim();
+  if (matcher instanceof RegExp) return matcher.test(text);
+  return text === String(matcher).trim();
+}
+
+/**
+ * Verify a Table contains one distinct row for each expected record, checking
+ * every field (numeric amount spec or string/RegExp matcher) against all matched
+ * columns (or any cell in the row when no column header matches).
+ */
+export function tableMatchesRecords(p, records, { keyColRe } = {}) {
+  const columns = Array.isArray(p?.columns) ? p.columns : [];
+  const rows = Array.isArray(p?.rows) ? p.rows : [];
+  const keyCols = matchingColumnIndices(columns, keyColRe);
+  const usedRows = new Set();
+
+  return records.every(record => {
+    const rowIdx = rows.findIndex((row, idx) => {
+      if (usedRows.has(idx) || !Array.isArray(row)) return false;
+      const keyOk = keyCols.length
+        ? keyCols.some(i => matchCellText(row[i], record.key))
+        : row.some(cell => matchCellText(cell, record.key));
+      if (!keyOk) return false;
+      return (record.fields || []).every(field => {
+        const fieldCols = matchingColumnIndices(columns, field.colRe);
+        const checkCell = cell => {
+          if (field.text !== undefined) return matchCellText(cell, field.text);
+          return matchesAmount(cell, field.spec);
+        };
+        return fieldCols.length ? fieldCols.some(i => checkCell(row[i])) : row.some(checkCell);
+      });
+    });
+    if (rowIdx < 0) return false;
+    usedRows.add(rowIdx);
+    return true;
+  });
+}
+
+function toCoordNumber(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : NaN;
+  }
+  return NaN;
+}
+
+function extractPoint(pt) {
+  if (Array.isArray(pt) && pt.length >= 2) {
+    const lat = toCoordNumber(pt[0]);
+    const lon = toCoordNumber(pt[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
+  }
+  if (pt && typeof pt === 'object' && !Array.isArray(pt)) {
+    const lat = toCoordNumber(pt.lat);
+    const lon = toCoordNumber(pt.lon);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
+  }
+  return null;
+}
+
+const coordWithin = (a, b, tol) => Math.abs(a.lat - b.lat) <= tol && Math.abs(a.lon - b.lon) <= tol;
+
+/**
+ * Verify a Map renders unique markers matching all `expectedPoints` within
+ * `tolerance` degrees (default 0.02°), deduplicating markers within `dedupEpsilon`
+ * degrees first so repeated coordinates cannot satisfy multiple landmarks.
+ * Optionally validates that a route connects the required endpoints.
+ */
+export function mapMatchesCoordinates(p, expectedPoints, {
+  tolerance = 0.02,
+  dedupEpsilon = 1e-3,
+  requireRoute = false,
+  routeEndpoints = null,
+} = {}) {
+  const rawMarkers = Array.isArray(p?.markers) ? p.markers : [];
+  const uniqueMarkers = [];
+  for (const m of rawMarkers) {
+    const pt = extractPoint(m);
+    if (!pt) continue;
+    if (!uniqueMarkers.some(u => coordWithin(u, pt, dedupEpsilon))) {
+      uniqueMarkers.push(pt);
+    }
+  }
+  if (uniqueMarkers.length < expectedPoints.length) return false;
+
+  const used = new Set();
+  for (const target of expectedPoints) {
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < uniqueMarkers.length; i++) {
+      if (used.has(i)) continue;
+      const m = uniqueMarkers[i];
+      if (!coordWithin(m, target, tolerance)) continue;
+      const dist = Math.hypot(m.lat - target.lat, m.lon - target.lon);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) return false;
+    used.add(bestIdx);
+  }
+
+  if (!requireRoute) return true;
+  const routes = Array.isArray(p?.routes) ? p.routes : [];
+  return routes.some(r => {
+    const rawPts = (Array.isArray(r?.points) ? r.points : []).map(extractPoint).filter(Boolean);
+    const pts = [];
+    for (const pt of rawPts) {
+      if (!pts.some(u => coordWithin(u, pt, dedupEpsilon))) pts.push(pt);
+    }
+    if (pts.length < 2) return false;
+    if (Array.isArray(routeEndpoints) && routeEndpoints.length > 0) {
+      return routeEndpoints.every(ep => pts.some(pt => coordWithin(pt, ep, tolerance)));
+    }
+    return true;
+  });
+}
 
 export const D2_MODELS = Object.freeze([
   { model: 'Model A', price: 3999, battery: 4500 },
@@ -155,9 +427,11 @@ const NATIVE = {
       B1_KPIS.every(({ labelRe }) => has('Stat', p => labelRe.test(p.label)))],
     ['per-business-line breakdown (Chart or Table)', has('Chart', p => p.series.length >= 1 && p.labels.length >= 2) || has('Table', p => p.rows.length >= 2)],
     ['KPI Stat values match supplied Q1 dataset',
-      B1_KPIS.every(({ labelRe, accepted }) => has('Stat', p => labelRe.test(p.label) && matchesAmount(p.value, accepted)))],
+      B1_KPIS.every(({ labelRe, spec }) => has('Stat', p => labelRe.test(p.label) && matchesAmount(p.value, spec)))],
     ['business-line breakdown matches supplied revenue values',
-      has('Chart', chartMatchesB1Lines) || has('Table', tableMatchesB1Lines)],
+      has('Chart', p => chartMatchesB1Metric(p, B1_LINE_REVENUE)) || has('Table', p => tableMatchesB1Metric(p, B1_LINE_REVENUE))],
+    ['business-line breakdown matches supplied active user values',
+      has('Chart', p => chartMatchesB1Metric(p, B1_LINE_USERS)) || has('Table', p => tableMatchesB1Metric(p, B1_LINE_USERS))],
   ],
   B2: has => [
     ['sortable table with rows', has('Table', p => p.sortable === true && p.rows.length >= 3)],
@@ -168,7 +442,10 @@ const NATIVE = {
     ['bar Chart rendered', has('Chart', p => p.kind === 'bar')],
     ['four quarters Q1-Q4 on the x axis', has('Chart', p => p.labels.length === 4 && p.labels.every(l => QUARTER.test(String(l).trim())))],
     ['online and offline series with 4 values each', has('Chart', p => p.series.length >= 2 && p.series.some(s => ONLINE.test(s.name)) && p.series.some(s => OFFLINE.test(s.name)) && p.series.every(s => s.values.length === 4))],
-    ['online and offline series values match supplied Q1-Q4 revenue', has('Chart', p => p.series.some(s => ONLINE.test(s.name) && seriesMatches(s.values, B3_SERIES.online)) && p.series.some(s => OFFLINE.test(s.name) && seriesMatches(s.values, B3_SERIES.offline)))],
+    ['online and offline series values match supplied Q1-Q4 revenue', has('Chart', p => chartMatchesSeries(p, [
+      { nameRe: ONLINE, values: B3_SERIES.online, scales: [1, 1e4] },
+      { nameRe: OFFLINE, values: B3_SERIES.offline, scales: [1, 1e4] },
+    ]))],
   ],
   B4: has => [
     ['rating slider (range field)', has('Form', p => p.fields.some(f => f.type === 'range'))],
@@ -291,23 +568,14 @@ export function incorporatesSubmission(message, checked, region = 'APAC') {
 export function checkD2InitialTable(ui) {
   if (!ui) return false;
   const tables = renderedNodes(ui).filter(n => n.type === 'Table');
-  return tables.some(t => {
-    const columns = Array.isArray(t.props?.columns) ? t.props.columns : [];
-    const rows = Array.isArray(t.props?.rows) ? t.props.rows : [];
-    const priceCol = columns.findIndex(c => /价格|售价|price/i.test(String(c)));
-    const batteryCol = columns.findIndex(c => /电池|battery|mah/i.test(String(c)));
-    return D2_MODELS.every(({ model, price, battery }) => {
-      const row = rows.find(r => Array.isArray(r) && r.some(cell => String(cell).trim() === model));
-      if (!row) return false;
-      const priceOk = priceCol >= 0
-        ? matchesAmount(row[priceCol], [price])
-        : row.some(cell => matchesAmount(cell, [price]));
-      const batteryOk = batteryCol >= 0
-        ? matchesAmount(row[batteryCol], [battery])
-        : row.some(cell => matchesAmount(cell, [battery]));
-      return priceOk && batteryOk;
-    });
-  });
+  const records = D2_MODELS.map(({ model, price, battery }) => ({
+    key: model,
+    fields: [
+      { colRe: /价格|售价|price/i, spec: { scaled: [price], bare: [price], unit: 'currency' } },
+      { colRe: /电池|battery|mah/i, spec: { scaled: [battery], bare: [battery], unit: 'battery' } },
+    ],
+  }));
+  return tables.some(t => tableMatchesRecords(t.props, records));
 }
 
 export function checkUpdatedTable(original, updated) {
