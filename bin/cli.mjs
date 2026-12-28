@@ -126,20 +126,23 @@ export function installedSpec(dir, name = pkg.name) {
  * Run a command and capture its output. `.cmd` shims (dsh, pnpm on Windows)
  * only start through a shell; arguments here are fixed or validated above.
  */
-export function defaultRun(cmd, args, { inherit = false } = {}) {
+export function defaultRun(cmd, args, { inherit = false, env = process.env } = {}) {
   const win = process.platform === 'win32'
   const r = spawnSync(win ? shellLine(cmd, args) : cmd, win ? [] : args, {
     shell: win,
     stdio: inherit ? 'inherit' : 'pipe',
     encoding: 'utf8',
-    env: process.env,
+    env,
   })
   return { status: r.error ? null : r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error }
 }
 
 /** One cmd.exe command line; quotes anything outside a conservative safe set. */
 export function shellLine(cmd, args) {
-  const quote = s => /^[\w@%+=:,./\\-]+$/.test(s) ? s : `"${String(s).replace(/"/g, '""')}"`
+  const quote = (raw) => {
+    const s = String(raw)
+    return /^[\w@+=:,./\\-]+$/.test(s) ? s : `"${s.replace(/"/g, '""').replace(/%/g, '"^%"')}"`
+  }
   return [cmd, ...args].map(quote).join(' ')
 }
 
@@ -156,7 +159,7 @@ export function doctor(opts, { run = defaultRun, env = process.env, nodeVersion 
 
   const isUninstall = opts.command === 'uninstall'
   const dsh = dshBin(opts, env)
-  const v = run(dsh, ['--version'])
+  const v = run(dsh, ['--version'], { env })
   const dshVersion = v.status === 0 ? parseVersionOutput(v.stdout) : null
   const minNode = minNodeVersionForDsh(dshVersion)
   const nodeRange = nodeRangeForDsh(dshVersion)
@@ -194,7 +197,7 @@ export function doctor(opts, { run = defaultRun, env = process.env, nodeVersion 
       + `\`dsh plugin --profile ${opts.profile} allow-version ${pkg.name}@${pkg.version} --dsh-version ${dshVersion} --accept-risk\` overrides the check at your own risk`)
   }
 
-  const p = run('pnpm', ['--version'])
+  const p = run('pnpm', ['--version'], { env })
   if (p.status === 0) good(`pnpm ${String(p.stdout).trim()}`)
   else bad('pnpm was not found (DSH installs plugins with pnpm)', 'run `corepack enable` (bundled with Node.js) or `npm install -g pnpm`')
 
@@ -216,10 +219,26 @@ function dshBin(opts, env) {
   return opts.dsh || env.DSH_BIN?.trim() || 'dsh'
 }
 
+/** Normalize local paths, Windows drive/UNC paths, `.tgz` files, and `file:` specs to forward-slash `file:` specs. */
+export function normalizeInstallSpec(spec) {
+  if (typeof spec !== 'string' || !spec) return spec
+  if (/^file:/i.test(spec)) return `file:${spec.slice(5).replace(/\\/g, '/')}`
+  if (/^(?:https?:|git\+|github:|gitlab:|bitbucket:|npm:)/i.test(spec)) return spec
+  if (/^[A-Za-z]:[\\/]/.test(spec)) return `file:${path.win32.normalize(spec).replace(/\\/g, '/')}`
+  if (/^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(spec)) return `file:${path.win32.normalize(spec).replace(/\\/g, '/')}`
+  if (/\.tgz$/i.test(spec) || /^(?:\.\.?[\\/]|\/)/.test(spec) || existsSync(spec)) {
+    return `file:${path.resolve(spec.replace(/\\/g, '/')).replace(/\\/g, '/')}`
+  }
+  return spec
+}
+
 /** The dsh invocation for a command, without running it. */
 export function planCommand(opts, env = process.env) {
   const dsh = dshBin(opts, env)
-  if (opts.command === 'install') return [dsh, ['plugin', '--profile', opts.profile, 'add', opts.spec || `${pkg.name}@${pkg.version}`]]
+  if (opts.command === 'install') {
+    const spec = opts.spec ? normalizeInstallSpec(opts.spec) : `${pkg.name}@${pkg.version}`
+    return [dsh, ['plugin', '--profile', opts.profile, 'add', spec]]
+  }
   if (opts.command === 'uninstall') return [dsh, ['plugin', '--profile', opts.profile, 'remove', pkg.name]]
   return null
 }
@@ -556,7 +575,7 @@ export function summarizeCordisPatch(rawText, fileName = 'cordis.patch.yml') {
  */
 export function diagnose(opts, { run = defaultRun, env = process.env, nodeVersion = process.versions.node, home = homedir(), _redact = redact, _findLeaks = findLeaks } = {}) {
   const report = doctor(opts, { run, env, nodeVersion })
-  const pnpmRes = run('pnpm', ['--version'])
+  const pnpmRes = run('pnpm', ['--version'], { env })
   const pnpmVersion = pnpmRes.status === 0 ? String(pnpmRes.stdout).trim() : null
 
   let profileDependencies = null
@@ -708,7 +727,7 @@ export function main(argv, { run = defaultRun, env = process.env, log = console.
   const [cmd, args] = planCommand(opts, env)
   log(`\n> ${cmd} ${args.join(' ')}`)
   if (opts.dryRun) return 0
-  const r = run(cmd, args, { inherit: true })
+  const r = run(cmd, args, { inherit: true, env })
   if (r.status !== 0) {
     error(`\n${pkg.name}: dsh exited with ${r.status ?? r.error?.message}. See its output above.`)
     return 1
@@ -720,10 +739,18 @@ export function main(argv, { run = defaultRun, env = process.env, log = console.
 }
 
 /** True when this file is the process entry (directly, via npx or a .bin symlink). */
-function isEntry() {
-  if (!process.argv[1]) return false
+export function isEntry(
+  argv1 = process.argv[1],
+  metaUrl = import.meta.url,
+  { platform = process.platform, resolvePath = realpathSync } = {},
+) {
+  if (!argv1) return false
   try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+    const selfFile = metaUrl.startsWith('file:') ? fileURLToPath(metaUrl) : metaUrl
+    const entryPath = resolvePath(argv1)
+    const selfPath = resolvePath(selfFile)
+    if (platform === 'win32') return entryPath.toLowerCase() === selfPath.toLowerCase()
+    return entryPath === selfPath
   } catch {
     return false
   }

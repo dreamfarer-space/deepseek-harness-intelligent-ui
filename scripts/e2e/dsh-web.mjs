@@ -6,15 +6,10 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { shellLine } from '../../bin/cli.mjs'
 
 export const WIN = process.platform === 'win32'
 export const DSH = process.env.DSH_BIN || 'dsh'
-
-/** One cmd.exe line (Windows .cmd shims only start through a shell). */
-function shellLine(cmd, args) {
-  const quote = s => /^[\w@%+=:,./\\-]+$/.test(s) ? s : `"${String(s).replace(/"/g, '""')}"`
-  return [cmd, ...args].map(quote).join(' ')
-}
 
 /** PATH lookups on Windows (dsh, ffmpeg) may be `.cmd` shims, which only start through a shell. */
 const viaShell = cmd => WIN && (!path.isAbsolute(cmd) || /\.(cmd|bat)$/i.test(cmd))
