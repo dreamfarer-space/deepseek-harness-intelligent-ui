@@ -780,7 +780,7 @@ describe('Audio', () => {
     show('au-1', {
       root: 'au',
       components: [{ id: 'au', type: 'Audio', props: { src: 'https://cdn.example.com/a.mp3', title: 'Clip' } }],
-    }, { ok: true, policy: { mediaOrigins: ['https://cdn.example.com'] } })
+    }, { ok: true, policy: { allowMedia: true, mediaOrigins: ['https://cdn.example.com'] } })
     const audio = host.querySelector('audio')!
     expect(audio.getAttribute('src')).toBe('https://cdn.example.com/a.mp3')
     expect(host.querySelector('.diui-audio-fallback')).toBeNull()
@@ -790,7 +790,7 @@ describe('Audio', () => {
     show('au-2', {
       root: 'au',
       components: [{ id: 'au', type: 'Audio', props: { src: 'https://other.example.com/a.mp3', title: 'Clip' } }],
-    }, { ok: true, policy: { mediaOrigins: ['https://cdn.example.com'] } })
+    }, { ok: true, policy: { allowMedia: true, mediaOrigins: ['https://cdn.example.com'] } })
     expect(host.querySelector('audio')).toBeNull()
     expect(host.querySelector('.diui-audio-fallback')!.textContent).toContain(en['audio.blocked'])
   })

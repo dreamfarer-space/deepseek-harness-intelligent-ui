@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RenderView } from '../client-src/catalog/RenderView.tsx'
 import { en } from '../client-src/locales.ts'
+import { DEFAULT_POLICY } from '../client-src/policy.ts'
 import { getUiState, resetUiStateMemory } from '../client-src/state.ts'
 import type { ToolViewProps } from '../client-src/types/dsh.ts'
 import { WidgetView } from '../client-src/widget/WidgetView.tsx'
@@ -49,7 +50,7 @@ function setInputValue(el: HTMLInputElement, value: string) {
 }
 
 const settled = (callId: string, name: string, args: unknown) => ({
-  kind: 'tool-result' as const, callId, call: { name, argsRaw: JSON.stringify(args) }, content: [], isError: false, meta: { ok: true, policy: {} },
+  kind: 'tool-result' as const, callId, call: { name, argsRaw: JSON.stringify(args) }, content: [], isError: false, meta: { ok: true, policy: DEFAULT_POLICY },
 })
 
 const button = (label: string) => [...host.querySelectorAll('button')].find(b => b.textContent === label)

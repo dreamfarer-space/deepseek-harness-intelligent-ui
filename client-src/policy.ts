@@ -64,25 +64,34 @@ const strings = (v: unknown): string[] | undefined =>
 
 /**
  * Read `meta.policy` defensively; returns `CLOSED_POLICY` (fail closed, static)
- * whenever `meta` or `meta.policy` is absent or malformed, while preserving
- * explicit Host-supplied values when `meta.policy` is valid.
+ * whenever `meta` or `meta.policy` is absent or malformed, and fails closed
+ * per capability field when `meta.policy` omits or supplies invalid types for
+ * `cdn`, `allowNetwork`, `openLinkOrigins`, `mapTiles`, `allowMedia`, or
+ * `mediaOrigins`.
  * @param meta - persisted `result.meta` (any shape).
  */
 export function policyFromMeta(meta: unknown): WidgetPolicy {
   const p = (meta && typeof meta === 'object' ? (meta as Record<string, unknown>).policy : undefined) as Record<string, unknown> | undefined
   if (!p || typeof p !== 'object' || Array.isArray(p)) return CLOSED_POLICY
   const num = (v: unknown, d: number) => typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d
+  const openLinkOrigins = strings(p.openLinkOrigins)
+  const allowOpenLink = p.allowOpenLink !== false && openLinkOrigins !== undefined
+  const mediaOrigins = strings(p.mediaOrigins)
+  const mediaOriginsValid = p.mediaOrigins === undefined || mediaOrigins !== undefined
+  const allowMedia = resourceMode !== 'offline' && p.allowMedia === true && mediaOriginsValid
+  const mediaClosed = resourceMode !== 'offline' && !allowMedia && p.allowMedia !== false
   return {
-    cdn: strings(p.cdn) ?? DEFAULT_POLICY.cdn,
-    allowNetwork: typeof p.allowNetwork === 'boolean' ? p.allowNetwork : DEFAULT_POLICY.allowNetwork,
+    cdn: resourceMode === 'offline' ? [] : (strings(p.cdn) ?? []),
+    allowNetwork: resourceMode !== 'offline' && p.allowNetwork === true,
     maxHeight: num(p.maxHeight, DEFAULT_POLICY.maxHeight),
     sendPromptMaxChars: num(p.sendPromptMaxChars, DEFAULT_POLICY.sendPromptMaxChars),
-    openLinkOrigins: strings(p.openLinkOrigins) ?? DEFAULT_POLICY.openLinkOrigins,
-    ...(p.allowOpenLink === false ? { allowOpenLink: false } : {}),
+    openLinkOrigins: allowOpenLink ? openLinkOrigins : [],
+    ...(allowOpenLink ? {} : { allowOpenLink: false }),
     // A replayed online policy cannot reopen network access in the offline bundle.
     mapTiles: resourceMode === 'offline' ? null : mapTilesFrom(p.mapTiles),
-    allowMedia: resourceMode !== 'offline' && (typeof p.allowMedia === 'boolean' ? p.allowMedia : DEFAULT_POLICY.allowMedia),
-    mediaOrigins: strings(p.mediaOrigins) ?? DEFAULT_POLICY.mediaOrigins,
+    allowMedia,
+    mediaOrigins: mediaOrigins ?? [],
+    ...(mediaClosed ? { closed: true } : {}),
   }
 }
 

@@ -146,7 +146,11 @@ try {
   assert.equal(await page.evaluate(() => DshIntelligentUiRenderer.resourceMode), 'online')
   await page.evaluate(() => {
     DshIntelligentUiRenderer.mount(document.getElementById('app'), { sendPrompt: async () => {} }).render({
-      kind: 'declarative', uiId: 'online', version: 1, definition: { root: 'math', components: [{ id: 'math', type: 'Math', props: { tex: 'x^2' } }] },
+      kind: 'declarative',
+      uiId: 'online',
+      version: 1,
+      policy: { cdn: ['https://esm.sh'], allowNetwork: false, maxHeight: 2400, sendPromptMaxChars: 4000, openLinkOrigins: [], mapTiles: null, allowMedia: false, mediaOrigins: [] },
+      definition: { root: 'math', components: [{ id: 'math', type: 'Math', props: { tex: 'x^2' } }] },
     })
   })
   const fallback = await (await page.waitForSelector('iframe')).contentFrame()

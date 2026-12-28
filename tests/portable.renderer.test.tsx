@@ -1,8 +1,9 @@
-import { fromFrame } from './fixtures/widget-channel.ts'
+import { channelFor, fromFrame } from './fixtures/widget-channel.ts'
 // @vitest-environment jsdom
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type MountedRenderer, type PortableUiArtifact } from '../renderer-src/index.tsx'
+import { en } from '../client-src/locales.ts'
 import { resetUiStateMemory } from '../client-src/state.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -247,5 +248,264 @@ describe('portable declarative linkage', () => {
     act(() => renderer.render({ kind: 'declarative', uiId: 'portable-2', version: 1, definition: orphaned }))
     expect(host.querySelector('input')).toBeNull()
     expect(host.querySelector('[role=progressbar]')!.getAttribute('aria-valuenow')).toBe('0')
+  })
+})
+
+describe('portable renderer fail-closed policy enforcement', () => {
+  const imageArtifact = (uiId: string, policy?: unknown): PortableUiArtifact => ({
+    kind: 'declarative',
+    uiId,
+    version: 1,
+    definition: {
+      root: 'img',
+      components: [
+        { id: 'img', type: 'Image', props: { src: 'https://disallowed.invalid/marker.png', alt: 'Marker photo' } },
+      ],
+    },
+    ...(policy !== undefined ? { policy: policy as PortableUiArtifact['policy'] } : {}),
+  })
+
+  const widgetArtifact = (uiId: string, policy?: unknown): PortableUiArtifact => ({
+    kind: 'widget',
+    uiId,
+    version: 1,
+    title: 'Policy Widget',
+    definition: { html: '<p>inert</p>' },
+    ...(policy !== undefined ? { policy: policy as PortableUiArtifact['policy'] } : {}),
+  })
+
+  it.each([
+    ['omitted', undefined],
+    ['null', null],
+    ['array', []],
+    ['primitive', 'malformed'],
+    ['empty-object', {}],
+    ['partial-mapTiles', { mapTiles: { url: 'https://tile.example/{z}/{x}/{y}.png', attribution: 'Test', maxZoom: 18 } }],
+    ['partial-cdn-undefined', { cdn: undefined }],
+    ['invalid-cdn-type', { cdn: 'https://only.example' }],
+    ['invalid-mediaOrigins-type', { allowMedia: true, mediaOrigins: 'https://only.example' }],
+    ['invalid-openLinkOrigins-type', { openLinkOrigins: 'https://only.example' }],
+  ])('fails closed when artifact.policy is %s (no default CDN CSP, connect-src none, no importmap, no <img>, openLink blocked)', async (label, badPolicy) => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    try {
+      act(() => renderer.render(widgetArtifact(`fc-widget-${label}`, badPolicy)))
+      const frame = host.querySelector('iframe')!
+      expect(frame).not.toBeNull()
+      const srcDoc = frame.getAttribute('srcdoc')!
+      expect(srcDoc).not.toContain('https://esm.sh')
+      expect(srcDoc).not.toContain('https://cdn.jsdelivr.net')
+      expect(srcDoc).not.toContain('https://unpkg.com')
+      expect(srcDoc).not.toContain('https://only.example')
+      expect(srcDoc).toContain("connect-src 'none'")
+      expect(srcDoc).not.toContain('importmap')
+
+      const port = channelFor(frame)
+      await act(async () => {
+        fromFrame(frame, { type: 'rpc', id: 1, method: 'openLink', params: { url: 'https://example.com/path' } })
+      })
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result',
+        id: 1,
+        ok: false,
+        error: expect.stringMatching(/not allowed/),
+      }))
+
+      act(() => renderer.render(imageArtifact(`fc-img-${label}`, badPolicy)))
+      expect(host.querySelector('img')).toBeNull()
+      const fallback = host.querySelector('.diui-photo-fallback')
+      expect(fallback).not.toBeNull()
+      expect(fallback?.getAttribute('data-pending')).toBeNull()
+      expect(fallback?.textContent).toContain(en['photo.unavailable'])
+      expect(fallback?.textContent).not.toContain(en['photo.offline'])
+    } finally {
+      openSpy.mockRestore()
+    }
+  })
+
+  it('degrades Math/Mermaid to static-fallback and Video/Audio/Map to safe fallbacks when policy is omitted', () => {
+    act(() => renderer.render({
+      kind: 'declarative',
+      uiId: 'fc-libs-media-map',
+      version: 1,
+      definition: {
+        root: 'stack',
+        components: [
+          { id: 'stack', type: 'Stack', children: ['math', 'mermaid', 'video', 'audio', 'map'] },
+          { id: 'math', type: 'Math', props: { tex: 'E = mc^2' } },
+          { id: 'mermaid', type: 'Mermaid', props: { code: 'flowchart LR\n  A-->B' } },
+          { id: 'video', type: 'Video', props: { src: 'https://media.example.com/clip.webm', title: 'Clip' } },
+          { id: 'audio', type: 'Audio', props: { src: 'https://media.example.com/sound.mp3', title: 'Sound' } },
+          { id: 'map', type: 'Map', props: { title: 'World', markers: [{ id: 'm1', label: 'Tokyo', lat: 35.68, lon: 139.76 }] } },
+        ],
+      },
+    }))
+    expect(host.querySelectorAll('[data-resource-status="static-fallback"]')).toHaveLength(2)
+    expect(host.querySelector('iframe')).toBeNull()
+    expect(host.querySelector('video')).toBeNull()
+    expect(host.querySelector('.diui-video-facade')).toBeNull()
+    expect(host.querySelector('.diui-video-fallback')?.textContent).toContain(en['video.unavailable'])
+    expect(host.querySelector('audio')).toBeNull()
+    expect(host.querySelector('.diui-audio-fallback')?.textContent).toContain(en['audio.unavailable'])
+    expect(host.querySelector('svg.diui-map-base path.diui-map-land')).not.toBeNull()
+    expect(host.querySelector('.diui-map-tiles')).toBeNull()
+    expect(host.querySelector('img.diui-map-tile')).toBeNull()
+  })
+
+  it('enforces fail-closed policy across mixed composition blocks when policy is omitted', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    try {
+      act(() => renderer.render({
+        kind: 'composition',
+        uiId: 'fc-composition',
+        version: 1,
+        definition: {
+          blocks: [
+            { id: 'intro', type: 'markdown', text: 'Mixed **summary**' },
+            {
+              id: 'cat',
+              type: 'catalog',
+              root: 's',
+              components: [
+                { id: 's', type: 'Stack', children: ['img', 'math'] },
+                { id: 'img', type: 'Image', props: { src: 'https://disallowed.invalid/a.png', alt: 'Blocked photo' } },
+                { id: 'math', type: 'Math', props: { tex: 'x^2' } },
+              ],
+            },
+            { id: 'w', type: 'widget', title: 'Comp Widget', html: '<p>widget</p>' },
+          ],
+        },
+      }))
+      expect(host.querySelector('.diui-md')?.textContent).toContain('Mixed summary')
+      expect(host.querySelector('img')).toBeNull()
+      expect(host.querySelector('.diui-photo-fallback')?.textContent).toContain(en['photo.unavailable'])
+      expect(host.querySelector('[data-resource-status="static-fallback"]')).not.toBeNull()
+      const frame = host.querySelector('.diui-remote-widget iframe')!
+      expect(frame).not.toBeNull()
+      const srcDoc = frame.getAttribute('srcdoc')!
+      expect(srcDoc).toContain("connect-src 'none'")
+      expect(srcDoc).not.toContain('importmap')
+      expect(srcDoc).not.toContain('https://esm.sh')
+      const port = channelFor(frame)
+      await act(async () => {
+        fromFrame(frame, { type: 'rpc', id: 9, method: 'openLink', params: { url: 'https://example.com' } })
+      })
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'rpc-result', id: 9, ok: false }))
+    } finally {
+      openSpy.mockRestore()
+    }
+  })
+
+  it('enforces PENDING_POLICY when streaming: true even if artifact carries a permissive policy', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const permissivePolicy: PortableUiArtifact['policy'] = {
+      cdn: ['https://esm.sh'],
+      allowNetwork: true,
+      maxHeight: 2400,
+      sendPromptMaxChars: 4000,
+      openLinkOrigins: [],
+      mapTiles: { url: 'https://tile.example/{z}/{x}/{y}.png', attribution: 'Test', maxZoom: 18 },
+      allowMedia: true,
+      mediaOrigins: [],
+    }
+    try {
+      act(() => renderer.render({
+        kind: 'declarative',
+        uiId: 'stream-media',
+        version: 1,
+        streaming: true,
+        policy: permissivePolicy,
+        definition: {
+          root: 's',
+          components: [
+            { id: 's', type: 'Stack', children: ['img', 'math', 'map'] },
+            { id: 'img', type: 'Image', props: { src: 'https://example.com/p.png', alt: 'Pending photo' } },
+            { id: 'math', type: 'Math', props: { tex: 'a+b' } },
+            { id: 'map', type: 'Map', props: { title: 'Pending Map', markers: [{ id: 'm1', label: 'Tokyo', lat: 35.68, lon: 139.76 }] } },
+          ],
+        },
+      }))
+      expect(host.querySelector('img')).toBeNull()
+      expect(host.querySelector('.diui-photo-fallback')?.getAttribute('data-pending')).toBe('true')
+      expect(host.querySelector('.diui-src-preview')?.textContent).toBe('a+b')
+      expect(host.querySelector('.diui-map-tiles')).toBeNull()
+      expect(host.querySelector('iframe')).toBeNull()
+
+      act(() => renderer.render({
+        kind: 'widget',
+        uiId: 'stream-widget',
+        version: 1,
+        streaming: true,
+        policy: permissivePolicy,
+        definition: { html: '<p>streaming preview</p>' },
+      }))
+      const frame = host.querySelector('iframe')!
+      expect(frame).not.toBeNull()
+      const srcDoc = frame.getAttribute('srcdoc')!
+      expect(srcDoc).not.toContain('https://esm.sh')
+      expect(srcDoc).toContain("connect-src 'none'")
+      expect(srcDoc).not.toContain('importmap')
+      const port = channelFor(frame)
+      await act(async () => {
+        fromFrame(frame, { type: 'rpc', id: 10, method: 'openLink', params: { url: 'https://example.com' } })
+      })
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'rpc-result', id: 10, ok: false }))
+    } finally {
+      openSpy.mockRestore()
+    }
+  })
+
+  it('honors an explicit artifact.policy for CDN CSP, declarative Image, and openLink', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const explicitPolicy: PortableUiArtifact['policy'] = {
+      cdn: ['https://cdn.approved.example'],
+      allowNetwork: false,
+      maxHeight: 2400,
+      sendPromptMaxChars: 4000,
+      openLinkOrigins: ['https://links.approved.example'],
+      mapTiles: null,
+      allowMedia: true,
+      mediaOrigins: ['https://disallowed.invalid'],
+    }
+    try {
+      act(() => renderer.render(widgetArtifact('explicit-widget', explicitPolicy)))
+      const frame = host.querySelector('iframe')!
+      expect(frame).not.toBeNull()
+      const srcDoc = frame.getAttribute('srcdoc')!
+      expect(srcDoc).toContain('https://cdn.approved.example')
+      expect(srcDoc).not.toContain('https://esm.sh')
+
+      const port = channelFor(frame)
+      await act(async () => {
+        fromFrame(frame, { type: 'rpc', id: 2, method: 'openLink', params: { url: 'https://links.approved.example/docs' } })
+      })
+      expect(openSpy).toHaveBeenCalledWith('https://links.approved.example/docs', '_blank', 'noopener,noreferrer')
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result',
+        id: 2,
+        ok: true,
+        value: { opened: true },
+      }))
+
+      await act(async () => {
+        fromFrame(frame, { type: 'rpc', id: 3, method: 'openLink', params: { url: 'https://unapproved.invalid/docs' } })
+      })
+      expect(openSpy).toHaveBeenCalledTimes(1)
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result',
+        id: 3,
+        ok: false,
+        error: expect.stringMatching(/not an allowed origin/),
+      }))
+
+      act(() => renderer.render(imageArtifact('explicit-img', explicitPolicy)))
+      const img = host.querySelector<HTMLImageElement>('img')
+      expect(img).not.toBeNull()
+      expect(img?.getAttribute('src')).toBe('https://disallowed.invalid/marker.png')
+    } finally {
+      openSpy.mockRestore()
+    }
   })
 })
