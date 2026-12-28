@@ -11,9 +11,9 @@ import { componentTypes } from '../catalog/catalog.js';
 import { applyPatch, collectUis, outline, PATCH_LIMITS, PATCH_OPS } from '../catalog/patch.js';
 import { clientPolicy } from '../config.js';
 import { COMPOSE_TOOL } from '../compose/constants.js';
-import { RENDER_TOOL } from './render.js';
+import { PATCH_TOOL, RENDER_TOOL } from './names.js';
 
-export const PATCH_TOOL = 'ui_patch';
+export { PATCH_TOOL };
 
 const nodeSchema = () => ({
   type: 'object',
