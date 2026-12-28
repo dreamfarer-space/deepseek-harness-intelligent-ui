@@ -88,12 +88,22 @@ Each release also installs the **published** package from npm on all three OSes 
 |---|---|---|---|
 | 0.4.0-alpha.1 (`alpha`, cordis 4.2.2-alpha.3) | pass | pass (56/56) | pass |
 
+### Local & CI verification (2026-12-28, Node 24.22.2 on Windows + GitHub Actions CI)
+
+| DSH (cordis) | Install smoke test (9 checks) | Browser E2E (incl. PTC `17a`/`17b` & Plugin Manager `18`) | DSH extension E2E |
+|---|---|---|---|
+| 0.3.0-rc.5 (cordis 4.2.1) | pass (local Windows) | — | — |
+| 0.4.0-alpha.2 (cordis 4.2.2-alpha.4) | pass (local Windows) | — | — |
+| 0.4.0-alpha.3 (`alpha`, cordis 4.2.2-alpha.4) | pass (local Windows + Ubuntu/Windows CI) | pass (56/56 Ubuntu/Windows CI) | pass (Ubuntu/Windows CI) |
+| 0.4.0-rc.1 (`latest`/`next`, cordis 4.3.0) | pass (local Windows + 3-OS CI) | pass (56/56 local Windows + 3-OS CI) | pass (local Windows + 3-OS CI) |
+
 **Known API differences between DSH versions:**
 
 - **0.1.x:** shows a first-run notice whose Continue button is enabled only after a delay. The E2E driver waits for it.
 - **0.2.1-alpha:** dropped the `useToolCallArgumentsPartial` hook for tool views. Streaming previews now read the call's growing `block.args` view instead (`client-src/stream/args.ts`).
 - **0.2.2+:** ships with `@deepseek-ai/cordis@4.1.0` and the **PTC (`Programmatic Tool Calling`)** agent preset (`run_code`), which dispatches nested tool calls as `tool/ptc-dispatch` events omitted from `session.deriveMessages()`. `client-src/turn.ts` routes `tool/ptc-dispatch` to its owning Turn via `rootCallId` so PTC UIs render in `TurnTail`, and `src/plugin.js` registers a host-only `SessionProjection` (`intelligent-ui.catalog-uis`) so `ui_patch` works across PTC sub-calls and `/compact` compaction.
-- **0.2.3+ / 0.3.0+:** raises DSH's `engines.node` to `^24.22.3 || >=26.13.1` from `0.2.3-alpha.2` onward (`nodeRangeForDsh()` in `src/compat.js` and `doctor` in `bin/cli.mjs` enforce this range), upgrades `@deepseek-ai/cordis` to `4.2.0`, `@deepseek-ai/schemastery` to `3.20.x` and the web client to React 19, and emits structured cancellation codes `ABORTED` and `ABORTED_BEFORE_DISPATCH` on cancelled tool calls alongside the synthetic `interrupted` code (`interrupted()` in `client-src/types/dsh.ts` accepts all three). Dynamic `immediately: true` UI packages (`ui-slots`, `ui-primitives`, `ui-dockkit`) stay out of `dsh.client.inject` so the manifest stays backward-compatible with DSH `0.1.7`–`0.3.x`.
+- **0.2.3+ / 0.3.0+:** raises DSH's `engines.node` to `^24.22.3 || >=26.13.1` from `0.2.3-alpha.2` onward (`nodeRangeForDsh()` in `src/compat.js` and `doctor` in `bin/cli.mjs` enforce this range), upgrades `@deepseek-ai/cordis` to `4.2.0`, `@deepseek-ai/schemastery` to `3.20.x` and the web client to React 19, and emits structured cancellation codes `ABORTED` and `ABORTED_BEFORE_DISPATCH` on cancelled tool calls alongside the synthetic `interrupted` code (`interrupted()` in `client-src/types/dsh.ts` accepts all three). Dynamic `immediately: true` UI packages (`ui-slots`, `ui-primitives`, `ui-dockkit`) stay out of `dsh.client.inject` so the manifest stays backward-compatible with DSH `0.1.7`–`0.4.x`.
+- **0.4.0+:** upgrades `@deepseek-ai/cordis` to `4.3.0` and `@deepseek-ai/schemastery` to `3.21.x`, standardizes PTC on `scoped-repl`, removes `@deepseek-ai/dsh-agent-tool-presentation` and the legacy workflow/Ralph tools, changes Cordis associated service separators (`.` → `:`) and `ctx.on()`/`ctx.once()` options, and introduces checkpoint-based compaction. This plugin remains compatible without version branching because it uses root Cordis service names, `SessionProjection` (`intelligent-ui.catalog-uis`, `stateVersion: 2`), and lazy slot injection.
 
 Linux and macOS results come from the GitHub Actions matrix.
 
