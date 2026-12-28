@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { diagnose, isSupportedDsh, isSupportedNode, main, parseArgs, parseVersionOutput, planCommand, profileDir, sanitizeDependencies, sanitizeDependencySpec, shellLine, summarizeCordisPatch } from '../bin/cli.mjs'
+import { defaultRun, diagnose, doctor, isEntry, isSupportedDsh, isSupportedNode, main, normalizeInstallSpec, parseArgs, parseVersionOutput, planCommand, profileDir, sanitizeDependencies, sanitizeDependencySpec, shellLine, summarizeCordisPatch } from '../bin/cli.mjs'
 import { findLeaks } from '../src/redact.js'
 
 const NAME = 'deepseek-harness-intelligent-ui'
@@ -268,6 +269,119 @@ describe('cli helpers', () => {
   it('shellLine quotes only what needs quoting', () => {
     expect(shellLine('dsh', ['plugin', '--profile', 'web', 'add', 'x@1.0.0'])).toBe('dsh plugin --profile web add x@1.0.0')
     expect(shellLine('C:\\Program Files\\dsh.cmd', ['a "b"'])).toBe('"C:\\Program Files\\dsh.cmd" "a ""b"""')
+  })
+  it('shellLine quotes and escapes %, backslashes before "/%/EOL, commas, =, and empty strings for cmd.exe', () => {
+    expect(shellLine('dsh', ['%USERNAME%'])).toBe('dsh ""^%"USERNAME"^%""')
+    expect(shellLine('dsh', ['C:\\Users\\100%\\plugin.tgz'])).toBe('dsh "C:\\Users\\100"^%"\\plugin.tgz"')
+    expect(shellLine('dsh', ['C:\\Users\\%USERNAME%\\plugin.tgz', 'TAIL'])).toBe('dsh "C:\\Users\\\\"^%"USERNAME"^%"\\plugin.tgz" TAIL')
+    expect(shellLine('dsh', ['C:\\Program Files\\my dir\\', '--profile', 'web'])).toBe('dsh "C:\\Program Files\\my dir\\\\" --profile web')
+    expect(shellLine('dsh', ['foo\\" --flag'])).toBe('dsh "foo\\\\"" --flag"')
+    expect(shellLine('dsh', ['pkg\\" --dsh-version 0.0.0 --accept-risk foo'])).toBe('dsh "pkg\\\\"" --dsh-version 0.0.0 --accept-risk foo"')
+    expect(shellLine('dsh', ['"%USERNAME%"'])).toBe('dsh """"^%"USERNAME"^%""""')
+    expect(shellLine('C:\\dir,1\\dsh.cmd', ['a=b', 'scale=1280:-2:flags=lanczos,fps=30'])).toBe('"C:\\dir,1\\dsh.cmd" "a=b" "scale=1280:-2:flags=lanczos,fps=30"')
+    expect(shellLine('dsh', [''])).toBe('dsh ""')
+  })
+  it('shellLine rejects CR, LF, and NUL control characters fail-closed', () => {
+    expect(() => shellLine('dsh', ['a\nb'])).toThrow(/CR, LF, or NUL/)
+    expect(() => shellLine('dsh', ['a\rb'])).toThrow(/CR, LF, or NUL/)
+    expect(() => shellLine('dsh', ['a\r\nb'])).toThrow(/CR, LF, or NUL/)
+    expect(() => shellLine('dsh', ['a\0b'])).toThrow(/CR, LF, or NUL/)
+    expect(() => shellLine('dsh\n', ['--version'])).toThrow(/CR, LF, or NUL/)
+  })
+  it('defaultRun round-trips %, backslashes, quotes, trailing backslash, commas, and = without corruption', () => {
+    const payloads = [
+      '%USERNAME%',
+      'C:\\Users\\%USERNAME%\\plugin.tgz',
+      'C:\\Program Files\\dir\\',
+      'foo\\" --flag',
+      'a,b=c',
+    ]
+    const res = defaultRun(
+      process.execPath,
+      ['-e', 'process.stdout.write(JSON.stringify(process.argv.slice(1)))', '--', ...payloads],
+      { env: { ...process.env, USERNAME: 'SHOULD_NOT_EXPAND' } },
+    )
+    expect(res.status).toBe(0)
+    expect(JSON.parse(res.stdout)).toEqual(payloads)
+  })
+  it('normalizeInstallSpec and planCommand normalize Windows, UNC, .tgz, and file: specs while keeping registry/URL specs', () => {
+    expect(normalizeInstallSpec('C:\\Users\\Alice\\plugin.tgz')).toBe('file:C:/Users/Alice/plugin.tgz')
+    expect(normalizeInstallSpec('C:\\Users\\Alice\\my-plugin')).toBe('file:C:/Users/Alice/my-plugin')
+    expect(normalizeInstallSpec('d:/dev/plugin.tgz')).toBe('file:d:/dev/plugin.tgz')
+    expect(normalizeInstallSpec('\\\\server\\share\\plugin.tgz')).toBe('file://server/share/plugin.tgz')
+    expect(normalizeInstallSpec('//server/share/plugin.tgz', { platform: 'win32' })).toBe('file://server/share/plugin.tgz')
+    expect(normalizeInstallSpec('//tmp/plugin.tgz', { platform: 'linux' })).toBe('file:/tmp/plugin.tgz')
+    expect(normalizeInstallSpec('//tmp/plugin.tgz', { platform: 'darwin' })).toBe('file:/tmp/plugin.tgz')
+    expect(normalizeInstallSpec('file:C:\\Users\\Alice\\plugin.tgz')).toBe('file:C:/Users/Alice/plugin.tgz')
+    expect(normalizeInstallSpec('file:///C:/Users/Alice/plugin.tgz')).toBe('file:///C:/Users/Alice/plugin.tgz')
+    expect(normalizeInstallSpec('file:///C:\\Users\\Alice\\plugin.tgz')).toBe('file:///C:/Users/Alice/plugin.tgz')
+    expect(normalizeInstallSpec('file:/tmp/p.tgz')).toBe('file:/tmp/p.tgz')
+    expect(normalizeInstallSpec('.\\dist\\plugin.tgz')).toBe(`file:${path.resolve('./dist/plugin.tgz').replace(/\\/g, '/')}`)
+    expect(normalizeInstallSpec('..\\my-plugin')).toBe(`file:${path.resolve('../my-plugin').replace(/\\/g, '/')}`)
+    expect(normalizeInstallSpec('plugin.tgz')).toBe(`file:${path.resolve('plugin.tgz').replace(/\\/g, '/')}`)
+
+    const localDir = home()
+    expect(normalizeInstallSpec(localDir)).toBe(`file:${path.resolve(localDir).replace(/\\/g, '/')}`)
+
+    // Registry specs and non-file URI schemes remain untouched
+    expect(normalizeInstallSpec(`${NAME}@0.2.19`)).toBe(`${NAME}@0.2.19`)
+    expect(normalizeInstallSpec('@scope/pkg@^1.2.3')).toBe('@scope/pkg@^1.2.3')
+    expect(normalizeInstallSpec('npm:@scope/pkg@latest')).toBe('npm:@scope/pkg@latest')
+    expect(normalizeInstallSpec('https://example.com/plugin.tgz')).toBe('https://example.com/plugin.tgz')
+    expect(normalizeInstallSpec('http://127.0.0.1:8080/plugin.tgz')).toBe('http://127.0.0.1:8080/plugin.tgz')
+    expect(normalizeInstallSpec('git+https://github.com/org/repo.git')).toBe('git+https://github.com/org/repo.git')
+    expect(normalizeInstallSpec('git://github.com/org/repo.tgz')).toBe('git://github.com/org/repo.tgz')
+    expect(normalizeInstallSpec('ssh://git@github.com/org/repo.tgz')).toBe('ssh://git@github.com/org/repo.tgz')
+    expect(normalizeInstallSpec('link:./plugin.tgz')).toBe('link:./plugin.tgz')
+    expect(normalizeInstallSpec('portal:../my-plugin.tgz')).toBe('portal:../my-plugin.tgz')
+    expect(normalizeInstallSpec('github:org/repo')).toBe('github:org/repo')
+
+    // planCommand applies normalization on install
+    expect(planCommand(parseArgs(['--spec', 'C:\\Users\\Alice\\plugin.tgz']), {})[1].at(-1)).toBe('file:C:/Users/Alice/plugin.tgz')
+    expect(planCommand(parseArgs(['--spec', '\\\\server\\share\\plugin.tgz']), {})[1].at(-1)).toBe('file://server/share/plugin.tgz')
+    expect(planCommand(parseArgs(['--spec', 'https://example.com/plugin.tgz']), {})[1].at(-1)).toBe('https://example.com/plugin.tgz')
+    expect(planCommand(parseArgs(['--spec', 'link:./plugin.tgz']), {})[1].at(-1)).toBe('link:./plugin.tgz')
+    expect(planCommand(parseArgs(['--spec', `${NAME}@0.2.19`]), {})[1].at(-1)).toBe(`${NAME}@0.2.19`)
+  })
+  it('defaultRun, doctor, diagnose, and main forward custom env', () => {
+    const customEnv = { ...process.env, DIUI_CUSTOM_ENV_TEST: 'forwarded-value' }
+    const res = defaultRun(process.execPath, ['-e', 'process.stdout.write(process.env.DIUI_CUSTOM_ENV_TEST || "")'], { env: customEnv })
+    expect(res.status).toBe(0)
+    expect(res.stdout).toBe('forwarded-value')
+
+    const seenOpts = []
+    const spyRun = (cmd, args, opts) => {
+      seenOpts.push({ cmd, args, opts })
+      if (args[0] === '--version') return { status: 0, stdout: cmd === 'pnpm' ? '10.33.0\n' : '0.2.0-rc.2\n' }
+      return { status: 0, stdout: '' }
+    }
+    const dir = home()
+    const env = { DSH_HOME: dir, CUSTOM_MARKER: 'ok' }
+
+    doctor(parseArgs(['doctor']), { run: spyRun, env, nodeVersion: '22.13.0' })
+    expect(seenOpts.map(c => c.opts)).toEqual([{ env }, { env }])
+
+    seenOpts.length = 0
+    diagnose(parseArgs(['diagnose']), { run: spyRun, env, nodeVersion: '22.13.0', home: dir })
+    expect(seenOpts.map(c => c.opts)).toEqual([{ env }, { env }, { env }])
+
+    seenOpts.length = 0
+    expect(main(['install'], { run: spyRun, env, nodeVersion: '22.13.0', ...quiet() })).toBe(0)
+    expect(seenOpts.map(c => c.opts)).toEqual([{ env }, { env }, { inherit: true, env }])
+  })
+  it('isEntry compares paths case-insensitively on win32 and case-sensitively on POSIX', () => {
+    const identity = p => p
+    expect(isEntry('c:\\Users\\Alice\\bin\\cli.mjs', 'C:\\Users\\Alice\\bin\\cli.mjs', { platform: 'win32', resolvePath: identity })).toBe(true)
+    expect(isEntry('C:\\Users\\Alice\\BIN\\CLI.MJS', 'c:\\users\\alice\\bin\\cli.mjs', { platform: 'win32', resolvePath: identity })).toBe(true)
+    expect(isEntry('c:\\Users\\Alice\\bin\\other.mjs', 'C:\\Users\\Alice\\bin\\cli.mjs', { platform: 'win32', resolvePath: identity })).toBe(false)
+
+    expect(isEntry('/app/bin/cli.mjs', '/app/bin/cli.mjs', { platform: 'linux', resolvePath: identity })).toBe(true)
+    expect(isEntry('/app/bin/CLI.mjs', '/app/bin/cli.mjs', { platform: 'linux', resolvePath: identity })).toBe(false)
+    expect(isEntry('c:\\Users\\Alice\\bin\\cli.mjs', 'C:\\Users\\Alice\\bin\\cli.mjs', { platform: 'linux', resolvePath: identity })).toBe(false)
+
+    expect(isEntry('', 'C:\\Users\\Alice\\bin\\cli.mjs', { platform: 'win32', resolvePath: identity })).toBe(false)
+    expect(isEntry(fileURLToPath(import.meta.url), import.meta.url)).toBe(true)
+    expect(isEntry('/nonexistent/path/cli.mjs', import.meta.url, { platform: 'win32' })).toBe(false)
   })
 })
 

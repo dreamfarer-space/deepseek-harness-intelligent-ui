@@ -44,6 +44,12 @@ export interface PortableUiArtifact {
   version: number;
   title?: string;
   definition: Record<string, unknown>;
+  /**
+   * Host-approved capability policy copied from `meta.policy`. When omitted,
+   * malformed, or partially specified, the portable renderer fails closed
+   * (`CLOSED_POLICY`) for missing/invalid capabilities; pass Host `meta.policy`
+   * or a complete `PortableWidgetPolicy` to enable them.
+   */
   policy?: PortableWidgetPolicy;
   turn?: string;
   updatedTurn?: string;

@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RenderView } from '../client-src/catalog/RenderView.tsx'
 import { en } from '../client-src/locales.ts'
+import { DEFAULT_POLICY } from '../client-src/policy.ts'
 import { resetUiStateMemory } from '../client-src/state.ts'
 import type { ToolViewProps } from '../client-src/types/dsh.ts'
 import { validateProps } from '../src/catalog/catalog.js'
@@ -28,7 +29,7 @@ afterEach(() => { act(() => root.unmount()); host.remove() })
 function show(props: Record<string, unknown>, policy?: Record<string, unknown>) {
   const args = { root: 'n', components: [{ id: 'n', type: 'Video', props }] }
   act(() => root.render(<RenderView callId="v1" toolName="ui_render" phase="result" t={t} sendPrompt={vi.fn(async () => {})}
-    block={{ kind: 'tool-result', callId: 'v1', call: { name: 'ui_render', argsRaw: JSON.stringify(args) }, content: [], isError: false, meta: { ok: true, policy: policy ?? {} } }} />))
+    block={{ kind: 'tool-result', callId: 'v1', call: { name: 'ui_render', argsRaw: JSON.stringify(args) }, content: [], isError: false, meta: { ok: true, policy: policy ?? DEFAULT_POLICY } }} />))
 }
 const click = (el: Element) => act(() => { (el as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true })) })
 
@@ -109,10 +110,10 @@ describe('Video rendering', () => {
   })
 
   it('follows the media allowlist (player origin for platforms) and the offline rule', () => {
-    show({ src: YT }, { mediaOrigins: ['https://media.example.com'] })
+    show({ src: YT }, { allowMedia: true, mediaOrigins: ['https://media.example.com'] })
     expect(host.querySelector('.diui-video-facade')).toBeNull()
     expect(host.querySelector('.diui-video-fallback')!.textContent).toContain(en['video.blocked'])
-    show({ src: YT }, { mediaOrigins: ['https://www.youtube-nocookie.com'] })
+    show({ src: YT }, { allowMedia: true, mediaOrigins: ['https://www.youtube-nocookie.com'] })
     expect(host.querySelector('.diui-video-facade')).not.toBeNull()
     show({ src: FILE }, { allowMedia: false })
     expect(host.querySelector('video')).toBeNull()

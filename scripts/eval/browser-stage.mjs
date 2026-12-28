@@ -475,7 +475,7 @@ export const BROWSER_SCENARIOS = [
     id: 'R-chart', category: 'chart-table', title: 'Multi-series bar chart',
     caption: ['② 多系列柱状图', '真实模型选择 ui_render 原生图表'],
     async run(s) {
-      const turn = await s.ask('对比分析过去四个季度（Q1-Q4）中，线上电商与线下门店在营收上的多系列对比柱状图。',
+      const turn = await s.ask('对比分析过去四个季度（Q1-Q4）中，线上电商与线下门店在营收上的多系列对比柱状图（单位：万元；线上电商 Q1-Q4 分别为 210、245、280、320；线下门店 Q1-Q4 分别为 160、175、168、190）。',
         { ready: () => s.inCards(e => !!e.querySelector('.diui-chart-svg')) })
       const chart = await s.inCards(e => {
         const svg = e.querySelector('.diui-chart-svg')
