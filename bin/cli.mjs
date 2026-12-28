@@ -141,7 +141,13 @@ export function defaultRun(cmd, args, { inherit = false, env = process.env } = {
 export function shellLine(cmd, args) {
   const quote = (raw) => {
     const s = String(raw)
-    return /^[\w@+=:,./\\-]+$/.test(s) ? s : `"${s.replace(/"/g, '""').replace(/%/g, '"^%"')}"`
+    if (/[\r\n\0]/.test(s)) throw new Error('shellLine: arguments cannot contain CR, LF, or NUL characters')
+    if (/^[\w@+:./\\-]+$/.test(s)) return s
+    const escaped = s
+      .replace(/(\\+)(?=["%]|$)/g, '$1$1')
+      .replace(/"/g, '""')
+      .replace(/%/g, '"^%"')
+    return `"${escaped}"`
   }
   return [cmd, ...args].map(quote).join(' ')
 }
@@ -220,14 +226,19 @@ function dshBin(opts, env) {
 }
 
 /** Normalize local paths, Windows drive/UNC paths, `.tgz` files, and `file:` specs to forward-slash `file:` specs. */
-export function normalizeInstallSpec(spec) {
+export function normalizeInstallSpec(spec, { platform = process.platform } = {}) {
   if (typeof spec !== 'string' || !spec) return spec
   if (/^file:/i.test(spec)) return `file:${spec.slice(5).replace(/\\/g, '/')}`
-  if (/^(?:https?:|git\+|github:|gitlab:|bitbucket:|npm:)/i.test(spec)) return spec
   if (/^[A-Za-z]:[\\/]/.test(spec)) return `file:${path.win32.normalize(spec).replace(/\\/g, '/')}`
-  if (/^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(spec)) return `file:${path.win32.normalize(spec).replace(/\\/g, '/')}`
+  if (/^[A-Za-z][A-Za-z0-9+.-]+:/.test(spec)) return spec
+  if (/^\\\\[^\\/]+[\\/][^\\/]+/.test(spec) || (platform === 'win32' && /^\/\/[^\\/]+[\\/][^\\/]+/.test(spec))) {
+    return `file:${path.win32.normalize(spec).replace(/\\/g, '/')}`
+  }
   if (/\.tgz$/i.test(spec) || /^(?:\.\.?[\\/]|\/)/.test(spec) || existsSync(spec)) {
-    return `file:${path.resolve(spec.replace(/\\/g, '/')).replace(/\\/g, '/')}`
+    const resolved = platform !== 'win32' && spec.startsWith('/')
+      ? path.posix.resolve(spec)
+      : path.resolve(spec.replace(/\\/g, '/'))
+    return `file:${resolved.replace(/\\/g, '/')}`
   }
   return spec
 }
@@ -738,11 +749,22 @@ export function main(argv, { run = defaultRun, env = process.env, log = console.
   return 0
 }
 
+function defaultResolvePath(p) {
+  if (typeof realpathSync.native === 'function') {
+    try {
+      return realpathSync.native(p)
+    } catch {
+      return realpathSync(p)
+    }
+  }
+  return realpathSync(p)
+}
+
 /** True when this file is the process entry (directly, via npx or a .bin symlink). */
 export function isEntry(
   argv1 = process.argv[1],
   metaUrl = import.meta.url,
-  { platform = process.platform, resolvePath = realpathSync } = {},
+  { platform = process.platform, resolvePath = defaultResolvePath } = {},
 ) {
   if (!argv1) return false
   try {

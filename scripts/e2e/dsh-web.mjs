@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { shellLine } from '../../bin/cli.mjs'
+import { normalizeInstallSpec, shellLine } from '../../bin/cli.mjs'
 
 export const WIN = process.platform === 'win32'
 export const DSH = process.env.DSH_BIN || 'dsh'
@@ -52,8 +52,7 @@ export function freePorts(ports) {
 
 /** Install spec for `dsh plugin add`: a path or .tgz becomes `file:` with forward slashes. */
 export function installSpec(spec) {
-  if (/^(file:|https?:|git\+|github:)/.test(spec) || (!spec.endsWith('.tgz') && !existsSync(spec))) return spec
-  return `file:${path.resolve(spec).replace(/\\/g, '/')}`
+  return normalizeInstallSpec(spec)
 }
 
 /**
