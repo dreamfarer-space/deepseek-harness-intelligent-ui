@@ -9,7 +9,7 @@ import { Conversation } from './conversation.mjs'
 import { ROUTING_SCENARIOS } from './routing.mjs'
 import { createDistractorTools, EXTENDED_API_SCENARIOS } from './extended-scenarios.mjs'
 import { COMPOSE, lastWidget, PATCH, RENDER, scoreTurn, touched, WIDGET } from './scoring.mjs'
-import { chartsOf, checkChartEdits, checkD2InitialTable, checkUpdatedTable, composeChecks, composedProse, composedTrees, compositionInterleaves, fillForecastForm, incorporatesSubmission, nativeChecks, renderedNodes, widgetChecks } from './assertions.mjs'
+import { chartMatchesSeries, chartsOf, checkChartEdits, checkD2InitialTable, checkUpdatedTable, composeChecks, composedProse, composedTrees, compositionInterleaves, D3_SERIES, fillForecastForm, incorporatesSubmission, nativeChecks, OFFLINE, ONLINE, QUARTER, renderedNodes, widgetChecks } from './assertions.mjs'
 
 export const API_SCENARIOS = [
   ...[
@@ -148,7 +148,14 @@ export const API_SCENARIOS = [
     async run(convo) {
       const t1 = await convo.turn(this.prompt)
       const v1 = touched(convo, t1).at(-1)
-      const checks = scoreTurn(t1, RENDER, [['bar chart with two series rendered', chartsOf(v1).some(n => n.props.kind === 'bar' && n.props.series.length >= 2)]])
+      const checks = scoreTurn(t1, RENDER, [
+        ['bar chart with two series rendered', chartsOf(v1).some(n => n.props.kind === 'bar' && n.props.series.length >= 2)],
+        ['four quarters Q1-Q4 on the x axis', chartsOf(v1).some(n => n.props.kind === 'bar' && n.props.labels.length === 4 && n.props.labels.every(l => QUARTER.test(String(l).trim())))],
+        ['online and offline series values match supplied Q1-Q4 sales', chartsOf(v1).some(n => n.props.kind === 'bar' && chartMatchesSeries(n.props, [
+          { nameRe: ONLINE, values: D3_SERIES.online, scales: [1] },
+          { nameRe: OFFLINE, values: D3_SERIES.offline, scales: [1] },
+        ]))],
+      ])
       if (!chartsOf(v1).length) return { turns: [t1], checks }
       const t2 = await convo.turn('把这个图改成折线图。')
       const v2 = touched(convo, t2).at(-1)
