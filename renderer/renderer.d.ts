@@ -27,6 +27,11 @@ export interface PortableUiArtifact {
   version: number;
   title?: string;
   definition: Record<string, unknown>;
+  /**
+   * Host-approved capability policy. When omitted, malformed, or partially
+   * specified, missing/invalid capabilities fail closed (`CLOSED_POLICY`);
+   * embedders should forward Host `meta.policy` or pass a complete `WidgetPolicy`.
+   */
   policy?: WidgetPolicy;
   /** Optional streaming indicator for progressive/pending remote rendering. */
   streaming?: boolean;
