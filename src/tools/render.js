@@ -7,8 +7,9 @@
  */
 import { catalogReference, componentTypes, validateTree } from '../catalog/catalog.js';
 import { clientPolicy } from '../config.js';
+import { RENDER_TOOL } from './names.js';
 
-export const RENDER_TOOL = 'ui_render';
+export { RENDER_TOOL };
 
 /**
  * JSON schema for a root-level `computed` array, shared by `ui_render` and by
