@@ -31,7 +31,7 @@ describe('DSH compatibility range', () => {
     expect(lockfile.packages?.['']?.peerDependencies).toEqual(manifest.peerDependencies)
   })
 
-  it.each(['4.0.4', '4.0.5-alpha.1', '4.0.6-alpha.1', '4.0.6', '4.1.0-alpha.1', '4.1.0', '4.1.2', '4.2.0-alpha.4', '4.2.0-rc.1', '4.2.0', '4.2.1-alpha.1', '4.2.2-alpha.3', '4.3.0-alpha.1'])('ordinary npm peer semver accepts @deepseek-ai/cordis %s', (ver) => {
+  it.each(['4.0.4', '4.0.5-alpha.1', '4.0.6-alpha.1', '4.0.6', '4.1.0-alpha.1', '4.1.0', '4.1.2', '4.2.0-alpha.4', '4.2.0-rc.1', '4.2.0', '4.2.1-alpha.1', '4.2.1', '4.2.2-alpha.3', '4.2.2-alpha.4', '4.3.0-alpha.1', '4.3.0', '4.3.1-alpha.1', '4.4.0-alpha.1'])('ordinary npm peer semver accepts @deepseek-ai/cordis %s', (ver) => {
     expect(semver.satisfies(ver, manifest.peerDependencies['@deepseek-ai/cordis'])).toBe(true)
   })
 
@@ -82,7 +82,11 @@ describe('DSH compatibility range', () => {
     expect(minNodeVersionForDsh('0.2.3-alpha.4')).toBe('24.22.3')
     expect(minNodeVersionForDsh('0.3.0-alpha.1')).toBe('24.22.3')
     expect(minNodeVersionForDsh('0.3.0-rc.1')).toBe('24.22.3')
+    expect(minNodeVersionForDsh('0.3.0-rc.5')).toBe('24.22.3')
     expect(minNodeVersionForDsh('0.4.0-alpha.1')).toBe('24.22.3')
+    expect(minNodeVersionForDsh('0.4.0-alpha.2')).toBe('24.22.3')
+    expect(minNodeVersionForDsh('0.4.0-alpha.3')).toBe('24.22.3')
+    expect(minNodeVersionForDsh('0.4.0-rc.1')).toBe('24.22.3')
     expect(minNodeVersionForDsh(null)).toBe('22.13.0')
 
     expect(nodeRangeForDsh('0.1.7-rc.2')).toBe('>=22.13.0')
@@ -90,7 +94,10 @@ describe('DSH compatibility range', () => {
     expect(nodeRangeForDsh('0.2.3-alpha.1')).toBe('>=24.9.0')
     expect(nodeRangeForDsh('0.2.3-alpha.2')).toBe('^24.22.3 || >=26.13.1')
     expect(nodeRangeForDsh('0.3.0-rc.1')).toBe('^24.22.3 || >=26.13.1')
+    expect(nodeRangeForDsh('0.3.0-rc.5')).toBe('^24.22.3 || >=26.13.1')
     expect(nodeRangeForDsh('0.4.0-alpha.1')).toBe('^24.22.3 || >=26.13.1')
+    expect(nodeRangeForDsh('0.4.0-alpha.3')).toBe('^24.22.3 || >=26.13.1')
+    expect(nodeRangeForDsh('0.4.0-rc.1')).toBe('^24.22.3 || >=26.13.1')
     expect(nodeRangeForDsh(null)).toBe('>=22.13.0')
   })
 })
