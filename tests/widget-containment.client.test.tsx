@@ -329,6 +329,88 @@ describe('widget frame containment', () => {
     } finally { dom.window.close() }
   })
 
+  it('fast-fails widget Bridge.openLink on mount, timers, and synthetic clicks inside the iframe bootstrap', async () => {
+    const html = buildFrameDocument({ token: 'test', mode: 'final', css: '', html: '<button id="go">Go</button>', theme: {}, policy: DEFAULT_POLICY })
+    const bootstrap = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]!).find(s => s.includes('window.UI'))!
+    const dom = new JSDOM('<button id="go">Go</button>', { runScripts: 'outside-only', url: 'https://example.test' })
+    try {
+      const posted: unknown[] = []
+      dom.window.ResizeObserver = class { observe() {} disconnect() {} } as any
+      dom.window.MessageChannel = class {
+        port1 = { postMessage(m: unknown) { posted.push(m) }, addEventListener() {}, start() {}, close() {} }
+        port2 = {}
+      } as any
+      dom.window.eval(bootstrap)
+      const bridge = (dom.window as any).Bridge
+      await expect(bridge.openLink({ url: 'https://example.com/on-mount' })).rejects.toThrow(/user click/)
+      await new Promise<void>(resolve => dom.window.setTimeout(() => {
+        void expect(bridge.openLink('https://example.com/timer')).rejects.toThrow(/user click/).then(() => resolve())
+      }, 0))
+      let result: Promise<unknown> | undefined
+      dom.window.document.querySelector('button')!.addEventListener('click', () => {
+        result = bridge.openLink('https://example.com/synthetic-click')
+      })
+      dom.window.document.querySelector('button')!.click()
+      await expect(result).rejects.toThrow(/user click/)
+      expect(posted.filter((m: any) => m?.type === 'rpc' && m?.method === 'openLink')).toHaveLength(0)
+    } finally { dom.window.close() }
+  })
+
+  it('blocks burst credential-bearing and pre-arm openLink RPCs on mount and rate-limits rapid calls in WidgetFrame', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    try {
+      renderWidget()
+      const frame = frameOf()!
+      const port = channelFor(frame)
+      for (let i = 0; i < 5; i++) {
+        act(() => fromFrame(frame, {
+          type: 'rpc',
+          id: i + 1,
+          method: 'openLink',
+          params: { url: `https://user:pass@example.invalid/marker-${i}` },
+        }))
+      }
+      // Valid https URL during the arm window is also blocked.
+      act(() => fromFrame(frame, {
+        type: 'rpc',
+        id: 6,
+        method: 'openLink',
+        params: { url: 'https://example.com/during-arm' },
+      }))
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 1, ok: false, error: expect.stringMatching(/credentials/i),
+      }))
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 6, ok: false, error: expect.stringMatching(/user action/i),
+      }))
+
+      // After the arm window, a valid credential-free https link opens once, then rapid repeats are rate-limited.
+      const baseNow = Date.now()
+      vi.spyOn(Date, 'now').mockReturnValue(baseNow + 2000)
+      act(() => fromFrame(frame, {
+        type: 'rpc',
+        id: 7,
+        method: 'openLink',
+        params: { url: 'https://example.com/ok-1' },
+      }))
+      act(() => fromFrame(frame, {
+        type: 'rpc',
+        id: 8,
+        method: 'openLink',
+        params: { url: 'https://example.com/ok-burst' },
+      }))
+      expect(openSpy).toHaveBeenCalledTimes(1)
+      expect(openSpy).toHaveBeenCalledWith('https://example.com/ok-1', '_blank', 'noopener,noreferrer')
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 7, ok: true, value: { opened: true },
+      }))
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'rpc-result', id: 8, ok: false, error: expect.stringMatching(/too often/i),
+      }))
+    } finally { vi.restoreAllMocks() }
+  })
+
   it('localizes confirmation bar labels, announces via live region, manages focus safely, and scrolls into view when off-screen', async () => {
     const tZh: Translate = (key, vars) => {
       let text: string = zh[key]
