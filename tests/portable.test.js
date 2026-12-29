@@ -160,4 +160,33 @@ describe('native portable artifact contract', () => {
     expect(snapshot).toHaveLength(1);
     expect(snapshot[0]).toMatchObject({ kind: 'widget', uiId: 'w-ok', title: 'Valid', definition: validWidget });
   });
+
+  it('drops events tagged for another session while keeping matching and untagged events', () => {
+    const treeA = { root: 't', components: [{ id: 't', type: 'Text', props: { text: 'From session A' } }] };
+    const treeB = { root: 't', components: [{ id: 't', type: 'Text', props: { text: 'From session B' } }] };
+    const treeLegacy = { root: 't', components: [{ id: 't', type: 'Text', props: { text: 'Legacy untagged' } }] };
+
+    const list = [
+      // Mismatched row.sessionId
+      { ...call(1, 'from-row-a', 'ui_render', treeA), sessionId: 'session-A' },
+      { ...result(2, 'from-row-a', { ok: true }), sessionId: 'session-A' },
+      // Mismatched event.sessionId
+      { seq: 3, event: { type: 'tool.call', sessionId: 'session-A', data: { callId: 'from-ev-a', name: 'ui_render', arguments: treeA } } },
+      { seq: 4, event: { type: 'tool.result', sessionId: 'session-A', data: { callId: 'from-ev-a', meta: { ok: true } } } },
+      // Mismatched event.data.sessionId
+      { seq: 5, event: { type: 'tool.call', data: { sessionId: 'session-A', callId: 'from-data-a', name: 'ui_render', arguments: treeA } } },
+      { seq: 6, event: { type: 'tool.result', data: { sessionId: 'session-A', callId: 'from-data-a', meta: { ok: true } } } },
+      // Matching session-B event
+      { ...call(7, 'from-b', 'ui_render', treeB), sessionId: 'session-B' },
+      { ...result(8, 'from-b', { ok: true }), sessionId: 'session-B' },
+      // Untagged legacy fixture event (kept for backward compatibility)
+      call(9, 'legacy-ok', 'ui_render', treeLegacy),
+      result(10, 'legacy-ok', { ok: true }),
+    ];
+
+    const snapshot = projectNativeUiEvents(list, { hostId: 'h1', sessionId: 'session-B' });
+    expect(snapshot.map(a => a.uiId)).toEqual(['from-b', 'legacy-ok']);
+    expect(snapshot[0].definition).toEqual(treeB);
+    expect(snapshot[1].definition).toEqual(treeLegacy);
+  });
 });

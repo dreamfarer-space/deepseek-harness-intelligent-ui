@@ -277,7 +277,7 @@ describe('widget lifecycle', () => {
       fromFrame(frame, { type: 'state', state: { data: { forged: true } } }, 'not-the-token')
       window.dispatchEvent(new MessageEvent('message', { data: { type: 'state', state: { data: { forged: true } }, __diui: frameToken(frame) }, source: window }))
     })
-    expect(getUiState('w9', 'widget')).toBeUndefined()
+    expect(getUiState('w9', 'widget:state')).toBeUndefined()
   })
 
   it('persists widget state the frame reports and hands it back on rebuild', async () => {
@@ -285,7 +285,7 @@ describe('widget lifecycle', () => {
     const view = <WidgetView {...props} phase="result" block={settled('w6', 'ui_render_widget', WIDGET)} />
     render(view)
     await act(async () => { fromFrame(host.querySelector('iframe')!, { type: 'state', state: { data: { n: 2 }, controls: { a: '1.5' } } }) })
-    expect(getUiState('w6', 'widget')).toEqual({ data: { n: 2 }, controls: { a: '1.5' } })
+    expect(getUiState('w6', 'widget:state')).toEqual({ data: { n: 2 }, controls: { a: '1.5' } })
     remount(view)
     expect(host.querySelector('iframe')!.getAttribute('srcdoc')).toContain('"state":{"data":{"n":2},"controls":{"a":"1.5"}}')
   })
@@ -324,5 +324,34 @@ describe('widget lifecycle', () => {
     expect(frame.dataset.mode).toBe('preview')
     expect(frame.getAttribute('srcdoc')).not.toContain('id="ui-code"')
     expect(button('Regenerate')).toBeDefined()
+  })
+
+  it('isolates widget heights and persisted state across different sessions with identical callId', async () => {
+    const viewA = <WidgetView {...base()} sessionId="session-A" toolName="ui_render_widget" callId="same-w" phase="result" block={settled('same-w', 'ui_render_widget', WIDGET)} />
+    const viewB = <WidgetView {...base()} sessionId="session-B" toolName="ui_render_widget" callId="same-w" phase="result" block={settled('same-w', 'ui_render_widget', WIDGET)} />
+
+    render(viewA)
+    await act(async () => {
+      fromFrame(host.querySelector('iframe')!, { type: 'resize', height: 420 })
+      fromFrame(host.querySelector('iframe')!, { type: 'state', state: { data: { session: 'A' } } })
+    })
+    expect(host.querySelector('iframe')!.style.height).toBe('420px')
+
+    // Mount same callId in session-B without resetting memory: must NOT inherit session-A's in-memory height or state.
+    act(() => root.unmount())
+    root = createRoot(host)
+    render(viewB)
+    const frameB = host.querySelector('iframe')!
+    expect(frameB.style.height).toBe('300px')
+    expect(frameB.getAttribute('srcdoc')).not.toContain('"session":"A"')
+
+    await act(async () => {
+      fromFrame(frameB, { type: 'resize', height: 510 })
+      fromFrame(frameB, { type: 'state', state: { data: { session: 'B' } } })
+    })
+    expect(getUiState('same-w', 'widget:height', 'session-A')).toBe(420)
+    expect(getUiState('same-w', 'widget:height', 'session-B')).toBe(510)
+    expect(getUiState('same-w', 'widget:state', 'session-A')).toEqual({ data: { session: 'A' } })
+    expect(getUiState('same-w', 'widget:state', 'session-B')).toEqual({ data: { session: 'B' } })
   })
 })

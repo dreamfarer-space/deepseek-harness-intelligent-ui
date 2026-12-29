@@ -11,6 +11,7 @@ export interface CalendarProps {
   start?: string
   events: CalendarEvent[]
   callId?: string
+  sessionId?: string
   nodeId: string
   t: Translate
 }
@@ -195,9 +196,9 @@ export function Calendar(props: CalendarProps) {
   const stageRef = useRef<HTMLElement>(null)
   const width = useLayoutWidth(stageRef, 640, 260)
   const defaultView: View = props.view ?? 'week'
-  const [view, setView] = useUiState<View>(props.callId, `${props.nodeId}:view`, defaultView)
-  const [selectedId, setSelectedId] = useUiState<string | null>(props.callId, `${props.nodeId}:selected`, null)
-  const [hiddenGroups, setHiddenGroups] = useUiState<string[]>(props.callId, `${props.nodeId}:hiddenGroups`, [])
+  const [view, setView] = useUiState<View>(props.callId, `${props.nodeId}:view`, defaultView, props.sessionId)
+  const [selectedId, setSelectedId] = useUiState<string | null>(props.callId, `${props.nodeId}:selected`, null, props.sessionId)
+  const [hiddenGroups, setHiddenGroups] = useUiState<string[]>(props.callId, `${props.nodeId}:hiddenGroups`, [], props.sessionId)
   const [picked, setPicked] = useState(false)
 
   const resolved = useMemo(

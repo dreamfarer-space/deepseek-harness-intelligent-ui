@@ -9,7 +9,7 @@ import { PatchView } from '../client-src/catalog/PatchView.tsx'
 import { ComposeView } from '../client-src/compose/ComposeView.tsx'
 import { TurnTail } from '../client-src/TurnTail.tsx'
 import { en } from '../client-src/locales.ts'
-import { MAX_STATE_CHARS, resetUiStateMemory, setUiState } from '../client-src/state.ts'
+import { MAX_STATE_CHARS, resetUiStateMemory, setPersistentUiState, setUiState } from '../client-src/state.ts'
 import { validateProps } from '../src/catalog/catalog.js'
 import { applyPatch, snapshotOf } from '../src/catalog/patch.js'
 import type { SessionsFace, ToolViewProps } from '../client-src/types/dsh.ts'
@@ -117,7 +117,7 @@ describe('new Agent session adapter', () => {
     const originalSet = Storage.prototype.setItem
     let storageFailed = false
     const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name, value) {
-      const state = name === 'diui:v1:ui-1' ? JSON.parse(value).v[key] : undefined
+      const state = name === 'diui:v2:durable:source:ui-1' ? JSON.parse(value).v[key] : undefined
       const fail = state && (stage === 'created' ? state.created && !state.requestId
         : stage === 'request' ? !!state.requestId && !state.accepted : state.accepted)
       if (fail && !storageFailed) {
@@ -171,7 +171,7 @@ describe('new Agent session adapter', () => {
     const f = fixture()
     f.openSession.mockRejectedValueOnce(new Error('navigation failed'))
     await expect(f.send('source', TEXT, 'ui-1', 'task')).rejects.toThrow('Prompt accepted')
-    const record = localStorage.getItem('diui:v1:ui-1')
+    const record = localStorage.getItem('diui:v2:durable:source:ui-1')
     resetUiStateMemory()
     const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('storage blocked') })
     const write = vi.spyOn(Storage.prototype, 'setItem')
@@ -180,7 +180,7 @@ describe('new Agent session adapter', () => {
     expect(f.create).toHaveBeenCalledOnce()
     expect(f.prompt).toHaveBeenCalledOnce()
     read.mockRestore()
-    expect(localStorage.getItem('diui:v1:ui-1')).toBe(record)
+    expect(localStorage.getItem('diui:v2:durable:source:ui-1')).toBe(record)
     await createNewSessionSender(f.sessions, () => f.services)('source', TEXT, 'ui-1', 'task')
     expect(f.create).toHaveBeenCalledOnce()
     expect(f.prompt).toHaveBeenCalledOnce()
@@ -520,7 +520,7 @@ describe.each(['Form', 'Choice'] as const)('%s session targets', type => {
   it('resumes a legacy frozen prompt with its original launch identity', async () => {
     const f = fixture()
     const text = expectedInput(type)
-    expect(setUiState('input-ui', 'input:launchPrompt', text)).toBe(true)
+    expect(setUiState('input-ui', 'input:launchPrompt', text, { sessionId: 'source' })).toBe(true)
     f.prompt.mockRejectedValueOnce(new Error('offline'))
     await expect(f.send('source', text, 'input-ui', 'input')).rejects.toThrow('offline')
     reload(inputView(f, inputTree(type, 'new')))
@@ -560,7 +560,7 @@ describe.each(['Form', 'Choice'] as const)('%s session targets', type => {
     const f = fixture()
     mount(inputView(f, inputTree(type, 'new')))
     selectInput(type)
-    expect(setUiState('input-ui', 'padding', 'x'.repeat(MAX_STATE_CHARS - 120))).toBe(true)
+    expect(setPersistentUiState('input-ui', 'padding:fill', 'x'.repeat(MAX_STATE_CHARS - 120), 'source')).toBe(true)
     await act(async () => { submitInput() })
     expect(host.textContent).toContain(en['session.recoveryUnavailable'])
     expect(f.create).not.toHaveBeenCalled()

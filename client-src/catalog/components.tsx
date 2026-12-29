@@ -111,7 +111,7 @@ export const BUILTIN_RENDERERS: Readonly<Record<string, BuiltinRenderer>> = Obje
       ? <BoundData kind="Table" props={p} env={env} nodeId={node.id} />
       : <Table columns={p.columns} rows={p.rows} caption={p.caption} sortable={p.sortable} columnTypes={p.columnTypes}
           searchable={p.searchable} filterable={p.filterable} pageSize={p.pageSize} exportable={p.exportable}
-          filterField={p.filterField} filterValue={p.filterValue} t={env.t} callId={env.callId} nodeId={node.id} />
+          filterField={p.filterField} filterValue={p.filterValue} t={env.t} callId={env.callId} sessionId={env.sessionId} nodeId={node.id} />
   ),
   Chart: (p, env, _children, node) => {
     if (p.dataRef) return <BoundData kind="Chart" props={p} env={env} nodeId={node.id} />
@@ -129,10 +129,10 @@ export const BUILTIN_RENDERERS: Readonly<Record<string, BuiltinRenderer>> = Obje
   },
   Scatter: (p, env) => <Scatter {...(p as ScatterProps)} emptyText={env.t('chart.empty')} missingText={count => env.t('chart.missingPoints', { count })} />,
   Heatmap: (p, env) => <Heatmap {...(p as HeatmapProps)} emptyText={env.t('chart.empty')} noDataText={env.t('chart.noData')} />,
-  CodeDiff: (p, env, _children, node) => <CodeDiff files={p.files} title={p.title} context={p.context} t={env.t} callId={env.callId} nodeId={node.id} />,
-  FileTree: (p, env, _children, node) => <FileTree entries={p.entries} title={p.title} expandDepth={p.expandDepth} t={env.t} callId={env.callId} nodeId={node.id} />,
-  JsonView: (p, env, _children, node) => <JsonView data={p.data} title={p.title} expandDepth={p.expandDepth} t={env.t} callId={env.callId} nodeId={node.id} />,
-  Map: (p, env, _children, node) => <GeoMap {...(p as Omit<GeoMapProps, 'tiles' | 'nodeId' | 't'>)} tiles={env.policy.mapTiles} callId={env.callId} nodeId={node.id} t={env.t} />,
+  CodeDiff: (p, env, _children, node) => <CodeDiff files={p.files} title={p.title} context={p.context} t={env.t} callId={env.callId} sessionId={env.sessionId} nodeId={node.id} />,
+  FileTree: (p, env, _children, node) => <FileTree entries={p.entries} title={p.title} expandDepth={p.expandDepth} t={env.t} callId={env.callId} sessionId={env.sessionId} nodeId={node.id} />,
+  JsonView: (p, env, _children, node) => <JsonView data={p.data} title={p.title} expandDepth={p.expandDepth} t={env.t} callId={env.callId} sessionId={env.sessionId} nodeId={node.id} />,
+  Map: (p, env, _children, node) => <GeoMap {...(p as Omit<GeoMapProps, 'tiles' | 'nodeId' | 't'>)} tiles={env.policy.mapTiles} callId={env.callId} sessionId={env.sessionId} nodeId={node.id} t={env.t} />,
   Image: (p, env) => <PhotoImage {...(p as Photo & { height?: number; fit?: 'cover' | 'contain' })} policy={env.policy} t={env.t} />,
   Gallery: (p, env) => <Gallery images={p.images as Photo[]} title={p.title} columns={p.columns} policy={env.policy} t={env.t} />,
   Video: (p, env) => <Video key={p.src} {...(p as VideoProps)} policy={env.policy} t={env.t} />,
@@ -157,7 +157,7 @@ export const BUILTIN_RENDERERS: Readonly<Record<string, BuiltinRenderer>> = Obje
       ))}
     </ol>
   ),
-  Plot: (p, env, _children, node) => <Plot {...(p as PlotProps)} callId={env.callId} nodeId={node.id} t={env.t} />,
+  Plot: (p, env, _children, node) => <Plot {...(p as PlotProps)} callId={env.callId} sessionId={env.sessionId} nodeId={node.id} t={env.t} />,
   Math: (p, env, _children, node) => (
     env.streaming
       ? <pre className="diui-code diui-src-preview">{p.tex}</pre>
@@ -183,7 +183,7 @@ export const BUILTIN_RENDERERS: Readonly<Record<string, BuiltinRenderer>> = Obje
   FollowUp: (p, env, _children, node) => <FollowUpCard props={p} env={env} nodeId={node.id} />,
   Sources: (p, env) => <Sources title={p.title} items={p.items} env={env} />,
   Segmented: (p, env, _children, node) => <Segmented label={p.label} title={p.title} bindKey={p.bindKey} defaultValue={p.defaultValue} options={p.options} env={env} nodeId={node.id} />,
-  Calendar: (p, env, _children, node) => <Calendar {...(p as Omit<CalendarProps, 'callId' | 'nodeId' | 't'>)} callId={env.callId} nodeId={node.id} t={env.t} />,
+  Calendar: (p, env, _children, node) => <Calendar {...(p as Omit<CalendarProps, 'callId' | 'nodeId' | 't'>)} callId={env.callId} sessionId={env.sessionId} nodeId={node.id} t={env.t} />,
   Audio: (p, env) => <Audio key={p.src} {...(p as AudioProps)} policy={env.policy} t={env.t} />,
 })
 

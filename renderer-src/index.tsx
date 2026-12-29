@@ -131,7 +131,7 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
       : [Array.isArray(definition?.computed) ? definition.computed : []],
     [artifact.kind, blocks, definition],
   )
-  const computed = useComputedContext(artifact.uiId, bindings, computedSpecs)
+  const computed = useComputedContext(artifact.uiId, bindings, computedSpecs, undefined, host.sessionId)
   const { env } = useSurfaceEnv({
     nodes,
     streaming,
@@ -162,6 +162,7 @@ function Surface({ artifact, host, theme, locale = 'en' }: { artifact: PortableU
     <ChoiceGroup
       scope="surface"
       storageCallId={artifact.uiId}
+      sessionId={host.sessionId}
       streaming={streaming}
       t={t}
       policy={policy}

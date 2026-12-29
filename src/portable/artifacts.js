@@ -46,6 +46,20 @@ function validTree(input, fields) {
 }
 
 /**
+ * Check whether a native event row matches the requested session scope.
+ * Events omitting `sessionId` remain accepted for legacy fixture compatibility.
+ * @param {unknown} row
+ * @param {Record<string, any>} event
+ * @param {string} sessionId
+ */
+function matchesSession(row, event, sessionId) {
+  if (object(row) && row.sessionId !== undefined && row.sessionId !== null && row.sessionId !== sessionId) return false;
+  if (event.sessionId !== undefined && event.sessionId !== null && event.sessionId !== sessionId) return false;
+  if (object(event.data) && event.data.sessionId !== undefined && event.data.sessionId !== null && event.data.sessionId !== sessionId) return false;
+  return true;
+}
+
+/**
  * Project one session's native history and/or mux event records.
  * Events may be SessionEvent[] or session.history rows with an event field.
  * Correctness does not depend on input order; correlation follows callId.
@@ -58,9 +72,14 @@ export function projectNativeUiEvents(events, { hostId, sessionId }) {
   const calls = new Map();
   const rootTurns = new Map();
   const settled = [];
-  const sorted = events.map(row => row?.event ?? row)
-    .filter(event => object(event) && typeof event.seq === 'number')
-    .sort((a, b) => a.seq - b.seq);
+  const sorted = [];
+  for (const row of events) {
+    const event = object(row) && object(row.event) ? row.event : row;
+    if (!object(event) || typeof event.seq !== 'number') continue;
+    if (!matchesSession(row, event, sessionId)) continue;
+    sorted.push(event);
+  }
+  sorted.sort((a, b) => a.seq - b.seq);
   for (const event of sorted) {
     const data = object(event.data) ? event.data : {};
     if (event.type === 'tool/call' && text(data.callId)) {

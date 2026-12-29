@@ -11,15 +11,22 @@
  */
 import { useCallback, useSyncExternalStore } from 'react'
 
-const PREFIX = 'diui:v1:'
+const LEGACY_PREFIX = 'diui:v1:'
+const V2_PREFIX = 'diui:v2:'
+const UI_PREFIX = 'diui:v2:ui:'
+const DURABLE_PREFIX = 'diui:v2:durable:'
+const DEFAULT_SESSION = '_'
 /** Longest JSON a single call's state may serialize to. */
 export const MAX_STATE_CHARS = 100_000
-/** Oldest entries are evicted beyond this many stored calls. */
+/** Oldest ephemeral entries are evicted beyond this many stored calls. */
 const MAX_ENTRIES = 200
+/** Bounded eviction-and-retry attempts on QuotaExceededError. */
+const MAX_QUOTA_RETRIES = 8
 
 type Bag = Record<string, unknown>
 
-const memory = new Map<string, Bag>()
+const uiMemory = new Map<string, Bag>()
+const durableMemory = new Map<string, Bag>()
 const listeners = new Map<string, Set<() => void>>()
 const sharedListeners = new Map<string, Set<() => void>>()
 
@@ -76,72 +83,168 @@ function scopeOf(callId: string, key: string): string {
   return isSharedKey(key) ? rootCallId(callId) : callId
 }
 
+function sessionSegment(sessionId?: string): string {
+  return sessionId ? encodeURIComponent(sessionId) : DEFAULT_SESSION
+}
+
+function scopedKey(scope: string, sessionId?: string): string {
+  return `${sessionSegment(sessionId)}:${scope}`
+}
+
 function storage(): Storage | undefined {
   try { return typeof localStorage === 'undefined' ? undefined : localStorage } catch { return undefined }
 }
 
-function load(callId: string): Bag {
-  const hit = memory.get(callId)
-  if (hit) return hit
-  let bag: Bag = emptyBag()
+function parseEnvelopeBag(raw: string | null): Bag | undefined {
+  if (raw === null) return undefined
   try {
-    const raw = storage()?.getItem(PREFIX + callId)
-    const parsed = raw ? JSON.parse(raw) as unknown : undefined
+    const parsed = JSON.parse(raw) as unknown
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const stored = (parsed as { v?: unknown }).v
-      if (stored && typeof stored === 'object' && !Array.isArray(stored)) bag = toBag(stored as Record<string, unknown>)
+      if (stored && typeof stored === 'object' && !Array.isArray(stored)) return toBag(stored as Record<string, unknown>)
     }
   } catch { /* corrupt or unavailable */ }
-  memory.set(callId, bag)
-  return bag
+  return undefined
 }
 
-function persist(callId: string, bag: Bag): boolean {
+function loadUi(scope: string, sessionId?: string): Bag {
+  const sKey = scopedKey(scope, sessionId)
+  const hit = uiMemory.get(sKey)
+  if (hit) return hit
+  let bag: Bag | undefined
+  try {
+    const s = storage()
+    if (s) {
+      bag = parseEnvelopeBag(s.getItem(UI_PREFIX + sKey))
+      // Anonymous surfaces / legacy golden fixtures without sessionId fall back to v1 read.
+      if (!bag && !sessionId) bag = parseEnvelopeBag(s.getItem(LEGACY_PREFIX + scope))
+    }
+  } catch { /* corrupt or unavailable */ }
+  const resolved = bag ?? emptyBag()
+  uiMemory.set(sKey, resolved)
+  return resolved
+}
+
+function loadDurable(scope: string, sessionId?: string): Bag {
+  const sKey = scopedKey(scope, sessionId)
+  const hit = durableMemory.get(sKey)
+  if (hit) return hit
+  let bag: Bag | undefined
+  try {
+    const s = storage()
+    if (s) {
+      bag = parseEnvelopeBag(s.getItem(DURABLE_PREFIX + sKey))
+      if (!bag && !sessionId) bag = parseEnvelopeBag(s.getItem(LEGACY_PREFIX + scope))
+    }
+  } catch { /* corrupt or unavailable */ }
+  const resolved = bag ?? emptyBag()
+  durableMemory.set(sKey, resolved)
+  return resolved
+}
+
+function readUiValue(scope: string, key: string, sessionId?: string): unknown {
+  const ui = loadUi(scope, sessionId)
+  if (Object.hasOwn(ui, key)) return ui[key]
+  return readOwn(loadDurable(scope, sessionId), key)
+}
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { name?: unknown; code?: unknown }
+  return e.name === 'QuotaExceededError'
+    || e.name === 'NS_ERROR_DOM_QUOTA_REACHED'
+    || e.code === 22
+    || e.code === 1014
+}
+
+function listEphemeralEntries(s: Storage, excludeKey?: string): { key: string; t: number }[] {
+  const keys: { key: string; t: number }[] = []
+  for (let i = 0; i < s.length; i++) {
+    const key = s.key(i)
+    if (!key?.startsWith(UI_PREFIX) || key === excludeKey) continue
+    let t = 0
+    try { t = (JSON.parse(s.getItem(key) ?? '{}') as { t?: number }).t ?? 0 } catch { /* unreadable */ }
+    keys.push({ key, t })
+  }
+  keys.sort((a, b) => a.t - b.t)
+  return keys
+}
+
+function evictOldestEphemeral(s: Storage, excludeKey: string, attempt: number): number {
+  const entries = listEphemeralEntries(s, excludeKey)
+  if (entries.length === 0) return 0
+  const overflow = entries.length > MAX_ENTRIES ? entries.length - MAX_ENTRIES : 0
+  const count = Math.min(entries.length, Math.max(overflow + 1, 1 << attempt))
+  for (const { key } of entries.slice(0, count)) s.removeItem(key)
+  return count
+}
+
+function persist(storageKey: string, bag: Bag, preserveUiKey?: string): boolean {
   const s = storage()
   if (!s) return false
-  try {
-    const key = PREFIX + callId
-    const json = JSON.stringify({ t: Date.now(), v: bag })
-    s.setItem(key, json)
-    if (s.getItem(key) !== json) return false
-  } catch { return false }
+  const json = JSON.stringify({ t: Date.now(), v: bag })
+  const excludeKey = preserveUiKey ?? storageKey
+  let written = false
+  for (let attempt = 0; attempt <= MAX_QUOTA_RETRIES; attempt++) {
+    try {
+      s.setItem(storageKey, json)
+      if (s.getItem(storageKey) !== json) return false
+      written = true
+      break
+    } catch (err) {
+      if (!isQuotaError(err) || attempt === MAX_QUOTA_RETRIES) return false
+      let evicted = 0
+      try { evicted = evictOldestEphemeral(s, excludeKey, attempt) } catch { return false }
+      if (evicted === 0) return false
+    }
+  }
+  if (!written) return false
   // Cleanup failure must not invalidate an otherwise successful recovery write.
   try { evict(s) } catch { /* retry cleanup on a later write */ }
   return true
 }
 
 function evict(s: Storage): void {
-  const keys: { key: string; t: number }[] = []
-  for (let i = 0; i < s.length; i++) {
-    const key = s.key(i)
-    if (!key?.startsWith(PREFIX)) continue
-    let t = 0
-    try { t = (JSON.parse(s.getItem(key) ?? '{}') as { t?: number }).t ?? 0 } catch { /* unreadable */ }
-    keys.push({ key, t })
-  }
+  const keys = listEphemeralEntries(s)
   if (keys.length <= MAX_ENTRIES) return
-  keys.sort((a, b) => a.t - b.t)
   for (const { key } of keys.slice(0, keys.length - MAX_ENTRIES)) s.removeItem(key)
 }
 
 /** Read one value of a call's state. */
-export function getUiState<T>(callId: string, key: string): T | undefined {
-  return readOwn(load(scopeOf(callId, key)), key) as T | undefined
+export function getUiState<T>(callId: string, key: string, sessionId?: string): T | undefined {
+  return readUiValue(scopeOf(callId, key), key, sessionId) as T | undefined
 }
 
 /** Never interpret unavailable or corrupt recovery storage as a missing launch. */
-export function getPersistentUiState<T>(callId: string, key: string): T | undefined {
-  return readOwn(readPersistentBag(scopeOf(callId, key)), key) as T | undefined
+export function getPersistentUiState<T>(callId: string, key: string, sessionId?: string): T | undefined {
+  return readOwn(readPersistentBag(scopeOf(callId, key), sessionId), key) as T | undefined
 }
 
-function readPersistentBag(callId: string): Bag {
+function readPersistentBag(scope: string, sessionId?: string): Bag {
   const s = storage()
   if (!s) throw new Error('Browser storage is unavailable')
-  const raw = s.getItem(PREFIX + callId)
-  if (raw === null) return emptyBag()
+  const raw = s.getItem(DURABLE_PREFIX + scopedKey(scope, sessionId))
+  if (raw !== null) return parseStrictBag(raw)
+  // Best-effort read fallback for legacy diui:v1: durable entries.
+  const legacyRaw = s.getItem(LEGACY_PREFIX + scope)
+  if (legacyRaw === null) return emptyBag()
+  return parseStrictBag(legacyRaw)
+}
+
+function parseStrictBag(raw: string): Bag {
   const bag = (JSON.parse(raw) as { v?: unknown } | null)?.v
   if (!bag || typeof bag !== 'object' || Array.isArray(bag)) throw new Error('Invalid recovery state')
   return toBag(bag as Record<string, unknown>)
+}
+
+function readEphemeralBag(scope: string, sessionId?: string): Bag | undefined {
+  try {
+    const s = storage()
+    if (!s) return undefined
+    return parseEnvelopeBag(s.getItem(UI_PREFIX + scopedKey(scope, sessionId)))
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -149,37 +252,57 @@ function readPersistentBag(callId: string): Bag {
  * the call's state past {@link MAX_STATE_CHARS} is refused.
  * @returns whether the value was stored in memory; persistence is best-effort.
  */
-export function setUiState(callId: string, key: string, value: unknown, options?: { durable?: boolean }): boolean {
-  return writeUiState(callId, key, value, options?.durable ?? false)
+export function setUiState(callId: string, key: string, value: unknown, options?: { durable?: boolean; sessionId?: string }): boolean {
+  return writeUiState(callId, key, value, options?.durable ?? false, options?.sessionId)
 }
 
 /** Recovery state must reach localStorage before it can authorize an external action. */
-export function setPersistentUiState(callId: string, key: string, value: unknown): boolean {
-  return writeUiState(callId, key, value, true)
+export function setPersistentUiState(callId: string, key: string, value: unknown, sessionId?: string): boolean {
+  return writeUiState(callId, key, value, true, sessionId)
 }
 
-function writeUiState(callId: string, key: string, value: unknown, requirePersistence: boolean): boolean {
+function notifyScope(sKey: string, shared: boolean): void {
+  touch(sKey)
+  for (const l of [...(listeners.get(sKey) ?? [])]) l()
+  if (shared) {
+    touchShared(sKey)
+    for (const l of [...(sharedListeners.get(sKey) ?? [])]) l()
+  }
+}
+
+function writeUiState(callId: string, key: string, value: unknown, requirePersistence: boolean, sessionId?: string): boolean {
   const shared = isSharedKey(key)
   const scope = shared ? rootCallId(callId) : callId
-  let persisted: Bag = {}
+  const sKey = scopedKey(scope, sessionId)
   if (requirePersistence) {
-    try { persisted = readPersistentBag(scope) } catch { return false }
+    let persisted: Bag
+    try { persisted = readPersistentBag(scope, sessionId) } catch { return false }
+    const next = toBag(persisted)
+    define(next, key, value)
+    let json: string
+    try { json = JSON.stringify(next) } catch { return false }
+    if (json.length > MAX_STATE_CHARS) return false
+    if (!persist(DURABLE_PREFIX + sKey, next, UI_PREFIX + sKey)) return false
+    durableMemory.set(sKey, next)
+    const uiBag = readEphemeralBag(scope, sessionId) ?? uiMemory.get(sKey)
+    if (uiBag && Object.hasOwn(uiBag, key)) {
+      const cleaned = toBag(uiBag)
+      delete cleaned[key]
+      uiMemory.set(sKey, cleaned)
+      persist(UI_PREFIX + sKey, cleaned, UI_PREFIX + sKey)
+    }
+    notifyScope(sKey, shared)
+    return true
   }
-  const prev = toBag({ ...persisted, ...load(scope) })
-  const next = toBag(prev)
+  const persisted = readEphemeralBag(scope, sessionId)
+  const next = toBag(persisted ?? loadUi(scope, sessionId))
   define(next, key, value)
   let json: string
   try { json = JSON.stringify(next) } catch { return false }
   if (json.length > MAX_STATE_CHARS) return false
-  if (requirePersistence && !persist(scope, next)) return false
-  memory.set(scope, next)
-  if (!requirePersistence) persist(scope, next)
-  touch(scope)
-  for (const l of [...(listeners.get(scope) ?? [])]) l()
-  if (shared) {
-    touchShared(scope)
-    for (const l of [...(sharedListeners.get(scope) ?? [])]) l()
-  }
+  uiMemory.set(sKey, next)
+  persist(UI_PREFIX + sKey, next)
+  notifyScope(sKey, shared)
   return true
 }
 
@@ -192,12 +315,55 @@ const changedAt = new Map<string, number>()
 let sharedClock = 0
 const sharedChangedAt = new Map<string, number>()
 
-function touch(scope: string): void {
-  changedAt.set(scope, ++clock)
+function touch(sKey: string): void {
+  changedAt.set(sKey, ++clock)
 }
 
-function touchShared(rootScope: string): void {
-  sharedChangedAt.set(rootScope, ++sharedClock)
+function touchShared(rootScopeKey: string): void {
+  sharedChangedAt.set(rootScopeKey, ++sharedClock)
+}
+
+function hasSharedKeys(bag: Bag | undefined): boolean {
+  if (!bag) return false
+  for (const k of Object.keys(bag)) if (isSharedKey(k)) return true
+  return false
+}
+
+function onStorageEvent(event: StorageEvent): void {
+  const s = storage()
+  if (event.storageArea && s && event.storageArea !== s) return
+  if (event.key === null) {
+    const affected = new Set<string>([
+      ...uiMemory.keys(),
+      ...durableMemory.keys(),
+      ...listeners.keys(),
+      ...sharedListeners.keys(),
+    ])
+    uiMemory.clear()
+    durableMemory.clear()
+    for (const sKey of affected) notifyScope(sKey, sharedListeners.has(sKey))
+    return
+  }
+  if (!event.key.startsWith(V2_PREFIX)) return
+  if (event.key.startsWith(UI_PREFIX)) {
+    const sKey = event.key.slice(UI_PREFIX.length)
+    const prev = uiMemory.get(sKey)
+    const next = parseEnvelopeBag(event.newValue) ?? emptyBag()
+    uiMemory.set(sKey, next)
+    notifyScope(sKey, hasSharedKeys(prev) || hasSharedKeys(next) || sharedListeners.has(sKey))
+    return
+  }
+  if (event.key.startsWith(DURABLE_PREFIX)) {
+    const sKey = event.key.slice(DURABLE_PREFIX.length)
+    const prev = durableMemory.get(sKey)
+    const next = parseEnvelopeBag(event.newValue) ?? emptyBag()
+    durableMemory.set(sKey, next)
+    notifyScope(sKey, hasSharedKeys(prev) || hasSharedKeys(next) || sharedListeners.has(sKey))
+  }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', onStorageEvent)
 }
 
 /**
@@ -205,21 +371,25 @@ function touchShared(rootScope: string): void {
  * keys and the shared keys of its root. Subscribing to it re-renders a surface
  * whenever a form field in any block broadcasts a new shared value.
  */
-export function uiStateRevision(callId: string): number {
-  return Math.max(changedAt.get(rootCallId(callId)) ?? 0, changedAt.get(callId) ?? 0)
+export function uiStateRevision(callId: string, sessionId?: string): number {
+  const rootKey = scopedKey(rootCallId(callId), sessionId)
+  const ownKey = scopedKey(callId, sessionId)
+  return Math.max(changedAt.get(rootKey) ?? 0, changedAt.get(ownKey) ?? 0)
 }
 
 /** Revision of shared keys (keys without `:`) under `rootCallId(callId)`. */
-export function sharedUiStateRevision(callId: string): number {
-  return sharedChangedAt.get(rootCallId(callId)) ?? 0
+export function sharedUiStateRevision(callId: string, sessionId?: string): number {
+  return sharedChangedAt.get(scopedKey(rootCallId(callId), sessionId)) ?? 0
 }
 
 /**
  * Shared keys live under the root id, so a listener attached to a block must
  * hear the root's writes (and its own); a root listener hears only itself.
  */
-function subscribe(callId: string, l: () => void): () => void {
-  const ids = callId === rootCallId(callId) ? [callId] : [callId, rootCallId(callId)]
+function subscribe(callId: string, l: () => void, sessionId?: string): () => void {
+  const ownKey = scopedKey(callId, sessionId)
+  const rootKey = scopedKey(rootCallId(callId), sessionId)
+  const ids = ownKey === rootKey ? [ownKey] : [ownKey, rootKey]
   for (const id of ids) {
     let set = listeners.get(id)
     if (!set) listeners.set(id, set = new Set())
@@ -229,12 +399,12 @@ function subscribe(callId: string, l: () => void): () => void {
 }
 
 /** Subscribe only to shared-key writes under `rootCallId(callId)`. */
-function subscribeShared(callId: string, l: () => void): () => void {
-  const root = rootCallId(callId)
-  let set = sharedListeners.get(root)
-  if (!set) sharedListeners.set(root, set = new Set())
+function subscribeShared(callId: string, l: () => void, sessionId?: string): () => void {
+  const rootKey = scopedKey(rootCallId(callId), sessionId)
+  let set = sharedListeners.get(rootKey)
+  if (!set) sharedListeners.set(rootKey, set = new Set())
   set.add(l)
-  return () => { sharedListeners.get(root)?.delete(l) }
+  return () => { sharedListeners.get(rootKey)?.delete(l) }
 }
 
 const noopUnsubscribe = () => {}
@@ -245,6 +415,8 @@ export interface UiStateRevisionOptions {
   sharedOnly?: boolean
   /** When false, registers a no-op subscription and returns 0. */
   enabled?: boolean
+  /** Session identifier isolating storage and revisions across sessions. */
+  sessionId?: string
 }
 
 /** `useUiState`-style subscription to {@link uiStateRevision} or {@link sharedUiStateRevision}. */
@@ -252,15 +424,16 @@ export function useUiStateRevision(callId: string | undefined, options?: UiState
   const id = callId ?? ''
   const enabled = options?.enabled ?? true
   const sharedOnly = options?.sharedOnly ?? false
+  const sessionId = options?.sessionId
   const sub = useCallback(
-    (l: () => void) => (!enabled ? noopUnsubscribe : sharedOnly ? subscribeShared(id, l) : subscribe(id, l)),
-    [id, enabled, sharedOnly],
+    (l: () => void) => (!enabled ? noopUnsubscribe : sharedOnly ? subscribeShared(id, l, sessionId) : subscribe(id, l, sessionId)),
+    [id, enabled, sharedOnly, sessionId],
   )
   const snapshot = !enabled
     ? zeroSnapshot
     : sharedOnly
-      ? () => sharedUiStateRevision(id)
-      : () => uiStateRevision(id)
+      ? () => sharedUiStateRevision(id, sessionId)
+      : () => uiStateRevision(id, sessionId)
   return useSyncExternalStore(sub, snapshot, snapshot)
 }
 
@@ -268,29 +441,29 @@ export function useUiStateRevision(callId: string | undefined, options?: UiState
  * Subscribe to revisions across several call ids (for example, a multi-Choice
  * group spanning composition blocks or separate tool calls in the same turn).
  */
-export function useUiStatesRevision(callIds: readonly string[], enabled = true): number {
+export function useUiStatesRevision(callIds: readonly string[], enabled = true, sessionId?: string): number {
   const key = callIds.join('\0')
   const sub = useCallback(
     (l: () => void) => {
       if (!enabled || callIds.length === 0) return noopUnsubscribe
       const unique = [...new Set(callIds)]
-      const unsubs = unique.map(id => subscribe(id, l))
+      const unsubs = unique.map(id => subscribe(id, l, sessionId))
       return () => { for (const u of unsubs) u() }
     },
     // `key` captures the ordered list; callers may pass a fresh array per render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [key, enabled],
+    [key, enabled, sessionId],
   )
   const snapshot = useCallback(() => {
     if (!enabled || callIds.length === 0) return 0
     let max = 0
     for (const id of callIds) {
-      const r = uiStateRevision(id)
+      const r = uiStateRevision(id, sessionId)
       if (r > max) max = r
     }
     return max
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, enabled])
+  }, [key, enabled, sessionId])
   return useSyncExternalStore(sub, snapshot, snapshot)
 }
 
@@ -298,18 +471,18 @@ export function useUiStatesRevision(callIds: readonly string[], enabled = true):
  * `useState` whose value lives in the call's state bag. With no `callId`
  * (e.g. a test or an anonymous surface) the value lives under the empty id.
  */
-export function useUiState<T>(callId: string | undefined, key: string, initial: T | (() => T)): [T, (next: T | ((prev: T) => T)) => void] {
+export function useUiState<T>(callId: string | undefined, key: string, initial: T | (() => T), sessionId?: string): [T, (next: T | ((prev: T) => T)) => void] {
   const id = callId ?? ''
   const scope = scopeOf(id, key)
-  const sub = useCallback((l: () => void) => subscribe(id, l), [id])
-  const stored = useSyncExternalStore(sub, () => readOwn(load(scope), key), () => readOwn(load(scope), key)) as T | undefined
+  const sub = useCallback((l: () => void) => subscribe(id, l, sessionId), [id, sessionId])
+  const stored = useSyncExternalStore(sub, () => readUiValue(scope, key, sessionId), () => readUiValue(scope, key, sessionId)) as T | undefined
   const value = stored === undefined ? (typeof initial === 'function' ? (initial as () => T)() : initial) : stored
   const set = useCallback((next: T | ((prev: T) => T)) => {
-    const prev = (readOwn(load(scope), key) as T | undefined) ?? (typeof initial === 'function' ? (initial as () => T)() : initial)
-    setUiState(id, key, typeof next === 'function' ? (next as (p: T) => T)(prev) : next)
+    const prev = (readUiValue(scope, key, sessionId) as T | undefined) ?? (typeof initial === 'function' ? (initial as () => T)() : initial)
+    setUiState(id, key, typeof next === 'function' ? (next as (p: T) => T)(prev) : next, { sessionId })
   // `initial` is only a fallback for a missing value; it need not be fresh.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, key, scope])
+  }, [id, key, scope, sessionId])
   return [value, set]
 }
 
@@ -323,7 +496,8 @@ export function onResetUiStateMemory(listener: () => void): () => void {
 
 /** Test hook: forget in-memory state (storage is left alone). */
 export function resetUiStateMemory(): void {
-  memory.clear()
+  uiMemory.clear()
+  durableMemory.clear()
   changedAt.clear()
   sharedChangedAt.clear()
   for (const listener of [...resetListeners]) listener()

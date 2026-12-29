@@ -36,7 +36,7 @@ import { ExportButtons, Table, matchesExpression, type Cell } from './Table.tsx'
 import type { RenderEnv } from './types.ts'
 
 export function Tabs(props: { labels: string[]; children: ReactNode[]; env: RenderEnv; nodeId: string; childIds?: string[] }) {
-  const [active, setActive] = useUiState(props.env.callId, `${props.nodeId}:tab`, 0)
+  const [active, setActive] = useUiState(props.env.callId, `${props.nodeId}:tab`, 0, props.env.sessionId)
   const uid = useId()
   const list = useRef<HTMLDivElement>(null)
   const count = Math.min(props.labels.length, Math.max(1, props.children.length))
@@ -80,6 +80,7 @@ export function Tabs(props: { labels: string[]; children: ReactNode[]; env: Rend
           key={tabGroupId}
           scope="tab"
           storageCallId={props.env.callId ?? ''}
+          sessionId={props.env.sessionId}
           groupNodeId={tabGroupId}
           streaming={props.env.streaming}
           stopped={props.env.stopped}
@@ -96,7 +97,7 @@ export function Tabs(props: { labels: string[]; children: ReactNode[]; env: Rend
 }
 
 export function ActionButton(props: { label: string; prompt: string; variant?: string; sessionTarget?: SessionTarget; env: RenderEnv; nodeId: string }) {
-  const [done, setDone] = useUiState(props.env.callId, `${props.nodeId}:sessionStarted`, false)
+  const [done, setDone] = useUiState(props.env.callId, `${props.nodeId}:sessionStarted`, false, props.env.sessionId)
   const { send, busy, note, isNew } = useSessionSend(props.env, props.nodeId, props.sessionTarget)
   const click = async () => {
     if (isNew && done) return
@@ -145,11 +146,11 @@ export function FollowUpCard({ props, env, nodeId }: { props: Record<string, any
 
 export function Choice({ props, env, nodeId }: { props: ChoiceProps; env: RenderEnv; nodeId: string }) {
   // Numeric selections and launch ids preserve existing id-less Choice cards.
-  const [picked, setPicked] = useUiState<string | number | null>(env.callId, `${nodeId}:picked`, null)
-  const [pickedMulti, setPickedMulti] = useUiState<(string | number)[]>(env.callId, `${nodeId}:pickedMulti`, [])
-  const [done] = useUiState<SessionTarget | null>(env.callId, `${nodeId}:done`, null)
-  const [launchText] = useUiState<string | { text: string; nodeId: string } | undefined>(env.callId, `${nodeId}:launchPrompt`, undefined)
-  const [frozenBatchRef] = useUiState<MemberFrozenBatchRef | null>(env.callId, `${nodeId}:frozenBatch`, null)
+  const [picked, setPicked] = useUiState<string | number | null>(env.callId, `${nodeId}:picked`, null, env.sessionId)
+  const [pickedMulti, setPickedMulti] = useUiState<(string | number)[]>(env.callId, `${nodeId}:pickedMulti`, [], env.sessionId)
+  const [done] = useUiState<SessionTarget | null>(env.callId, `${nodeId}:done`, null, env.sessionId)
+  const [launchText] = useUiState<string | { text: string; nodeId: string } | undefined>(env.callId, `${nodeId}:launchPrompt`, undefined, env.sessionId)
+  const [frozenBatchRef] = useUiState<MemberFrozenBatchRef | null>(env.callId, `${nodeId}:frozenBatch`, null, env.sessionId)
   const registrar = useChoiceRegistrar()
   const group = useChoiceGroup()
   const memberKey = choiceMemberKey(env.callId, nodeId)
@@ -160,14 +161,14 @@ export function Choice({ props, env, nodeId }: { props: ChoiceProps; env: Render
   const rootRef = useRef<HTMLDivElement & HTMLFormElement>(null)
   useLayoutEffect(() => {
     if (!registrar) return
-    registrar.register({ callId: env.callId ?? '', nodeId, props, policy: env.policy }, rootRef.current)
-  }, [registrar, env.callId, nodeId, props, env.policy, grouped])
+    registrar.register({ callId: env.callId ?? '', nodeId, props, sessionId: env.sessionId, policy: env.policy }, rootRef.current)
+  }, [registrar, env.callId, env.sessionId, nodeId, props, env.policy, grouped])
   useLayoutEffect(() => {
     if (!registrar) return
     return () => { registrar.unregister(memberKey) }
   }, [registrar, memberKey])
   const externalFrozen = !grouped && done === null && frozenBatchRef !== null
-    && readMemberFrozenBatch({ callId: env.callId ?? '', nodeId }) !== undefined
+    && readMemberFrozenBatch({ callId: env.callId ?? '', nodeId, sessionId: env.sessionId }) !== undefined
   const {
     isMulti,
     index,
@@ -187,10 +188,10 @@ export function Choice({ props, env, nodeId }: { props: ChoiceProps; env: Render
   const go = async (target: SessionTarget) => {
     if (locked || (!hasValidSelection && !frozen)) return
     const launchKey = `${nodeId}:launchPrompt`
-    const existingLaunch = getUiState<string | { text: string; nodeId: string }>(env.callId ?? '', launchKey)
+    const existingLaunch = getUiState<string | { text: string; nodeId: string }>(env.callId ?? '', launchKey, env.sessionId)
     if (target === 'current' && (
       existingLaunch !== undefined
-      || readMemberFrozenBatch({ callId: env.callId ?? '', nodeId }) !== undefined
+      || readMemberFrozenBatch({ callId: env.callId ?? '', nodeId, sessionId: env.sessionId }) !== undefined
     )) return
     const effectiveTarget: SessionTarget = target === 'new' || existingLaunch !== undefined ? 'new' : 'current'
     if (!beginSoloInFlight(memberKey, effectiveTarget, env.t('bridge.sending'))) return
@@ -200,15 +201,15 @@ export function Choice({ props, env, nodeId }: { props: ChoiceProps; env: Render
         const payload = new BridgeGuard({ policy: env.policy, armDelayMs: 0, minIntervalMs: 0 })
           .admitPrompt((typeof existingLaunch === 'string' ? existingLaunch : existingLaunch?.text) ?? promptPayload)
         const actionId = typeof existingLaunch === 'string' ? nodeId : existingLaunch?.nodeId ?? `${nodeId}#${launchSuffix}`
-        if (!setPersistentUiState(env.callId ?? '', launchKey, { text: payload, nodeId: actionId })) {
+        if (!setPersistentUiState(env.callId ?? '', launchKey, { text: payload, nodeId: actionId }, env.sessionId)) {
           throw new Error(env.t('session.recoveryUnavailable'))
         }
         await env.sendNewSession(payload, actionId)
-        setUiState(env.callId ?? '', `${nodeId}:done`, 'new')
+        setUiState(env.callId ?? '', `${nodeId}:done`, 'new', { sessionId: env.sessionId })
         endSoloInFlight(memberKey, env.t('session.started'))
       } else {
         await env.send(promptPayload)
-        setUiState(env.callId ?? '', `${nodeId}:done`, 'current')
+        setUiState(env.callId ?? '', `${nodeId}:done`, 'current', { sessionId: env.sessionId })
         endSoloInFlight(memberKey, env.t('choice.sent'))
       }
     } catch (err) {
@@ -436,12 +437,12 @@ function SelectFieldInput(props: { common: { id: string; name: string; required?
 
 export function Form({ props, env, nodeId }: { props: Record<string, any>; env: RenderEnv; nodeId: string }) {
   const fields = props.fields as FieldSpec[]
-  const [stored, setValues] = useUiState<Record<string, unknown>>(env.callId, `${nodeId}:values`, () => Object.fromEntries(fields.map(f => [f.name, initialValue(f)])))
+  const [stored, setValues] = useUiState<Record<string, unknown>>(env.callId, `${nodeId}:values`, () => Object.fromEntries(fields.map(f => [f.name, initialValue(f)])), env.sessionId)
   // Fields a patch added start from their defaults; the user's input in the others is kept.
   const values = useMemo(() => ({ ...Object.fromEntries(fields.map(f => [f.name, initialValue(f)])), ...stored }), [fields, stored])
   const { send, busy, note, isNew, frozen } = useSessionSend(env, nodeId, props.sessionTarget, true)
   // Submitted forms stay locked across remounts and reloads.
-  const [done, setDone] = useUiState(env.callId, `${nodeId}:submitted`, false)
+  const [done, setDone] = useUiState(env.callId, `${nodeId}:submitted`, false, env.sessionId)
   const uid = useId()
   // Linkage: a field with `bindKey` — or one a computed formula reads — publishes
   // its value to the shared state pool, so a Progress/Chart/Table anywhere in the
@@ -460,19 +461,19 @@ export function Form({ props, env, nodeId }: { props: Record<string, any>; env: 
   }
   const publishes = (f: FieldSpec) => keysOf(f).length > 0
   const publish = (f: FieldSpec, v: unknown) => {
-    for (const key of keysOf(f)) setUiState(env.callId ?? '', key, v)
+    for (const key of keysOf(f)) setUiState(env.callId ?? '', key, v, { sessionId: env.sessionId })
   }
   useEffect(() => {
     for (const f of fields) {
       for (const key of keysOf(f)) {
         // Seed once: a stored value (an earlier run, or a sibling block) wins.
-        if (getUiState(env.callId ?? '', key) !== undefined) continue
-        setUiState(env.callId ?? '', key, values[f.name])
+        if (getUiState(env.callId ?? '', key, env.sessionId) !== undefined) continue
+        setUiState(env.callId ?? '', key, values[f.name], { sessionId: env.sessionId })
       }
     }
   // The values object changes on every edit; the guard above keeps this a one-time seed.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fields, env.callId, live])
+  }, [fields, env.callId, env.sessionId, live])
   const set = (name: string, v: unknown) => {
     setValues(prev => ({ ...prev, [name]: v }))
     const f = fields.find(x => x.name === name)
@@ -676,7 +677,7 @@ export function BoundData({ kind, props: p, env, nodeId }: { kind: 'Table' | 'Ch
       <label>Sort <select aria-label="Sort dataset" value={entry.view.sortColumn} onChange={e => set({ sortColumn: Number(e.target.value), page: 0 })}><option value={-1}>Original order</option>{columns.map((c, i) => <option key={i} value={i}>{c}</option>)}</select></label>
       <button type="button" onClick={() => set({ descending: !entry.view.descending })}>{entry.view.descending ? 'Descending' : 'Ascending'}</button>
       {p.exportable && <ExportButtons columns={columns} rows={rows} name={p.caption} t={env.t} />}
-      <Table columns={columns} rows={rows.slice(page * size, (page + 1) * size)} caption={p.caption} columnTypes={p.columnTypes} t={env.t} callId={env.callId} nodeId={nodeId} />
+      <Table columns={columns} rows={rows.slice(page * size, (page + 1) * size)} caption={p.caption} columnTypes={p.columnTypes} t={env.t} callId={env.callId} nodeId={nodeId} sessionId={env.sessionId} />
       <button type="button" disabled={page === 0} onClick={() => set({ page: page - 1 })}>Previous</button><span role="status">{page + 1} / {pages} ({rows.length})</span><button type="button" disabled={page + 1 >= pages} onClick={() => set({ page: page + 1 })}>Next</button>
     </div>
   } catch (err) { return <div className="diui-node-error" role="alert">{err instanceof Error ? err.message : String(err)}</div> }

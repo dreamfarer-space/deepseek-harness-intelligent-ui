@@ -254,11 +254,12 @@ export function useComputedContext(
   bindings: ReadonlyMap<string, unknown>,
   specs: readonly (readonly unknown[])[],
   publishedKeys: readonly string[] = EMPTY_KEYS,
+  sessionId?: string,
 ): ComputedContext | undefined {
   const id = callId ?? ''
   const spec = useMemo(() => mergeComputed(specs), [specs])
   const active = spec.length > 0 || publishedKeys.length > 0 || bindings.size > 0
-  const revision = useUiStateRevision(callId, { sharedOnly: true, enabled: active })
+  const revision = useUiStateRevision(callId, { sharedOnly: true, enabled: active, sessionId })
   return useMemo(() => {
     // `revision` is the subscription: a broadcast bumps it and forces this memo
     // to read the new shared values. Recomputing is cheap (compiled formulas
@@ -273,7 +274,7 @@ export function useComputedContext(
     // them own data values instead of hitting Object.prototype.
     const fields = Object.create(null) as Record<string, unknown>
     for (const [key, initial] of bindings) {
-      const stored = getUiState(id, key)
+      const stored = getUiState(id, key, sessionId)
       defineField(fields, key, stored === undefined ? initial : stored)
     }
     const result = evaluateComputed(spec, fields)
@@ -291,5 +292,5 @@ export function useComputedContext(
       for (const name of extractIdentifiers(entry.expr)) if (bindings.has(name)) liveKeys.add(name)
     }
     return { values: result.values, formatted: result.formatted, errors: result.errors, liveKeys }
-  }, [id, bindings, spec, revision, publishedKeys])
+  }, [id, bindings, spec, revision, publishedKeys, sessionId])
 }
