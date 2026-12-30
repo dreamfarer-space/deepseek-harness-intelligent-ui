@@ -60,6 +60,12 @@ function toolEvents(model, name, input, chunk = 40) {
   ev.push({ type: 'content_block_stop', index: 0 }, { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 100 } }, { type: 'message_stop' })
   return ev
 }
+function ptcToolEvents(model, name, input, chunk = 48) {
+  return toolEvents(model, 'run_code', {
+    description: `Invoke ${name}`,
+    code: `console.log((await tools.${name}(${JSON.stringify(input)})).summary);`,
+  }, chunk)
+}
 
 const textOf = content => typeof content === 'string' ? content : (content || []).map(b => b.type === 'text' ? b.text : '').join('')
 // DSH 0.2.2+ appends synthetic "Current runtime context." and "<system-reminder>"
@@ -151,9 +157,13 @@ createServer((req, res) => {
       ...(decision === 'session-task' ? { sessionTask: true, userMessageCount: b.messages.filter(m => m.role === 'user' && !(Array.isArray(m.content) && m.content.some(c => c.type === 'tool_result'))).length } : {}),
     })
     const model = b.model
+    const ptcOnly = tools.includes('run_code') && !tools.includes('ui_render')
+    const uiEvents = (name, input, chunk = 36) => ptcOnly
+      ? ptcToolEvents(model, name, input, Math.max(chunk, 48))
+      : toolEvents(model, name, input, chunk)
     switch (decision) {
-      case 'computed-planner': return sse(res, toolEvents(model, 'ui_render', COMPUTED_PLANNER, 36), 20)
-      case 'slash-inspector': return sse(res, toolEvents(model, 'ui_render', SYSTEM_INSPECTOR, 36), 20)
+      case 'computed-planner': return sse(res, uiEvents('ui_render', COMPUTED_PLANNER, 36), 20)
+      case 'slash-inspector': return sse(res, uiEvents('ui_render', SYSTEM_INSPECTOR, 36), 20)
       case 'ptc-render': return sse(res, toolEvents(model, 'run_code', {
         description: 'Render PTC pipeline monitor card',
         code: `console.log((await tools.ui_render(${JSON.stringify(PTC_CARD)})).summary);`,
@@ -165,17 +175,18 @@ createServer((req, res) => {
           code: `console.log((await tools.ui_patch(${JSON.stringify(ptcPatch(id))})).summary);`,
         }, 48), 15)
       }
-      case 'data-tools': return sse(res, toolEvents(model, 'ui_render', DATA_TOOLS, 36), 20)
-      case 'compose': return sse(res, toolEvents(model, 'ui_compose', COMPOSE, 30), 25)
-      case 'multi-choice': return sse(res, toolEvents(model, 'ui_render', MULTI_CHOICE, 36), 20)
+      case 'data-tools': return sse(res, uiEvents('ui_render', DATA_TOOLS, 36), 20)
+      case 'compose': return sse(res, uiEvents('ui_compose', COMPOSE, 30), 25)
+      case 'multi-choice': return sse(res, uiEvents('ui_render', MULTI_CHOICE, 36), 20)
       case 'compose-patch': {
         const ids = composeIds(b.messages)
-        return ids ? sse(res, toolEvents(model, 'ui_patch', composePatch(ids.blockId), 24), 25) : sse(res, textEvents(model, 'The composition is no longer available.'), 20)
+        return ids ? sse(res, uiEvents('ui_patch', composePatch(ids.blockId), 24), 25) : sse(res, textEvents(model, 'The composition is no longer available.'), 20)
       }
-      case 'session-launch': return sse(res, toolEvents(model, 'ui_render', SESSION_LAUNCH, 36), 20)
+      case 'session-launch': return sse(res, uiEvents('ui_render', SESSION_LAUNCH, 36), 20)
       case 'session-task': return sse(res, textEvents(model, 'Independent Agent started automatically.'), 20)
-      case 'extension': return sse(res, toolEvents(model, 'ui_render', EXTENSION, 36), 30)
+      case 'extension': return sse(res, uiEvents('ui_render', EXTENSION, 36), 30)
       case 'dashboard': {
+        if (ptcOnly) return sse(res, ptcToolEvents(model, 'ui_render', DASHBOARD, 48), 20)
         // Make the partial-tree checkpoint observable even on a busy CI host.
         // Keep the stream open after the first Stat is complete; the browser
         // must still render it before the remaining components arrive.
@@ -195,12 +206,13 @@ createServer((req, res) => {
         const json = /\{[\s\S]*\}/.exec(lastText)
         let values = {}
         try { values = JSON.parse(json ? json[0] : '{}') } catch { /* keep defaults */ }
-        return sse(res, toolEvents(model, 'ui_render', forecast(values), 36), 30)
+        return sse(res, uiEvents('ui_render', forecast(values), 36), 30)
       }
-      case 'patch': return sse(res, toolEvents(model, 'ui_patch', chartPatch(dashboardId(b.messages), false), 24), 30)
-      case 'patch-retry': return sse(res, toolEvents(model, 'ui_patch', chartPatch(dashboardId(b.messages), true), 24), 30)
-      case 'math': return sse(res, toolEvents(model, 'ui_render', MATH, 36), 35)
+      case 'patch': return sse(res, uiEvents('ui_patch', chartPatch(dashboardId(b.messages), false), 24), 30)
+      case 'patch-retry': return sse(res, uiEvents('ui_patch', chartPatch(dashboardId(b.messages), true), 24), 30)
+      case 'math': return sse(res, uiEvents('ui_render', MATH, 36), 35)
       case 'sphere': {
+        if (ptcOnly) return sse(res, ptcToolEvents(model, 'ui_render_widget', SPHERE, 48), 20)
         // Leave the completed HTML visible in preview before the JS arrives.
         const checkpoint = JSON.stringify(SPHERE).indexOf(',"jsFunctions":')
         let streamed = 0
@@ -215,6 +227,7 @@ createServer((req, res) => {
         })
       }
       case 'slow': {
+        if (ptcOnly) return sse(res, ptcToolEvents(model, 'ui_render_widget', SLOW, 48), 20)
         // Hold the stream open once the previewable HTML has arrived so the
         // driver can reliably click Stop before the tool call finishes.
         const checkpoint = JSON.stringify(SLOW).indexOf(',"jsFunctions":')
@@ -230,7 +243,7 @@ createServer((req, res) => {
         })
       }
       case 'explain-sphere': return sse(res, textEvents(model, explainSphere(lastText)), 20)
-      case 'regenerate': return sse(res, toolEvents(model, 'ui_render_widget', SLOW, 80), 15)
+      case 'regenerate': return sse(res, uiEvents('ui_render_widget', SLOW, 80), 15)
       case 'after-tool': return sse(res, textEvents(model, AFTER[lastTool] ?? 'Shown above.'), 20)
       case 'text': return sse(res, textEvents(model, /capital of france/i.test(lastText) ? 'The capital of France is **Paris**.' : 'Received: ' + lastText.slice(0, 160)), 20)
       default: return sse(res, textEvents(model, 'Demo session'), 20)

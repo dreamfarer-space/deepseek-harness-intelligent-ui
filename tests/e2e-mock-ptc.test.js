@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { transformSync } from 'esbuild'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { webDefaultsToPtc } from '../scripts/e2e/dsh-web.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -133,5 +134,63 @@ describe('e2e mock-deepseek PTC run_code snippets', () => {
 
     // Concatenating both scripts in a persistent scope must remain syntactically valid without redeclaration
     expect(() => transformSync(`${renderCall.input.code}\n${patch23.input.code}`, { loader: 'js', format: 'esm' })).not.toThrow()
+  })
+
+  it('wraps UI tool calls in run_code when the host only exposes run_code (DSH 0.4.1+ default Agent Mode)', async () => {
+    const extPtc = await postMessages(port, {
+      model: 'claude-sonnet-4-20250514',
+      tools: [{ name: 'run_code' }],
+      messages: [{ role: 'user', content: 'Show a GitDiffViewer for the code changes' }],
+    })
+    expect(extPtc.toolName).toBe('run_code')
+    assertReplSafeScript(extPtc.input.code)
+    expect(extPtc.input.code).toContain('await tools.ui_render(')
+    expect(extPtc.input.code).toContain('example.git/GitDiffViewer')
+
+    const dashPtc = await postMessages(port, {
+      model: 'claude-sonnet-4-20250514',
+      tools: [{ name: 'run_code' }],
+      messages: [{ role: 'user', content: 'Show me a sales dashboard for this year' }],
+    })
+    expect(dashPtc.toolName).toBe('run_code')
+    assertReplSafeScript(dashPtc.input.code)
+    expect(dashPtc.input.code).toContain('await tools.ui_render(')
+
+    // Standard / Legacy mode still emits direct ui_render for streaming preview checks.
+    const dashDirect = await postMessages(port, {
+      model: 'claude-sonnet-4-20250514',
+      tools: [{ name: 'ui_render' }, { name: 'ui_patch' }],
+      messages: [{ role: 'user', content: 'Show a GitDiffViewer for the code changes' }],
+    })
+    expect(dashDirect.toolName).toBe('ui_render')
+    expect(dashDirect.input.root).toBeTruthy()
+  })
+})
+
+describe('webDefaultsToPtc', () => {
+  it('detects agent-preset-registry defaulting to ptc on DSH 0.4.1+ without affecting older configs', () => {
+    expect(webDefaultsToPtc(`
+- id: session-projection
+  name: '@deepseek-ai/dsh-session-projection'
+- id: agent-preset-registry
+  name: '@deepseek-ai/dsh-agent-preset-registry'
+  disabled: false
+  config:
+    default: ptc
+- id: storage
+  name: '@deepseek-ai/dsh-storage'
+`)).toBe(true)
+
+    expect(webDefaultsToPtc(`
+- id: agent-preset-registry
+  name: '@deepseek-ai/dsh-agent-preset-registry'
+  config:
+    default: standard
+- id: preset-ptc
+  config:
+    default: ptc
+`)).toBe(false)
+
+    expect(webDefaultsToPtc('')).toBe(false)
   })
 })

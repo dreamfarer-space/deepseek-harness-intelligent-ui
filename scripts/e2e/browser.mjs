@@ -621,10 +621,12 @@ async function checkPtcAndPluginManager() {
   })
   if (newChatClicked) await sleep(800)
 
-  // Open the Agent Preset menu on the Hero screen if present (DSH 0.2.1+/0.2.2+).
+  // Open the Agent Preset menu on the Hero screen if present (DSH 0.2.1+/0.2.2+/0.4.1+).
   const presetChip = await page.evaluate(() => {
     const btn = [...document.querySelectorAll('button[aria-haspopup="menu"]')].find(b =>
-      /Standard|标准|PTC|Preset|预设/i.test((b.textContent || '') + ' ' + (b.getAttribute('title') || '')))
+      /Standard|标准|Legacy|传统|PTC|Agent Mode|智能体模式|Session mode|会话模式|Preset|预设/i.test(
+        (b.textContent || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('aria-label') || ''),
+      ))
     if (!btn) return false
     btn.click()
     return true
@@ -633,7 +635,7 @@ async function checkPtcAndPluginManager() {
     await sleep(400)
     const ptcPicked = await page.evaluate(() => {
       const item = [...document.querySelectorAll('[role="menuitem"], [role="option"], button, li')].find(el =>
-        /\bPTC\b|程序化工具调用|Programmatic/i.test(el.textContent || ''))
+        /\bPTC\b|程序化工具调用|Programmatic|Agent Mode|智能体模式/i.test(el.textContent || ''))
       if (!item) return false
       item.click()
       return true
