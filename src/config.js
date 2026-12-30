@@ -18,16 +18,16 @@ export const DEFAULTS = Object.freeze({
   enableCompose: true,
   injectGuidance: true,
   lenientValidation: true,
-  cdnAllowlist: ['https://esm.sh', 'https://cdn.jsdelivr.net', 'https://unpkg.com'],
+  cdnAllowlist: Object.freeze(['https://esm.sh', 'https://cdn.jsdelivr.net', 'https://unpkg.com']),
   allowNetwork: false,
   maxWidgetHeight: 2400,
   maxWidgetBytes: 400000,
   sendPromptMaxChars: 4000,
-  openLinkAllowedOrigins: [],
+  openLinkAllowedOrigins: Object.freeze([]),
   mapTileUrl: '',
   mapTileAttribution: '',
   mapTileMaxZoom: 19,
-  mediaAllowedOrigins: [],
+  mediaAllowedOrigins: Object.freeze([]),
 });
 
 export const Config = Schema.object({
@@ -82,9 +82,70 @@ export const Config = Schema.object({
 });
 
 /**
+ * Clamp a finite numeric value to integer schema bounds, or fall back when
+ * the value is non-numeric or non-finite (`NaN`, `Infinity`, `-Infinity`).
+ * @param {unknown} value
+ * @param {number} fallback
+ * @param {number} min
+ * @param {number} [max]
+ * @returns {number}
+ */
+function normalizeNatural(value, fallback, min, max = Infinity) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+/**
+ * Return `value` if it is a boolean, otherwise `fallback`.
+ * @param {unknown} value
+ * @param {boolean} fallback
+ * @returns {boolean}
+ */
+function normalizeBoolean(value, fallback) {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+/**
+ * Return `value` if it is a string, otherwise `fallback`.
+ * @param {unknown} value
+ * @param {string} fallback
+ * @returns {string}
+ */
+function normalizeString(value, fallback) {
+  return typeof value === 'string' ? value : fallback;
+}
+
+/**
+ * Return a fresh array of valid string entries, or a fresh copy of `fallback`
+ * when `value` is not an array.
+ * @param {unknown} value
+ * @param {readonly string[]} fallback
+ * @returns {string[]}
+ */
+function normalizeStringArray(value, fallback) {
+  if (!Array.isArray(value)) return [...fallback];
+  return value.filter((item) => typeof item === 'string');
+}
+
+/** @type {Record<string, (value: unknown) => unknown>} */
+const VOLATILE_NORMALIZERS = Object.freeze({
+  cdnAllowlist: (value) => normalizeStringArray(value, DEFAULTS.cdnAllowlist),
+  allowNetwork: (value) => normalizeBoolean(value, DEFAULTS.allowNetwork),
+  maxWidgetHeight: (value) => normalizeNatural(value, DEFAULTS.maxWidgetHeight, 200, 8000),
+  maxWidgetBytes: (value) => normalizeNatural(value, DEFAULTS.maxWidgetBytes, 10000),
+  sendPromptMaxChars: (value) => normalizeNatural(value, DEFAULTS.sendPromptMaxChars, 100, 20000),
+  openLinkAllowedOrigins: (value) => normalizeStringArray(value, DEFAULTS.openLinkAllowedOrigins),
+  mapTileUrl: (value) => normalizeString(value, DEFAULTS.mapTileUrl),
+  mapTileAttribution: (value) => normalizeString(value, DEFAULTS.mapTileAttribution),
+  mapTileMaxZoom: (value) => normalizeNatural(value, DEFAULTS.mapTileMaxZoom, 1, 22),
+  mediaAllowedOrigins: (value) => normalizeStringArray(value, DEFAULTS.mediaAllowedOrigins),
+});
+
+/**
  * Normalize raw config onto defaults (tests and direct callers may skip Schemastery).
  * Volatile fields arrive as live `{ get() }` references; each property is a
- * getter so callers always read the current value.
+ * getter so callers always read the current value, coerced and clamped to the
+ * declared `Config` schema bounds.
  * @param {Partial<typeof DEFAULTS> | Record<string, unknown> | undefined} raw
  * @returns {typeof DEFAULTS}
  */
@@ -95,10 +156,12 @@ export function resolveConfig(raw) {
   }
   const config = {};
   for (const key of Object.keys(DEFAULTS)) {
+    const normalize = Object.hasOwn(VOLATILE_NORMALIZERS, key) ? VOLATILE_NORMALIZERS[key] : undefined;
     Object.defineProperty(config, key, {
       enumerable: true,
       get() {
         const value = isVolatileRef(source[key]) ? source[key].get() : source[key];
+        if (normalize) return normalize(value);
         return value === undefined ? DEFAULTS[key] : value;
       },
     });
