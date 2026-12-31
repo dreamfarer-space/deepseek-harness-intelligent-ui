@@ -62,12 +62,16 @@ function DiffFileView(props: { file: DiffFile; diff: ReturnType<typeof fileDiff>
         <span className="diui-diff-del">−{diff.removed}</span>
       </button>
       {open && (
-        <div className="diui-diff-body" role="table" aria-label={file.path}>
+        <div className="diui-diff-body">
           {diff.truncated && <div className="diui-note">{t('diff.tooLarge')}</div>}
           {diff.rows.length === 0 && <div className="diui-empty">{t('diff.noChanges')}</div>}
-          {blocks.map((b, bi) => b.kind === 'skip' && !expanded.includes(bi)
-            ? <button key={bi} type="button" className="diui-diff-skip" onClick={() => setExpanded([...expanded, bi])}>{t('diff.showUnchanged', { count: b.lines.length })}</button>
-            : <div key={bi} role="rowgroup">{b.lines.map((l, li) => <DiffRow key={li} row={l} />)}</div>)}
+          {diff.rows.length > 0 && (
+            <div role="table" aria-label={file.path}>
+              {blocks.map((b, bi) => b.kind === 'skip' && !expanded.includes(bi)
+                ? <div key={bi} role="row"><div role="cell" aria-colspan={2}><button type="button" className="diui-diff-skip" onClick={() => setExpanded([...expanded, bi])}>{t('diff.showUnchanged', { count: b.lines.length })}</button></div></div>
+                : <div key={bi} role="rowgroup">{b.lines.map((l, li) => <DiffRow key={li} row={l} />)}</div>)}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -75,13 +79,13 @@ function DiffFileView(props: { file: DiffFile; diff: ReturnType<typeof fileDiff>
 }
 
 function DiffRow({ row }: { row: Row }) {
-  if (row.op === 'gap') return <div className="diui-diff-gap" role="row">⋯ {row.text}</div>
+  if (row.op === 'gap') return <div className="diui-diff-gap" role="row"><span role="cell" aria-colspan={2}>⋯ {row.text}</span></div>
   return (
     <div className="diui-diff-line" data-op={row.op === ' ' ? undefined : row.op} role="row">
       <span className="diui-diff-no" aria-hidden="true">{row.oldNo ?? ''}</span>
       <span className="diui-diff-no" aria-hidden="true">{row.newNo ?? ''}</span>
-      <span className="diui-diff-sign" aria-label={row.op === '+' ? 'added' : row.op === '-' ? 'removed' : undefined}>{row.op === ' ' ? ' ' : row.op}</span>
-      <code className="diui-diff-text">{row.text}</code>
+      <span className="diui-diff-sign" role="cell" aria-label={row.op === '+' ? 'added' : row.op === '-' ? 'removed' : undefined}>{row.op === ' ' ? ' ' : row.op}</span>
+      <code className="diui-diff-text" role="cell">{row.text}</code>
     </div>
   )
 }
