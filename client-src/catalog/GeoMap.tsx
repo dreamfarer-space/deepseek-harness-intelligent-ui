@@ -5,6 +5,7 @@ import type { Translate } from '../types/dsh.ts'
 import { PALETTE, useLayoutWidth } from './Chart.tsx'
 import { Inline } from './inline.tsx'
 import { worldLand } from './map-land.ts'
+import { estimateTextWidth, truncateToWidth } from './svg-labels.ts'
 
 const TILE = 256
 const MAX_LAT = 85.0511287798
@@ -239,6 +240,45 @@ export function GeoMap(props: GeoMapProps) {
 
   const visible = markers.filter(m => !m.group || !hiddenGroups.has(m.group))
   const showLabels = visible.length <= 15
+  const inBounds = visible.flatMap(m => {
+    const [sx, sy] = toScreen(...project(m.lon, m.lat))
+    if (sx < -20 || sx > W + 20 || sy < -20 || sy > H + 20) return []
+    return [{ m, sx, sy, on: m.id === selectedId }]
+  })
+  const placedLabels = new Map<string, { x: number; y: number; anchor: 'start' | 'end'; text: string }>()
+  {
+    const maxLabelW = Math.min(180, Math.max(60, W * 0.45))
+    const boxes: { left: number; right: number; top: number; bottom: number }[] = []
+    const collides = (a: { left: number; right: number; top: number; bottom: number }) =>
+      boxes.some(b => a.left < b.right + 2 && a.right + 2 > b.left && a.top < b.bottom + 2 && a.bottom + 2 > b.top)
+    // Process selected marker first so its label is always placed and non-selected labels yield to it.
+    const candidates = [
+      ...inBounds.filter(item => item.on),
+      ...(showLabels ? inBounds.filter(item => !item.on) : []),
+    ]
+    for (const item of candidates) {
+      const text = truncateToWidth(item.m.label, maxLabelW, 12)
+      if (!text) continue
+      const lw = estimateTextWidth(text, 12) + 4
+      const top = item.sy - 8
+      const bottom = item.sy + 8
+      const rightCand = { x: item.sx + 10, anchor: 'start' as const, box: { left: item.sx + 8, right: item.sx + 10 + lw, top, bottom } }
+      const leftCand = { x: item.sx - 10, anchor: 'end' as const, box: { left: item.sx - 10 - lw, right: item.sx - 8, top, bottom } }
+      const nearRight = rightCand.box.right > W - 6
+      const order = nearRight ? [leftCand, rightCand] : [rightCand, leftCand]
+      if (item.on) {
+        const chosen = order.find(c => c.box.left >= 2 && c.box.right <= W - 2) ?? order[0]!
+        placedLabels.set(item.m.id, { x: chosen.x, y: item.sy + 4, anchor: chosen.anchor, text })
+        boxes.push(chosen.box)
+      } else {
+        const chosen = order.find(c => c.box.left >= 2 && c.box.right <= W - 2 && !collides(c.box))
+        if (chosen) {
+          placedLabels.set(item.m.id, { x: chosen.x, y: item.sy + 4, anchor: chosen.anchor, text })
+          boxes.push(chosen.box)
+        }
+      }
+    }
+  }
   const metersPerPx = (EARTH_CIRCUMFERENCE * Math.cos(Math.atan(Math.sinh(Math.PI * (1 - 2 * view.y))))) / scale
   const bar = niceDistance(metersPerPx * 96)
   const barPx = bar / metersPerPx
@@ -295,14 +335,12 @@ export function GeoMap(props: GeoMapProps) {
               </g>
             )
           })}
-          {visible.map(m => {
-            const [sx, sy] = toScreen(...project(m.lon, m.lat))
-            if (sx < -20 || sx > W + 20 || sy < -20 || sy > H + 20) return null
-            const on = m.id === selectedId
+          {inBounds.map(({ m, sx, sy, on }) => {
+            const lbl = placedLabels.get(m.id)
             return (
               <g key={m.id} data-marker={m.id} className="diui-map-marker" data-selected={on ? '' : undefined} onClick={() => choose(m)}>
                 <circle cx={sx} cy={sy} r={on ? 8 : 6} style={{ fill: colorOf(m) }} />
-                {(showLabels || on) && <text x={sx + 10} y={sy + 4}>{m.label}</text>}
+                {lbl && <text x={lbl.x} y={lbl.y} textAnchor={lbl.anchor}>{lbl.text}</text>}
                 <title>{m.label}</title>
               </g>
             )

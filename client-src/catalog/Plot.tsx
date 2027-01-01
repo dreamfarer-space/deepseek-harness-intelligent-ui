@@ -1,8 +1,9 @@
-import { useId, useMemo, useState, type PointerEvent } from 'react'
+import { useId, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { compileExpression } from '../../src/catalog/expr.js'
 import { useUiState } from '../state.ts'
 import type { Translate } from '../types/dsh.ts'
-import { formatNumber, niceTicks, PALETTE } from './Chart.tsx'
+import { formatNumber, niceTicks, PALETTE, useLayoutWidth } from './Chart.tsx'
+import { truncateToWidth } from './svg-labels.ts'
 
 export interface PlotParam { name: string; label?: string; min: number; max: number; step?: number; value: number }
 export interface PlotProps {
@@ -18,7 +19,6 @@ export interface PlotProps {
   height?: number
 }
 
-const W = 640
 const PAD = { top: 12, right: 16, bottom: 34, left: 48 }
 const SAMPLES = 480
 
@@ -76,6 +76,8 @@ export function Plot(props: PlotProps & { callId?: string; nodeId: string; t: Tr
   const [values, setValues] = useUiState<Record<string, number>>(props.callId, `${props.nodeId}:params`, defaults)
   const scope = useMemo(() => ({ ...defaults, ...values }), [defaults, values])
   const [hover, setHover] = useState<number | undefined>(undefined)
+  const stage = useRef<HTMLDivElement>(null)
+  const W = useLayoutWidth(stage)
   const uid = useId()
   const names = params.map(p => p.name)
   const compiled = useMemo(() => props.functions.map((f) => {
@@ -90,11 +92,13 @@ export function Plot(props: PlotProps & { callId?: string; nodeId: string; t: Tr
   const auto = autoRange(series.flatMap(s => s.map(p => p.y)))
   const y0 = props.yMin ?? auto[0]
   const y1 = props.yMax ?? auto[1]
+  const padBottom = props.xLabel ? 40 : PAD.bottom
   const iw = W - PAD.left - PAD.right
-  const ih = H - PAD.top - PAD.bottom
+  const ih = H - PAD.top - padBottom
   const sx = (x: number) => PAD.left + ((x - x0) / (x1 - x0)) * iw
   const sy = (y: number) => PAD.top + ih - ((y - y0) / (y1 - y0)) * ih
-  const xt = niceTicks(x0, x1, 8).filter(v => v >= x0 && v <= x1)
+  const xTickCount = W < 380 ? 4 : W < 500 ? 6 : 8
+  const xt = niceTicks(x0, x1, xTickCount).filter(v => v >= x0 && v <= x1)
   const yt = niceTicks(y0, y1, 5).filter(v => v >= y0 && v <= y1)
   const label = (i: number) => props.functions[i]?.label || `y = ${props.functions[i]?.expr ?? ''}`
 
@@ -114,7 +118,7 @@ export function Plot(props: PlotProps & { callId?: string; nodeId: string; t: Tr
   return (
     <figure className="diui-plot">
       {props.title && <figcaption className="diui-chart-title">{props.title}</figcaption>}
-      <div className="diui-plot-stage">
+      <div className="diui-plot-stage" ref={stage}>
         <svg
           className="diui-chart-svg"
           viewBox={`0 0 ${W} ${H}`}
@@ -131,12 +135,22 @@ export function Plot(props: PlotProps & { callId?: string; nodeId: string; t: Tr
           ))}
           {xt.map(v => (
             <g key={`x${v}`}>
-              <line y1={PAD.top} y2={H - PAD.bottom} x1={sx(v)} x2={sx(v)} className={v === 0 ? 'diui-axis-zero' : 'diui-grid'} />
-              <text x={sx(v)} y={H - PAD.bottom + 16} textAnchor="middle" className="diui-tick">{formatNumber(v)}</text>
+              <line y1={PAD.top} y2={H - padBottom} x1={sx(v)} x2={sx(v)} className={v === 0 ? 'diui-axis-zero' : 'diui-grid'} />
+              <text x={sx(v)} y={H - padBottom + 16} textAnchor="middle" className="diui-tick">{formatNumber(v)}</text>
             </g>
           ))}
-          {props.xLabel && <text x={W - PAD.right} y={H - 4} textAnchor="end" className="diui-tick">{props.xLabel}</text>}
-          {props.yLabel && <text x={PAD.left} y={PAD.top - 2} className="diui-tick">{props.yLabel}</text>}
+          {props.xLabel && (
+            <text x={W - PAD.right} y={H - 4} textAnchor="end" className="diui-tick">
+              {truncateToWidth(props.xLabel, Math.max(40, iw), 11)}
+              <title>{props.xLabel}</title>
+            </text>
+          )}
+          {props.yLabel && (
+            <text x={PAD.left} y={PAD.top - 2} className="diui-tick">
+              {truncateToWidth(props.yLabel, Math.max(40, iw), 11)}
+              <title>{props.yLabel}</title>
+            </text>
+          )}
           <clipPath id={`${uid}-clip`}><rect x={PAD.left} y={PAD.top} width={iw} height={ih} /></clipPath>
           <g clipPath={`url(#${uid}-clip)`}>
             {series.map((pts, i) => (
@@ -144,7 +158,7 @@ export function Plot(props: PlotProps & { callId?: string; nodeId: string; t: Tr
             ))}
             {hover !== undefined && (
               <>
-                <line x1={sx(hover)} x2={sx(hover)} y1={PAD.top} y2={H - PAD.bottom} className="diui-crosshair" />
+                <line x1={sx(hover)} x2={sx(hover)} y1={PAD.top} y2={H - padBottom} className="diui-crosshair" />
                 {series.map((_, i) => {
                   const y = at(i, hover)
                   return Number.isFinite(y) && y >= y0 && y <= y1

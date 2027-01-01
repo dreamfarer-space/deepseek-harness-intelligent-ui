@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { formatNumber, niceTicks, PALETTE, useLayoutWidth } from './Chart.tsx'
+import { computeTickStep, estimateTextWidth, truncateToWidth } from './svg-labels.ts'
 
 const W = 640
 const PAD = { top: 12, right: 16, bottom: 44, left: 56 }
@@ -99,8 +100,24 @@ export function Scatter(props: ScatterProps) {
               <text x={sx(t)} y={PAD.top + ih + 16} textAnchor="middle" className="diui-tick">{formatNumber(t)}</text>
             </g>
           ))}
-          {(props.xLabel || props.xUnit) && <text x={PAD.left + iw / 2} y={H - 6} textAnchor="middle" className="diui-axis-label">{[props.xLabel, props.xUnit && `(${props.xUnit})`].filter(Boolean).join(' ')}</text>}
-          {(props.yLabel || props.yUnit) && <text transform={`translate(12 ${PAD.top + ih / 2}) rotate(-90)`} textAnchor="middle" className="diui-axis-label">{[props.yLabel, props.yUnit && `(${props.yUnit})`].filter(Boolean).join(' ')}</text>}
+          {(props.xLabel || props.xUnit) && (() => {
+            const full = [props.xLabel, props.xUnit && `(${props.xUnit})`].filter(Boolean).join(' ')
+            return (
+              <text x={PAD.left + iw / 2} y={H - 6} textAnchor="middle" className="diui-axis-label">
+                {truncateToWidth(full, Math.max(40, iw), 11)}
+                <title>{full}</title>
+              </text>
+            )
+          })()}
+          {(props.yLabel || props.yUnit) && (() => {
+            const full = [props.yLabel, props.yUnit && `(${props.yUnit})`].filter(Boolean).join(' ')
+            return (
+              <text transform={`translate(12 ${PAD.top + ih / 2}) rotate(-90)`} textAnchor="middle" className="diui-axis-label">
+                {truncateToWidth(full, Math.max(40, ih), 11)}
+                <title>{full}</title>
+              </text>
+            )
+          })()}
           {shown.map((p, i) => (
             <circle key={`${p.s}-${p.p}`} cx={sx(p.x)} cy={sy(p.y)} r={i === active ? r + 2.5 : r} fill={PALETTE[p.s % PALETTE.length]} fillOpacity={0.75} stroke={i === active ? 'var(--ui-text)' : 'none'} />
           ))}
@@ -146,6 +163,8 @@ export interface HeatmapProps {
 /** Category × category matrix. A missing cell (null) is drawn hatched and is never confused with 0. */
 export function Heatmap(props: HeatmapProps) {
   const [active, setActive] = useState<{ r: number; c: number } | undefined>(undefined)
+  const stage = useRef<HTMLElement>(null)
+  const containerW = useLayoutWidth(stage, 1600, 240)
   const nx = props.xLabels.length
   const ny = props.yLabels.length
   const nums = props.values.flat().filter(finite)
@@ -159,14 +178,28 @@ export function Heatmap(props: HeatmapProps) {
     const t = hi > lo ? (Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo) : 1
     return { fill: PALETTE[0]!, opacity: 0.08 + 0.92 * t }
   }
-  const labelW = Math.min(150, 10 + Math.max(...props.yLabels.map(l => textWidth(truncate(String(l ?? ''), 18)))))
+  const label = (l: unknown) => String(l ?? '')
+  const maxYLabelW = 136
+  const labelW = Math.min(150, 12 + Math.max(...props.yLabels.map(l => estimateTextWidth(truncateToWidth(label(l), maxYLabelW, 11), 11))))
   const top = 8
   const cell = Math.max(10, Math.min(44, (W - labelW - 8) / nx))
   const rotate = nx > 8
-  const bottom = rotate ? 14 + Math.min(70, Math.max(...props.xLabels.map(l => textWidth(truncate(String(l ?? ''), 12)))) * 0.65) : 26
+  const ROT_RAD = (40 * Math.PI) / 180
+  const ROT_SIN = Math.sin(ROT_RAD)
+  const ROT_COS = Math.cos(ROT_RAD)
+  const maxRawXLabelW = Math.max(...props.xLabels.map(l => estimateTextWidth(truncateToWidth(label(l), 84, 11), 11)))
+  const bottom = rotate ? 14 + Math.min(70, maxRawXLabelW * 0.65) : 26
   // The drawing keeps its natural width: a small matrix is not blown up on wide cards nor shrunk to unreadable text on phones.
   const VW = Math.ceil(labelW + cell * nx + (rotate ? 40 : 8))
   const H = Math.ceil(top + cell * ny + bottom)
+  const renderScale = Math.min(1, containerW / VW)
+  const yStep = computeTickStep(ny, cell * renderScale, 14)
+  const xStep = rotate
+    ? computeTickStep(nx, cell * ROT_SIN * renderScale, 14)
+    : (maxRawXLabelW <= cell - 6 ? 1 : computeTickStep(nx, cell * renderScale, Math.min(maxRawXLabelW + 6, 64)))
+  const maxXLabelW = rotate
+    ? Math.max(22, Math.min(84, (xStep * cell - 4 - 13 * ROT_SIN) / ROT_COS))
+    : Math.max(22, xStep * cell - 6)
   const showValues = props.showValues ?? nx * ny <= 120
   const cur = active && { ...active, v: props.values[active.r]?.[active.c] }
   const key = (e: KeyboardEvent<SVGSVGElement>) => {
@@ -176,10 +209,9 @@ export function Heatmap(props: HeatmapProps) {
     e.preventDefault()
     setActive(a => a ? { r: Math.min(ny - 1, Math.max(0, a.r + d[0]!)), c: Math.min(nx - 1, Math.max(0, a.c + d[1]!)) } : { r: 0, c: 0 })
   }
-  const label = (l: unknown) => String(l ?? '')
   const value = (v: Num) => finite(v) ? `${formatNumber(v)}${props.unit ? ` ${props.unit}` : ''}` : props.noDataText
   return (
-    <figure className="diui-chart">
+    <figure className="diui-chart" ref={stage}>
       {props.title && <figcaption className="diui-chart-title">{props.title}</figcaption>}
       <div className="diui-plot-stage" style={{ maxWidth: VW }}>
         <svg className="diui-chart-svg" viewBox={`0 0 ${VW} ${H}`} role="img" tabIndex={0}
@@ -190,10 +222,26 @@ export function Heatmap(props: HeatmapProps) {
               <line x1="0" y1="0" x2="0" y2="6" stroke="var(--ui-muted)" strokeWidth="1.5" opacity="0.6" />
             </pattern>
           </defs>
-          {props.yLabels.map((l, r) => <text key={`y${r}`} x={labelW - 6} y={top + cell * r + cell / 2} dy="0.32em" textAnchor="end" className="diui-tick">{truncate(label(l), 18)}</text>)}
-          {props.xLabels.map((l, c) => (
-            <text key={`x${c}`} transform={`translate(${labelW + cell * c + cell / 2} ${top + cell * ny + 10}) rotate(${rotate ? 40 : 0})`} textAnchor={rotate ? 'start' : 'middle'} dy="0.7em" className="diui-tick">{truncate(label(l), 12)}</text>
-          ))}
+          {props.yLabels.map((l, r) => {
+            if (r % yStep !== 0) return null
+            const full = label(l)
+            return (
+              <text key={`y${r}`} x={labelW - 6} y={top + cell * r + cell / 2} dy="0.32em" textAnchor="end" className="diui-tick">
+                {truncateToWidth(full, labelW - 10, 11)}
+                <title>{full}</title>
+              </text>
+            )
+          })}
+          {props.xLabels.map((l, c) => {
+            if (c % xStep !== 0) return null
+            const full = label(l)
+            return (
+              <text key={`x${c}`} transform={`translate(${labelW + cell * c + cell / 2} ${top + cell * ny + 10}) rotate(${rotate ? 40 : 0})`} textAnchor={rotate ? 'start' : 'middle'} dy="0.7em" className="diui-tick">
+                {truncateToWidth(full, maxXLabelW, 11)}
+                <title>{full}</title>
+              </text>
+            )
+          })}
           {props.yLabels.map((_, r) => props.xLabels.map((__, c) => {
             const v = props.values[r]?.[c]
             const on = active?.r === r && active.c === c
@@ -227,15 +275,4 @@ export function Heatmap(props: HeatmapProps) {
       </div>
     </figure>
   )
-}
-
-/** Approximate rendered width at 11px: CJK and other wide characters count double. */
-function textWidth(s: string): number {
-  let w = 0
-  for (const ch of s) w += /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/.test(ch) ? 11.5 : 6.6
-  return w
-}
-
-function truncate(s: string, n: number): string {
-  return s.length > n ? `${s.slice(0, n - 1)}…` : s
 }
