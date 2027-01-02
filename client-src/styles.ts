@@ -196,11 +196,12 @@ export const STYLES = `
 .diui-chart{margin:0;min-width:0}
 .diui-chart-title{font-weight:500;font-size:13px;margin-bottom:4px}
 .diui-chart-svg{width:100%;height:auto;display:block}
-.diui-chart-svg text{fill:var(--ui-muted);font-size:11px}
-.diui-chart-svg .diui-axis-label{fill:var(--ui-text);font-size:11px}
+.diui-chart-svg text{fill:var(--ui-muted);font-size:12px;font-variant-numeric:tabular-nums}
+.diui-chart-svg .diui-axis-label{fill:var(--ui-text);font-size:12px}
 .diui-chart-svg .diui-cell-value{fill:var(--ui-text);font-size:10px;pointer-events:none}
 .diui-chart-svg .diui-cell-value[data-strong]{fill:#fff}
-.diui-colorbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:11px;color:var(--ui-muted);margin-top:4px}
+.diui-heatmap-scroll{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch}
+.diui-colorbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:12px;font-variant-numeric:tabular-nums;color:var(--ui-muted);margin-top:4px}
 .diui-colorbar>i{display:inline-block;width:120px;height:8px;border-radius:4px;border:1px solid var(--ui-border)}
 .diui-colorbar-missing{display:inline-flex;align-items:center;gap:4px;margin-left:8px}
 .diui-colorbar-missing b{display:inline-block;width:10px;height:10px;border:1px solid var(--ui-border);background:repeating-linear-gradient(45deg,var(--ui-muted) 0 1.5px,transparent 1.5px 4px);opacity:.7}

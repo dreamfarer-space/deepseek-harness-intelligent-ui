@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactElement, type RefObject } from 'react'
+import { computeTickStep, estimateTextWidth, SVG_LABEL_FONT_SIZE, truncateToWidth } from './svg-labels.ts'
 
 /** Categorical palette readable on light and dark surfaces. */
 export const PALETTE = ['#4d6bfe', '#22a06b', '#f2a33a', '#e5484d', '#8e6cef', '#12a5c4', '#e0569b', '#7fae2e', '#f07a2e', '#6b7a90', '#1aa89a', '#b25fe0']
@@ -19,8 +20,8 @@ export interface ChartProps {
 const MAX_W = 640
 
 /**
- * Lay a drawing out at its container's real width (clamped) so 11px axis text
- * stays 11px on a phone instead of shrinking with a fixed viewBox.
+ * Lay a drawing out at its container's real width (clamped) so 12px axis text
+ * stays 12px on a phone instead of shrinking with a fixed viewBox.
  */
 export function useLayoutWidth(ref: RefObject<HTMLElement | null>, max = MAX_W, min = 280): number {
   const [w, setW] = useState(max)
@@ -114,7 +115,7 @@ export function Chart(props: ChartProps) {
     } else if (props.kind === 'radar') {
       const cx = W / 2
       const cy = H / 2
-      const R = Math.max(20, Math.min((W - 140) / 2, (H - 48) / 2))
+      const R = Math.max(20, Math.min((W - 140) / 2, (H - 56) / 2))
       const a = -Math.PI / 2 + (hover * 2 * Math.PI) / n
       const tx = cx + R * Math.cos(a)
       const ty = cy + R * Math.sin(a)
@@ -181,11 +182,39 @@ function Cartesian(props: ChartProps & { height: number; width: number; n: numbe
   const yMin = ticks[0]!
   const yMax = ticks[ticks.length - 1]!
   const iw = W - PAD.left - PAD.right
-  const ih = H - PAD.top - PAD.bottom
-  const y = (v: number) => PAD.top + ih - ((v - yMin) / (yMax - yMin)) * ih
   const band = iw / n
   const xc = (i: number) => PAD.left + band * i + band / 2
-  const labelEvery = Math.max(1, Math.ceil(n / Math.max(3, Math.floor(iw / 52))))
+  const labelStrings = props.labels.map(l => String(l ?? ''))
+  const maxRawW = labelStrings.reduce((m, s) => Math.max(m, estimateTextWidth(s, SVG_LABEL_FONT_SIZE)), 0)
+  const fitsHorizontal = maxRawW <= band - 8 && band >= 20
+  const rotateX = !fitsHorizontal
+  const ROT_DEG = 35
+  const ROT_RAD = (ROT_DEG * Math.PI) / 180
+  const COS = Math.cos(ROT_RAD)
+  const SIN = Math.sin(ROT_RAD)
+  const labelEvery = rotateX ? computeTickStep(n, band, 44) : 1
+  const slotPitch = labelEvery * band
+  const maxPadBottom = Math.min(Math.max(PAD.bottom, Math.floor(H * 0.42)), 96)
+  const vertBudgetW = (maxPadBottom - 22 - (SVG_LABEL_FONT_SIZE + 1) * COS) / SIN
+  const minRotatedW = Math.min(24, Math.max(SVG_LABEL_FONT_SIZE, vertBudgetW))
+  const maxLabelW = rotateX
+    ? Math.max(
+        minRotatedW,
+        Math.min(
+          105,
+          (slotPitch - 6 - (SVG_LABEL_FONT_SIZE + 2) * SIN) / COS,
+          (PAD.left + band / 2 - 4) / COS,
+          vertBudgetW,
+        ),
+      )
+    : Math.max(16, band - 6)
+  const shownLabels = labelStrings.map((s, i) => (i % labelEvery === 0 ? truncateToWidth(s, maxLabelW, SVG_LABEL_FONT_SIZE) : ''))
+  const maxShownW = shownLabels.reduce((m, s) => (s ? Math.max(m, estimateTextWidth(s, SVG_LABEL_FONT_SIZE)) : m), 0)
+  const padBottom = rotateX
+    ? Math.min(maxPadBottom, Math.max(PAD.bottom, Math.ceil(22 + maxShownW * SIN + (SVG_LABEL_FONT_SIZE + 1) * COS)))
+    : PAD.bottom
+  const ih = H - PAD.top - padBottom
+  const y = (v: number) => PAD.top + ih - ((v - yMin) / (yMax - yMin)) * ih
   const unit = props.unit ? ` ${props.unit}` : ''
   const marks: ReactElement[] = []
 
@@ -279,9 +308,27 @@ function Cartesian(props: ChartProps & { height: number; width: number; n: numbe
           <text x={PAD.left - 6} y={y(t)} dy="0.32em" textAnchor="end" className="diui-tick">{formatNumber(t)}</text>
         </g>
       ))}
-      {props.labels.map((l, i) => i % labelEvery === 0 && (
-        <text key={i} x={xc(i)} y={H - PAD.bottom + 16} textAnchor="middle" className="diui-tick">{truncate(String(l ?? ''), 14)}</text>
-      ))}
+      {props.labels.map((_, i) => {
+        if (i % labelEvery !== 0) return null
+        const full = labelStrings[i]!
+        const text = shownLabels[i]!
+        const lx = xc(i)
+        const ly = H - padBottom + (rotateX ? 14 : 16)
+        return (
+          <text
+            key={i}
+            x={lx}
+            y={ly}
+            dy={rotateX ? '0.71em' : undefined}
+            textAnchor={rotateX ? 'end' : 'middle'}
+            transform={rotateX ? `rotate(-${ROT_DEG} ${lx} ${ly})` : undefined}
+            className="diui-tick"
+          >
+            {text}
+            <title>{full}</title>
+          </text>
+        )
+      })}
       {marks}
     </svg>
   )
@@ -319,6 +366,8 @@ function HBar(props: ChartProps & { height: number; width: number; n: number; co
   const xSpan = xMax - xMin || 1
   const x = (v: number) => PAD_HBAR.left + ((v - xMin) / xSpan) * iw
   const band = ih / n
+  const labelEvery = computeTickStep(n, band, 16)
+  const maxLabelW = Math.max(24, PAD_HBAR.left - 14)
   const groupH = band * 0.72
   const barH = stacked ? groupH : groupH / Math.max(1, series.length)
   const unit = props.unit ? ` ${props.unit}` : ''
@@ -397,9 +446,16 @@ function HBar(props: ChartProps & { height: number; width: number; n: number; co
           <text x={x(t)} y={H - PAD_HBAR.bottom + 16} textAnchor="middle" className="diui-tick">{formatNumber(t)}</text>
         </g>
       ))}
-      {props.labels.map((l, i) => (
-        <text key={i} x={PAD_HBAR.left - 8} y={PAD_HBAR.top + band * i + band / 2} dy="0.32em" textAnchor="end" className="diui-tick">{truncate(String(l ?? ''), 18)}</text>
-      ))}
+      {props.labels.map((l, i) => {
+        if (i % labelEvery !== 0) return null
+        const full = String(l ?? '')
+        return (
+          <text key={i} x={PAD_HBAR.left - 8} y={PAD_HBAR.top + band * i + band / 2} dy="0.32em" textAnchor="end" className="diui-tick">
+            {truncateToWidth(full, maxLabelW, SVG_LABEL_FONT_SIZE)}
+            <title>{full}</title>
+          </text>
+        )
+      })}
       {marks}
     </svg>
   )
@@ -424,7 +480,7 @@ function Radar(props: ChartProps & { height: number; width: number; n: number; c
   const span = maxVal - minVal || 1
   const cx = W / 2
   const cy = H / 2
-  const R = Math.max(20, Math.min((W - 140) / 2, (H - 48) / 2))
+  const R = Math.max(20, Math.min((W - 140) / 2, (H - 56) / 2))
   const unit = props.unit ? ` ${props.unit}` : ''
 
   const ringPoints = (r: number) =>
@@ -494,10 +550,20 @@ function Radar(props: ChartProps & { height: number; width: number; n: number; c
         const ty = cy + (R + 14) * sin
         const anchor = Math.abs(cos) < 0.2 ? 'middle' : cos > 0 ? 'start' : 'end'
         const dy = Math.abs(sin) < 0.2 ? '0.35em' : sin > 0 ? '0.75em' : '0'
+        const full = String(props.labels[i] ?? '')
+        const availW = anchor === 'start'
+          ? W - tx - 4
+          : anchor === 'end'
+            ? tx - 4
+            : Math.min(160, Math.min(tx - 4, W - tx - 4) * 2)
+        const maxLabelW = Math.max(24, Math.floor(availW))
         return (
           <g key={i}>
             <line x1={cx} y1={cy} x2={cx + R * cos} y2={cy + R * sin} className={props.hover === i ? 'diui-axis-zero' : 'diui-grid'} />
-            <text x={tx} y={ty} textAnchor={anchor} dy={dy} className="diui-tick">{truncate(String(props.labels[i] ?? ''), 14)}</text>
+            <text x={tx} y={ty} textAnchor={anchor} dy={dy} className="diui-tick">
+              {truncateToWidth(full, maxLabelW, SVG_LABEL_FONT_SIZE)}
+              <title>{full}</title>
+            </text>
           </g>
         )
       })}
@@ -594,8 +660,4 @@ function PieLegend(props: { labels: ChartProps['labels']; values: ChartSeries['v
       ))}
     </div>
   )
-}
-
-function truncate(s: string, n: number): string {
-  return s.length > n ? `${s.slice(0, n - 1)}…` : s
 }
