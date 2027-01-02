@@ -26,7 +26,7 @@ export const THEME_TOKEN_MAP: ReadonlyArray<readonly [string, readonly string[],
   ['--ui-error', ['--dsw-alias-state-error-primary'], '#c41c1c', '#f25a5a'],
   ['--ui-radius', ['--dsw-radius-sm'], '8px', '8px'],
   ['--ui-font', ['--dsw-font-family', '--ds-font-family-sans'], 'system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif', 'system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif'],
-  ['--ui-mono', ['--ds-font-family-code', '--dsh-font-mono'], 'ui-monospace, SFMono-Regular, Consolas, monospace', 'ui-monospace, SFMono-Regular, Consolas, monospace'],
+  ['--ui-mono', ['--ds-font-family-code', '--dsh-font-mono'], 'ui-monospace, SFMono-Regular, Consolas, "PingFang SC", "Noto Sans SC", monospace', 'ui-monospace, SFMono-Regular, Consolas, "PingFang SC", "Noto Sans SC", monospace'],
 ]
 
 function parseHexRgb(color: string): [number, number, number] | undefined {

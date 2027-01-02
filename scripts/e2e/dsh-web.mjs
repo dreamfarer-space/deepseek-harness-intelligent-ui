@@ -83,6 +83,16 @@ export function installPlugin(spec, dshHome, profile = 'web') {
 }
 
 /**
+ * Whether a `dsh --profile web --dump-config` output sets `agent-preset-registry`
+ * to default to `ptc` (DSH 0.4.1-alpha.1+ Agent Mode default).
+ * @param {string} dump
+ */
+export function webDefaultsToPtc(dump) {
+  const match = /^- id:\s*agent-preset-registry[ \t]*\r?$([\s\S]*?)(?=\r?\n- id:|(?![\s\S]))/m.exec(String(dump || ''))
+  return !!match && /^\s+default:\s*(?:ptc|'ptc'|"ptc")[ \t]*(?:#.*)?\r?$/m.test(match[1])
+}
+
+/**
  * Boot `dsh --profile web` and resolve with the tokenized URL it prints.
  * Without `mockPort` DSH talks to the real DeepSeek API with the caller's
  * DEEPSEEK_API_KEY; `patches` adds loader patch entries (e.g. the model).
