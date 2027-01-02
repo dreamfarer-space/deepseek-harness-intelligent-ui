@@ -729,7 +729,7 @@ export function createHarnessFixtures() {
       quick: false,
       covers: ['Image', 'Video', 'Form', 'Choice'],
       seedStorage: {
-        'diui:v1:fx-error-locked': {
+        'diui:v2:ui:_:fx-error-locked': {
           t: Date.now(),
           v: {
             'lockedForm:submitted': true,

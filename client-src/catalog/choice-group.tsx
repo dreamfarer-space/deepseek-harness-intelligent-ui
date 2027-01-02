@@ -25,7 +25,7 @@
 import { createContext, useContext, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { BridgeGuard, formatChoiceGroupSubmission } from '../bridge.ts'
 import { DEFAULT_POLICY, type WidgetPolicy } from '../policy.ts'
-import { getUiState, onResetUiStateMemory, setPersistentUiState, setUiState, useUiState, useUiStatesRevision } from '../state.ts'
+import { deletePersistentUiState, getPersistentUiState, getUiState, onResetUiStateMemory, setPersistentUiState, setUiState, useUiState, useUiStatesRevision } from '../state.ts'
 import type { Translate } from '../types/dsh.ts'
 
 export type SessionTarget = 'current' | 'new'
@@ -759,15 +759,25 @@ function persistBatches(storageCallId: string, groupNodeId: string, batches: rea
     : setUiState(storageCallId, `${groupNodeId}:batches`, serialized, { sessionId })
 }
 
+function persistBatchesDurableOrFallback(storageCallId: string, groupNodeId: string, batches: readonly StoredBatch[], sessionId?: string): void {
+  if (!persistBatches(storageCallId, groupNodeId, batches, true, sessionId)) {
+    persistBatches(storageCallId, groupNodeId, batches, false, sessionId)
+  }
+}
+
 function persistMemberFrozenRefs(memberKeys: readonly string[], ref: MemberFrozenBatchRef, sessionId?: string): boolean {
   const written: { callId: string; nodeId: string; prev: unknown }[] = []
   for (const memberKey of memberKeys) {
     const parts = splitMemberKey(memberKey)
     if (!parts) continue
     const [callId, nodeId] = parts
-    const prev = getUiState(callId, `${nodeId}:frozenBatch`, sessionId)
+    let prev: unknown
+    try { prev = getPersistentUiState(callId, `${nodeId}:frozenBatch`, sessionId) } catch { prev = undefined }
     if (!setPersistentUiState(callId, `${nodeId}:frozenBatch`, ref, sessionId)) {
-      for (const entry of written) setUiState(entry.callId, `${entry.nodeId}:frozenBatch`, entry.prev ?? null, { sessionId })
+      for (const entry of written) {
+        if (entry.prev === undefined) deletePersistentUiState(entry.callId, `${entry.nodeId}:frozenBatch`, sessionId)
+        else setPersistentUiState(entry.callId, `${entry.nodeId}:frozenBatch`, entry.prev, sessionId)
+      }
       return false
     }
     written.push({ callId, nodeId, prev })
@@ -778,7 +788,7 @@ function persistMemberFrozenRefs(memberKeys: readonly string[], ref: MemberFroze
 function clearMemberFrozenRefs(memberKeys: readonly string[], sessionId?: string): void {
   for (const memberKey of memberKeys) {
     const parts = splitMemberKey(memberKey)
-    if (parts) setUiState(parts[0], `${parts[1]}:frozenBatch`, null, { sessionId })
+    if (parts) deletePersistentUiState(parts[0], `${parts[1]}:frozenBatch`, sessionId)
   }
 }
 
@@ -787,7 +797,7 @@ function markMembersDone(memberKeys: readonly string[], target: SessionTarget, s
     const parts = splitMemberKey(memberKey)
     if (parts) {
       setUiState(parts[0], `${parts[1]}:done`, target, { sessionId })
-      setUiState(parts[0], `${parts[1]}:frozenBatch`, null, { sessionId })
+      deletePersistentUiState(parts[0], `${parts[1]}:frozenBatch`, sessionId)
     }
   }
 }
@@ -838,9 +848,7 @@ function FrozenBatchFooter({
       const current = readStoredBatches(storageCallId, groupNodeId, sessionId)
       // Drop launch payload once completed; keep only membership and completion target.
       const next = current.map(b => b.id === batch.id ? { id: b.id, members: b.members, done: 'new' as const } : b)
-      if (!persistBatches(storageCallId, groupNodeId, next, true, sessionId)) {
-        persistBatches(storageCallId, groupNodeId, next, false, sessionId)
-      }
+      persistBatchesDurableOrFallback(storageCallId, groupNodeId, next, sessionId)
       markMembersDone(batch.members, 'new', sessionId)
       endInFlight(key, t('session.started'))
     } catch (err) {
@@ -969,9 +977,7 @@ function FreshGroupFooter({
         const after = readStoredBatches(storageCallId, groupNodeId, sessionId)
         // Drop launch payload once completed; keep only membership and completion target.
         const completed = after.map(b => b.id === batchId ? { id: b.id, members: b.members, done: 'new' as const } : b)
-        if (!persistBatches(storageCallId, groupNodeId, completed, true, sessionId)) {
-          persistBatches(storageCallId, groupNodeId, completed, false, sessionId)
-        }
+        persistBatchesDurableOrFallback(storageCallId, groupNodeId, completed, sessionId)
         markMembersDone(memberKeys, 'new', sessionId)
         endInFlight(frozenKey, t('session.started'))
       } catch (err) {

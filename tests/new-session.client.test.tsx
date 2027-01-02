@@ -117,7 +117,7 @@ describe('new Agent session adapter', () => {
     const originalSet = Storage.prototype.setItem
     let storageFailed = false
     const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name, value) {
-      const state = name === 'diui:v2:durable:source:ui-1' ? JSON.parse(value).v[key] : undefined
+      const state = name === 'diui:v2:durable:s_source:ui-1' ? JSON.parse(value).v[key] : undefined
       const fail = state && (stage === 'created' ? state.created && !state.requestId
         : stage === 'request' ? !!state.requestId && !state.accepted : state.accepted)
       if (fail && !storageFailed) {
@@ -171,7 +171,7 @@ describe('new Agent session adapter', () => {
     const f = fixture()
     f.openSession.mockRejectedValueOnce(new Error('navigation failed'))
     await expect(f.send('source', TEXT, 'ui-1', 'task')).rejects.toThrow('Prompt accepted')
-    const record = localStorage.getItem('diui:v2:durable:source:ui-1')
+    const record = localStorage.getItem('diui:v2:durable:s_source:ui-1')
     resetUiStateMemory()
     const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('storage blocked') })
     const write = vi.spyOn(Storage.prototype, 'setItem')
@@ -180,7 +180,7 @@ describe('new Agent session adapter', () => {
     expect(f.create).toHaveBeenCalledOnce()
     expect(f.prompt).toHaveBeenCalledOnce()
     read.mockRestore()
-    expect(localStorage.getItem('diui:v2:durable:source:ui-1')).toBe(record)
+    expect(localStorage.getItem('diui:v2:durable:s_source:ui-1')).toBe(record)
     await createNewSessionSender(f.sessions, () => f.services)('source', TEXT, 'ui-1', 'task')
     expect(f.create).toHaveBeenCalledOnce()
     expect(f.prompt).toHaveBeenCalledOnce()
@@ -189,11 +189,11 @@ describe('new Agent session adapter', () => {
 
   it('refuses corrupt persisted recovery data instead of silently starting a different task', async () => {
     const f = fixture()
-    localStorage.setItem('diui:v1:ui-1', '{broken')
+    localStorage.setItem('diui:v2:durable:s_source:ui-1', '{broken')
     await expect(f.send('source', TEXT, 'ui-1', 'task')).rejects.toThrow('Could not read')
     expect(f.create).not.toHaveBeenCalled()
     expect(f.prompt).not.toHaveBeenCalled()
-    expect(localStorage.getItem('diui:v1:ui-1')).toBe('{broken')
+    expect(localStorage.getItem('diui:v2:durable:s_source:ui-1')).toBe('{broken')
   })
 
   it('creates independently in the source workspace, submits, then navigates before release', async () => {

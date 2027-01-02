@@ -1661,6 +1661,9 @@ describe('Multi-Choice groups (Issue #109)', () => {
     expect(storedBatches).toHaveLength(1)
     expect(storedBatches[0]!.done).toBe('new')
     expect(storedBatches[0]!.launch).toBeUndefined()
+    // Member :frozenBatch pointers must be deleted directly from diui:v2:durable: (not masked with null in ui).
+    expect(persistedBag['c1:frozenBatch']).toBeUndefined()
+    expect(persistedBag['c2:frozenBatch']).toBeUndefined()
   })
 
   it('does not block submission when an extension with children:true omits ctx.children', async () => {

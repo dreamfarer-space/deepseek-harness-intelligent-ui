@@ -4,6 +4,18 @@ All notable changes to this project are documented here. Each `## [<version>]` s
 
 ## [Unreleased]
 
+### English
+
+#### Fixed
+
+- Isolated browser `localStorage` UI state by durability (`diui:v2:durable:<session>:<scope>`) and ephemeral interaction (`diui:v2:ui:<session>:<scope>`) with collision-free session segments, key-level multi-tab merge and `storage` event synchronization, bounded `QuotaExceededError` eviction restricted to ephemeral entries, direct durable cleanup for `:frozenBatch` references, prefixed widget keys (`widget:height`, `widget:state`) with session-scoped height caches across `WidgetFrame` and `LibFrame`, and cross-session event filtering in `projectNativeUiEvents` (#157).
+
+### 中文
+
+#### 修复
+
+- 按持久化恢复（`diui:v2:durable:<session>:<scope>`）与易失交互状态（`diui:v2:ui:<session>:<scope>`）及无碰撞会话前缀隔离浏览器 `localStorage` 状态存储，补充多标签页键级合并与 `storage` 事件实时同步、仅淘汰易失记录的有界 `QuotaExceededError` 回收、`:frozenBatch` 持久化键直接清理与回滚、`WidgetFrame` / `LibFrame` 前缀化键名（`widget:height`、`widget:state`）及按会话隔离的高度缓存，并在 `projectNativeUiEvents` 中过滤跨会话事件 (#157).
+
 ## [0.2.20]
 
 ### English

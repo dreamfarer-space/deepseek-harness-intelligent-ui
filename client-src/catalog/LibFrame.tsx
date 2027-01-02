@@ -214,6 +214,7 @@ export function LibFrame(props: {
   loadingText?: string
   pendingText?: string
   surfaceId: string
+  sessionId?: string
   policy: WidgetPolicy
   title: string
 }) {
@@ -236,6 +237,7 @@ export function LibFrame(props: {
       <WidgetFrame
         resourceLibraries={[props.kind === 'math' ? 'katex' : 'mermaid']}
         callId={props.surfaceId}
+        sessionId={props.sessionId}
         mode="final"
         css={payload.css}
         html={payload.html}

@@ -161,12 +161,12 @@ export const BUILTIN_RENDERERS: Readonly<Record<string, BuiltinRenderer>> = Obje
   Math: (p, env, _children, node) => (
     env.streaming
       ? <pre className="diui-code diui-src-preview">{p.tex}</pre>
-      : <LibFrame kind="math" source={p.tex} display={p.display} surfaceId={`${env.callId ?? ''}:${node.id}`} policy={env.policy} title={env.t('lib.math')} pendingText={env.t('lib.pending')} />
+      : <LibFrame kind="math" source={p.tex} display={p.display} surfaceId={`${env.callId ?? ''}:${node.id}`} sessionId={env.sessionId} policy={env.policy} title={env.t('lib.math')} pendingText={env.t('lib.pending')} />
   ),
   Mermaid: (p, env, _children, node) => (
     env.streaming
       ? <pre className="diui-code diui-src-preview">{p.code}</pre>
-      : <LibFrame kind="mermaid" source={p.code} surfaceId={`${env.callId ?? ''}:${node.id}`} policy={env.policy} title={env.t('lib.diagram')} loadingText={env.t('lib.diagramLoading')} pendingText={env.t('lib.pending')} />
+      : <LibFrame kind="mermaid" source={p.code} surfaceId={`${env.callId ?? ''}:${node.id}`} sessionId={env.sessionId} policy={env.policy} title={env.t('lib.diagram')} loadingText={env.t('lib.diagramLoading')} pendingText={env.t('lib.pending')} />
   ),
   Accordion: (p, env, children, node) => <Accordion title={p.title} multiple={p.multiple} items={p.items} env={env} nodeId={node.id}>{children}</Accordion>,
   Steps: (p, env) => <Steps title={p.title} current={p.current} items={p.items} env={env} />,

@@ -84,7 +84,7 @@ function scopeOf(callId: string, key: string): string {
 }
 
 function sessionSegment(sessionId?: string): string {
-  return sessionId ? encodeURIComponent(sessionId) : DEFAULT_SESSION
+  return sessionId ? `s_${encodeURIComponent(sessionId)}` : DEFAULT_SESSION
 }
 
 function scopedKey(scope: string, sessionId?: string): string {
@@ -107,39 +107,30 @@ function parseEnvelopeBag(raw: string | null): Bag | undefined {
   return undefined
 }
 
-function loadUi(scope: string, sessionId?: string): Bag {
+function loadBag(memory: Map<string, Bag>, prefix: string, scope: string, sessionId?: string): Bag {
   const sKey = scopedKey(scope, sessionId)
-  const hit = uiMemory.get(sKey)
+  const hit = memory.get(sKey)
   if (hit) return hit
   let bag: Bag | undefined
   try {
     const s = storage()
     if (s) {
-      bag = parseEnvelopeBag(s.getItem(UI_PREFIX + sKey))
+      bag = parseEnvelopeBag(s.getItem(prefix + sKey))
       // Anonymous surfaces / legacy golden fixtures without sessionId fall back to v1 read.
       if (!bag && !sessionId) bag = parseEnvelopeBag(s.getItem(LEGACY_PREFIX + scope))
     }
   } catch { /* corrupt or unavailable */ }
   const resolved = bag ?? emptyBag()
-  uiMemory.set(sKey, resolved)
+  memory.set(sKey, resolved)
   return resolved
 }
 
+function loadUi(scope: string, sessionId?: string): Bag {
+  return loadBag(uiMemory, UI_PREFIX, scope, sessionId)
+}
+
 function loadDurable(scope: string, sessionId?: string): Bag {
-  const sKey = scopedKey(scope, sessionId)
-  const hit = durableMemory.get(sKey)
-  if (hit) return hit
-  let bag: Bag | undefined
-  try {
-    const s = storage()
-    if (s) {
-      bag = parseEnvelopeBag(s.getItem(DURABLE_PREFIX + sKey))
-      if (!bag && !sessionId) bag = parseEnvelopeBag(s.getItem(LEGACY_PREFIX + scope))
-    }
-  } catch { /* corrupt or unavailable */ }
-  const resolved = bag ?? emptyBag()
-  durableMemory.set(sKey, resolved)
-  return resolved
+  return loadBag(durableMemory, DURABLE_PREFIX, scope, sessionId)
 }
 
 function readUiValue(scope: string, key: string, sessionId?: string): unknown {
@@ -200,14 +191,16 @@ function persist(storageKey: string, bag: Bag, preserveUiKey?: string): boolean 
   }
   if (!written) return false
   // Cleanup failure must not invalidate an otherwise successful recovery write.
-  try { evict(s) } catch { /* retry cleanup on a later write */ }
+  try { evict(s, excludeKey) } catch { /* retry cleanup on a later write */ }
   return true
 }
 
-function evict(s: Storage): void {
-  const keys = listEphemeralEntries(s)
-  if (keys.length <= MAX_ENTRIES) return
-  for (const { key } of keys.slice(0, keys.length - MAX_ENTRIES)) s.removeItem(key)
+function evict(s: Storage, excludeKey?: string): void {
+  const keys = listEphemeralEntries(s, excludeKey)
+  const excludedPresent = Boolean(excludeKey?.startsWith(UI_PREFIX) && s.getItem(excludeKey) !== null)
+  const limit = excludedPresent ? MAX_ENTRIES - 1 : MAX_ENTRIES
+  if (keys.length <= limit) return
+  for (const { key } of keys.slice(0, keys.length - limit)) s.removeItem(key)
 }
 
 /** Read one value of a call's state. */
@@ -215,9 +208,34 @@ export function getUiState<T>(callId: string, key: string, sessionId?: string): 
   return readUiValue(scopeOf(callId, key), key, sessionId) as T | undefined
 }
 
+function isLegacyNewSessionKeyFor(key: string, sessionId: string): boolean {
+  if (!key.startsWith('newSession:')) return false
+  try {
+    const parsed = JSON.parse(key.slice('newSession:'.length)) as unknown
+    return Array.isArray(parsed) && parsed.length >= 1 && parsed[0] === sessionId
+  } catch {
+    return false
+  }
+}
+
+function readLegacyKey(scope: string, key: string): unknown {
+  const s = storage()
+  if (!s) return undefined
+  let raw: string | null
+  try { raw = s.getItem(LEGACY_PREFIX + scope) } catch { return undefined }
+  const legacy = parseEnvelopeBag(raw)
+  return legacy ? readOwn(legacy, key) : undefined
+}
+
 /** Never interpret unavailable or corrupt recovery storage as a missing launch. */
 export function getPersistentUiState<T>(callId: string, key: string, sessionId?: string): T | undefined {
-  return readOwn(readPersistentBag(scopeOf(callId, key), sessionId), key) as T | undefined
+  const scope = scopeOf(callId, key)
+  const bag = readPersistentBag(scope, sessionId)
+  if (Object.hasOwn(bag, key)) return bag[key] as T
+  if (sessionId && isLegacyNewSessionKeyFor(key, sessionId)) {
+    return readLegacyKey(scope, key) as T | undefined
+  }
+  return undefined
 }
 
 function readPersistentBag(scope: string, sessionId?: string): Bag {
@@ -225,10 +243,12 @@ function readPersistentBag(scope: string, sessionId?: string): Bag {
   if (!s) throw new Error('Browser storage is unavailable')
   const raw = s.getItem(DURABLE_PREFIX + scopedKey(scope, sessionId))
   if (raw !== null) return parseStrictBag(raw)
-  // Best-effort read fallback for legacy diui:v1: durable entries.
-  const legacyRaw = s.getItem(LEGACY_PREFIX + scope)
-  if (legacyRaw === null) return emptyBag()
-  return parseStrictBag(legacyRaw)
+  // Restrict legacy diui:v1: bag fallback strictly to anonymous (!sessionId) surfaces.
+  if (!sessionId) {
+    const legacyRaw = s.getItem(LEGACY_PREFIX + scope)
+    if (legacyRaw !== null) return parseStrictBag(legacyRaw)
+  }
+  return emptyBag()
 }
 
 function parseStrictBag(raw: string): Bag {
@@ -261,6 +281,67 @@ export function setPersistentUiState(callId: string, key: string, value: unknown
   return writeUiState(callId, key, value, true, sessionId)
 }
 
+function clearEphemeralShadow(scope: string, sKey: string, key: string, sessionId?: string): void {
+  const uiBag = readEphemeralBag(scope, sessionId) ?? uiMemory.get(sKey)
+  if (!uiBag || !Object.hasOwn(uiBag, key)) return
+  const cleaned = toBag(uiBag)
+  delete cleaned[key]
+  const s = storage()
+  if (Object.keys(cleaned).length === 0) {
+    const hasLegacyFallback = !sessionId && (() => {
+      try { return s?.getItem(LEGACY_PREFIX + scope) !== null } catch { return false }
+    })()
+    if (hasLegacyFallback) {
+      if (persist(UI_PREFIX + sKey, cleaned, UI_PREFIX + sKey)) uiMemory.set(sKey, cleaned)
+      else uiMemory.set(sKey, uiBag)
+      return
+    }
+    let removed = !s
+    if (s) {
+      try {
+        s.removeItem(UI_PREFIX + sKey)
+        removed = s.getItem(UI_PREFIX + sKey) === null
+      } catch { removed = false }
+    }
+    if (removed) uiMemory.delete(sKey)
+    else uiMemory.set(sKey, uiBag)
+    return
+  }
+  if (persist(UI_PREFIX + sKey, cleaned, UI_PREFIX + sKey)) uiMemory.set(sKey, cleaned)
+  else uiMemory.set(sKey, uiBag)
+}
+
+/** Delete one durable recovery key directly from `diui:v2:durable:` (and clear any ephemeral shadow). */
+export function deletePersistentUiState(callId: string, key: string, sessionId?: string): boolean {
+  const shared = isSharedKey(key)
+  const scope = shared ? rootCallId(callId) : callId
+  const sKey = scopedKey(scope, sessionId)
+  let persisted: Bag
+  try { persisted = readPersistentBag(scope, sessionId) } catch { return false }
+  const s = storage()
+  if (!s) return false
+  if (Object.hasOwn(persisted, key)) {
+    const next = toBag(persisted)
+    delete next[key]
+    const hasLegacyFallback = !sessionId && (() => {
+      try { return s.getItem(LEGACY_PREFIX + scope) !== null } catch { return false }
+    })()
+    if (Object.keys(next).length === 0 && !hasLegacyFallback) {
+      try {
+        s.removeItem(DURABLE_PREFIX + sKey)
+        if (s.getItem(DURABLE_PREFIX + sKey) !== null) return false
+      } catch { return false }
+      durableMemory.delete(sKey)
+    } else {
+      if (!persist(DURABLE_PREFIX + sKey, next, UI_PREFIX + sKey)) return false
+      durableMemory.set(sKey, next)
+    }
+  }
+  clearEphemeralShadow(scope, sKey, key, sessionId)
+  notifyScope(sKey, shared)
+  return true
+}
+
 function notifyScope(sKey: string, shared: boolean): void {
   touch(sKey)
   for (const l of [...(listeners.get(sKey) ?? [])]) l()
@@ -284,13 +365,7 @@ function writeUiState(callId: string, key: string, value: unknown, requirePersis
     if (json.length > MAX_STATE_CHARS) return false
     if (!persist(DURABLE_PREFIX + sKey, next, UI_PREFIX + sKey)) return false
     durableMemory.set(sKey, next)
-    const uiBag = readEphemeralBag(scope, sessionId) ?? uiMemory.get(sKey)
-    if (uiBag && Object.hasOwn(uiBag, key)) {
-      const cleaned = toBag(uiBag)
-      delete cleaned[key]
-      uiMemory.set(sKey, cleaned)
-      persist(UI_PREFIX + sKey, cleaned, UI_PREFIX + sKey)
-    }
+    clearEphemeralShadow(scope, sKey, key, sessionId)
     notifyScope(sKey, shared)
     return true
   }
@@ -329,6 +404,18 @@ function hasSharedKeys(bag: Bag | undefined): boolean {
   return false
 }
 
+function applyStorageEventUpdate(memory: Map<string, Bag>, sKey: string, newValue: string | null): void {
+  const prev = memory.get(sKey)
+  let next: Bag | undefined
+  if (newValue === null) {
+    memory.delete(sKey)
+  } else {
+    next = parseEnvelopeBag(newValue) ?? emptyBag()
+    memory.set(sKey, next)
+  }
+  notifyScope(sKey, hasSharedKeys(prev) || hasSharedKeys(next) || sharedListeners.has(sKey))
+}
+
 function onStorageEvent(event: StorageEvent): void {
   const s = storage()
   if (event.storageArea && s && event.storageArea !== s) return
@@ -346,19 +433,11 @@ function onStorageEvent(event: StorageEvent): void {
   }
   if (!event.key.startsWith(V2_PREFIX)) return
   if (event.key.startsWith(UI_PREFIX)) {
-    const sKey = event.key.slice(UI_PREFIX.length)
-    const prev = uiMemory.get(sKey)
-    const next = parseEnvelopeBag(event.newValue) ?? emptyBag()
-    uiMemory.set(sKey, next)
-    notifyScope(sKey, hasSharedKeys(prev) || hasSharedKeys(next) || sharedListeners.has(sKey))
+    applyStorageEventUpdate(uiMemory, event.key.slice(UI_PREFIX.length), event.newValue)
     return
   }
   if (event.key.startsWith(DURABLE_PREFIX)) {
-    const sKey = event.key.slice(DURABLE_PREFIX.length)
-    const prev = durableMemory.get(sKey)
-    const next = parseEnvelopeBag(event.newValue) ?? emptyBag()
-    durableMemory.set(sKey, next)
-    notifyScope(sKey, hasSharedKeys(prev) || hasSharedKeys(next) || sharedListeners.has(sKey))
+    applyStorageEventUpdate(durableMemory, event.key.slice(DURABLE_PREFIX.length), event.newValue)
   }
 }
 
@@ -395,7 +474,13 @@ function subscribe(callId: string, l: () => void, sessionId?: string): () => voi
     if (!set) listeners.set(id, set = new Set())
     set.add(l)
   }
-  return () => { for (const id of ids) listeners.get(id)?.delete(l) }
+  return () => {
+    for (const id of ids) {
+      const set = listeners.get(id)
+      set?.delete(l)
+      if (set && set.size === 0) listeners.delete(id)
+    }
+  }
 }
 
 /** Subscribe only to shared-key writes under `rootCallId(callId)`. */
@@ -404,7 +489,11 @@ function subscribeShared(callId: string, l: () => void, sessionId?: string): () 
   let set = sharedListeners.get(rootKey)
   if (!set) sharedListeners.set(rootKey, set = new Set())
   set.add(l)
-  return () => { sharedListeners.get(rootKey)?.delete(l) }
+  return () => {
+    const current = sharedListeners.get(rootKey)
+    current?.delete(l)
+    if (current && current.size === 0) sharedListeners.delete(rootKey)
+  }
 }
 
 const noopUnsubscribe = () => {}

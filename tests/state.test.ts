@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  deletePersistentUiState,
   getPersistentUiState,
   getUiState,
   MAX_STATE_CHARS,
@@ -83,7 +84,7 @@ describe('ui state store', () => {
 
     // Another tab writes durable recovery state directly to localStorage.
     localStorage.setItem(
-      'diui:v2:durable:s1:ui-1',
+      'diui:v2:durable:s_s1:ui-1',
       JSON.stringify({ t: Date.now(), v: { 'btn:launchPrompt': { text: 'Ship it', nodeId: 'btn' } } }),
     )
 
@@ -93,8 +94,8 @@ describe('ui state store', () => {
     // Durable key written by the other tab is intact in localStorage and readable.
     expect(getPersistentUiState('ui-1', 'btn:launchPrompt', 's1')).toEqual({ text: 'Ship it', nodeId: 'btn' })
     expect(getUiState('ui-1', 'tabs:tab', 's1')).toBe(2)
-    expect(localStorage.getItem('diui:v2:durable:s1:ui-1')).toContain('Ship it')
-    expect(localStorage.getItem('diui:v2:ui:s1:ui-1')).not.toContain('Ship it')
+    expect(localStorage.getItem('diui:v2:durable:s_s1:ui-1')).toContain('Ship it')
+    expect(localStorage.getItem('diui:v2:ui:s_s1:ui-1')).not.toContain('Ship it')
   })
 
   it('merges durable keys at key level so a warm tab preserves sibling durable keys written by another tab', () => {
@@ -103,7 +104,7 @@ describe('ui state store', () => {
 
     // Another tab updates keyA and adds sibling keyB directly in localStorage.
     localStorage.setItem(
-      'diui:v2:durable:s1:ui-1',
+      'diui:v2:durable:s_s1:ui-1',
       JSON.stringify({
         t: Date.now(),
         v: {
@@ -145,10 +146,10 @@ describe('ui state store', () => {
       const sharedRevBefore = observed.at(-1)!.sharedRev
 
       const newValue = JSON.stringify({ t: Date.now(), v: { 'tabs:tab': 3, budget: 42 } })
-      localStorage.setItem('diui:v2:ui:s-sync:ui-sync', newValue)
+      localStorage.setItem('diui:v2:ui:s_s-sync:ui-sync', newValue)
       act(() => {
         window.dispatchEvent(new StorageEvent('storage', {
-          key: 'diui:v2:ui:s-sync:ui-sync',
+          key: 'diui:v2:ui:s_s-sync:ui-sync',
           newValue,
           storageArea: localStorage,
         }))
@@ -171,7 +172,7 @@ describe('ui state store', () => {
     expect(setPersistentUiState('durable-call', 'launch:state', { sessionId: 'child-1', accepted: true }, 's1')).toBe(true)
     for (let i = 0; i < 205; i++) {
       localStorage.setItem(
-        `diui:v2:ui:s1:ephemeral-${i}`,
+        `diui:v2:ui:s_s1:ephemeral-${i}`,
         JSON.stringify({ t: 1000 + i, v: { 'k:v': i } }),
       )
     }
@@ -179,7 +180,7 @@ describe('ui state store', () => {
     const originalSet = Storage.prototype.setItem
     let failedOnce = false
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
-      if (k === 'diui:v2:durable:s1:new-durable' && !failedOnce) {
+      if (k === 'diui:v2:durable:s_s1:new-durable' && !failedOnce) {
         failedOnce = true
         throw new DOMException('Quota exceeded', 'QuotaExceededError')
       }
@@ -189,7 +190,7 @@ describe('ui state store', () => {
     expect(setPersistentUiState('new-durable', 'launch:state', { sessionId: 'child-2', accepted: false }, 's1')).toBe(true)
     expect(failedOnce).toBe(true)
     // Oldest ephemeral entries were evicted, while both durable entries remain intact.
-    expect(localStorage.getItem('diui:v2:ui:s1:ephemeral-0')).toBeNull()
+    expect(localStorage.getItem('diui:v2:ui:s_s1:ephemeral-0')).toBeNull()
     expect(getPersistentUiState('durable-call', 'launch:state', 's1')).toEqual({ sessionId: 'child-1', accepted: true })
     expect(getPersistentUiState('new-durable', 'launch:state', 's1')).toEqual({ sessionId: 'child-2', accepted: false })
   })
@@ -210,5 +211,79 @@ describe('ui state store', () => {
     expect(getUiState('shared-call', 'tabs:tab', 'session-B')).toBe(4)
     expect(getPersistentUiState('shared-call', 'btn:launch', 'session-A')).toEqual({ target: 'A' })
     expect(getPersistentUiState('shared-call', 'btn:launch', 'session-B')).toEqual({ target: 'B' })
+  })
+
+  it('does not leak or promote diui:v1 keys into named sessions and survives corrupt v1 JSON', () => {
+    const keyA = `newSession:${JSON.stringify(['session-A', 'btn'])}`
+    const keyB = `newSession:${JSON.stringify(['session-B', 'btn'])}`
+    localStorage.setItem(
+      'diui:v1:ui-shared',
+      JSON.stringify({
+        t: 100,
+        v: {
+          'tabs:tab': 3,
+          [keyA]: { sessionId: 'child-A', accepted: true },
+          [keyB]: { sessionId: 'child-B', accepted: false },
+        },
+      }),
+    )
+
+    // Targeted v1 read only returns the exact newSession key belonging to session-B.
+    expect(getPersistentUiState('ui-shared', keyB, 'session-B')).toEqual({ sessionId: 'child-B', accepted: false })
+    expect(getPersistentUiState('ui-shared', keyA, 'session-B')).toBeUndefined()
+    expect(getPersistentUiState('ui-shared', 'tabs:tab', 'session-B')).toBeUndefined()
+
+    // Writing a durable key for session-B must NOT promote unrelated v1 keys into session-B's durable bag.
+    expect(setPersistentUiState('ui-shared', 'own:key', { ok: true }, 'session-B')).toBe(true)
+    const rawB = JSON.parse(localStorage.getItem('diui:v2:durable:s_session-B:ui-shared') ?? '{}').v as Record<string, unknown>
+    expect(Object.keys(rawB)).toEqual(['own:key'])
+
+    // Even after session-B has a v2 durable bag, its matching legacy newSession key remains readable for migration.
+    expect(getPersistentUiState('ui-shared', keyB, 'session-B')).toEqual({ sessionId: 'child-B', accepted: false })
+
+    // Corrupt diui:v1 JSON must NOT DoS named sessions.
+    localStorage.setItem('diui:v1:ui-corrupt', '{not-json')
+    expect(getPersistentUiState('ui-corrupt', 'any:key', 'session-B')).toBeUndefined()
+    expect(setPersistentUiState('ui-corrupt', 'any:key', { safe: true }, 'session-B')).toBe(true)
+  })
+
+  it('protects the newly written UI entry during post-write eviction even on identical timestamps', () => {
+    const fixedNow = 1_700_000_000_000
+    vi.spyOn(Date, 'now').mockReturnValue(fixedNow)
+    for (let i = 0; i < 205; i++) {
+      localStorage.setItem(
+        `diui:v2:ui:s_s1:old-${i}`,
+        JSON.stringify({ t: fixedNow, v: { 'k:v': i } }),
+      )
+    }
+    expect(setUiState('fresh-call', 'k:v', 'keep-me', { sessionId: 's1' })).toBe(true)
+    expect(localStorage.getItem('diui:v2:ui:s_s1:fresh-call')).toContain('keep-me')
+    const ephemeralKeys = Object.keys(localStorage).filter(k => k.startsWith('diui:v2:ui:'))
+    expect(ephemeralKeys.length).toBeLessThanOrEqual(200)
+  })
+
+  it('removes empty ephemeral shadow bags and deletes durable keys directly via deletePersistentUiState', () => {
+    expect(setUiState('ui-shadow', 'k:v', 'ephemeral', { sessionId: 's1' })).toBe(true)
+    expect(localStorage.getItem('diui:v2:ui:s_s1:ui-shadow')).not.toBeNull()
+
+    // Durable write clears the single shadowed key and removes the now-empty ephemeral entry.
+    expect(setPersistentUiState('ui-shadow', 'k:v', 'durable', 's1')).toBe(true)
+    expect(localStorage.getItem('diui:v2:ui:s_s1:ui-shadow')).toBeNull()
+    expect(getUiState('ui-shadow', 'k:v', 's1')).toBe('durable')
+
+    // Deleting the last durable key removes the durable entry cleanly.
+    expect(deletePersistentUiState('ui-shadow', 'k:v', 's1')).toBe(true)
+    expect(localStorage.getItem('diui:v2:durable:s_s1:ui-shadow')).toBeNull()
+    resetUiStateMemory()
+    expect(getUiState('ui-shadow', 'k:v', 's1')).toBeUndefined()
+  })
+
+  it('does not collide sessionId "_" with anonymous DEFAULT_SESSION', () => {
+    expect(setUiState('ui-1', 'tabs:tab', 1)).toBe(true)
+    expect(setUiState('ui-1', 'tabs:tab', 2, { sessionId: '_' })).toBe(true)
+    expect(getUiState('ui-1', 'tabs:tab')).toBe(1)
+    expect(getUiState('ui-1', 'tabs:tab', '_')).toBe(2)
+    expect(localStorage.getItem('diui:v2:ui:_:ui-1')).not.toBeNull()
+    expect(localStorage.getItem('diui:v2:ui:s__:ui-1')).not.toBeNull()
   })
 })
