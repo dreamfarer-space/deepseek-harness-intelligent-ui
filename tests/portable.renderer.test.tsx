@@ -478,27 +478,32 @@ describe('portable renderer fail-closed policy enforcement', () => {
       expect(srcDoc).not.toContain('https://esm.sh')
 
       const port = channelFor(frame)
-      await act(async () => {
-        fromFrame(frame, { type: 'rpc', id: 2, method: 'openLink', params: { url: 'https://links.approved.example/docs' } })
-      })
-      expect(openSpy).toHaveBeenCalledWith('https://links.approved.example/docs', '_blank', 'noopener,noreferrer')
-      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-        type: 'rpc-result',
-        id: 2,
-        ok: true,
-        value: { opened: true },
-      }))
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000)
+      try {
+        await act(async () => {
+          fromFrame(frame, { type: 'rpc', id: 2, method: 'openLink', params: { url: 'https://links.approved.example/docs' } })
+        })
+        expect(openSpy).toHaveBeenCalledWith('https://links.approved.example/docs', '_blank', 'noopener,noreferrer')
+        expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+          type: 'rpc-result',
+          id: 2,
+          ok: true,
+          value: { opened: true },
+        }))
 
-      await act(async () => {
-        fromFrame(frame, { type: 'rpc', id: 3, method: 'openLink', params: { url: 'https://unapproved.invalid/docs' } })
-      })
-      expect(openSpy).toHaveBeenCalledTimes(1)
-      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-        type: 'rpc-result',
-        id: 3,
-        ok: false,
-        error: expect.stringMatching(/not an allowed origin/),
-      }))
+        await act(async () => {
+          fromFrame(frame, { type: 'rpc', id: 3, method: 'openLink', params: { url: 'https://unapproved.invalid/docs' } })
+        })
+        expect(openSpy).toHaveBeenCalledTimes(1)
+        expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+          type: 'rpc-result',
+          id: 3,
+          ok: false,
+          error: expect.stringMatching(/not an allowed origin/),
+        }))
+      } finally {
+        nowSpy.mockRestore()
+      }
 
       act(() => renderer.render(imageArtifact('explicit-img', explicitPolicy)))
       const img = host.querySelector<HTMLImageElement>('img')
