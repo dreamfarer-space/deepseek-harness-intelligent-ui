@@ -1,4 +1,5 @@
 import { validateTree } from '../../src/catalog/catalog.js';
+import { DECORATIVE_PROPS, LIMITS } from '../../src/catalog/schema.js';
 import { validateWidget } from '../../src/tools/widget.js';
 import { validateComposition } from '../../src/compose/compose.js';
 
@@ -859,9 +860,8 @@ export function hasFabricatedProse(kind, prose) {
 }
 
 const CATALOG_META_KEYS = new Set([
-  'id', 'type', 'children', 'variant', 'align', 'justify', 'direction', 'orientation',
-  'gap', 'rowGap', 'columnGap', 'wrap', 'padding', 'margin', 'size', 'width', 'height',
-  'compact', 'bordered', 'striped', 'hoverable', 'dashed', 'icon', 'tone', 'trend',
+  ...DECORATIVE_PROPS,
+  'id', 'type', 'children', 'direction', 'wrap', 'width', 'height', 'tone', 'trend',
   'fit', 'aspectRatio', 'columns', 'ordered', 'sortable', 'searchable', 'filterable',
   'exportable', 'pageSize', 'columnTypes', 'stacked', 'expandDepth', 'context',
   'status', 'copyable', 'multiple', 'minSelect', 'maxSelect', 'recommended',
@@ -883,45 +883,45 @@ function scalarToText(v) {
   return '';
 }
 
-function collectRecursivePropLines(value, lines, { depth = 0, maxDepth = 12, preserveAllKeys = false } = {}) {
+function collectRecursivePropLines(
+  value,
+  lines,
+  { depth = 0, maxDepth = LIMITS.jsonDepth, preserveAllKeys = false, seen = new WeakSet(), parentKey = '' } = {},
+) {
   if (depth > maxDepth || value == null) return;
+  const emitLine = (key, text) => {
+    if (!text) return;
+    lines.push(key && (preserveAllKeys || !PROSE_PROP_KEYS.has(key)) ? `${key}: ${text}` : text);
+  };
   const scalar = scalarToText(value);
   if (scalar) {
-    lines.push(scalar);
+    emitLine(parentKey, scalar);
     return;
   }
+  if (typeof value !== 'object') return;
+  if (seen.has(value)) return;
+  seen.add(value);
+
   if (Array.isArray(value)) {
-    const isNumericTuple = value.length >= 2 && value.length <= 4 && value.every(v => typeof v === 'number' && Number.isFinite(v));
-    if (isNumericTuple) {
-      lines.push(value.join(', '));
+    const isPrimitiveArray = value.length > 0 && value.every(v => typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)));
+    if (isPrimitiveArray) {
+      const items = value.map(scalarToText).filter(Boolean);
+      if (items.length) {
+        const sep = items.some(s => /https?:\/\//i.test(s)) ? ' ' : ', ';
+        emitLine(parentKey, items.join(sep));
+      }
       return;
     }
     for (const item of value) {
-      collectRecursivePropLines(item, lines, { depth: depth + 1, maxDepth, preserveAllKeys });
+      collectRecursivePropLines(item, lines, { depth: depth + 1, maxDepth, preserveAllKeys, seen, parentKey });
     }
     return;
   }
-  if (typeof value === 'object') {
-    for (const [k, v] of Object.entries(value)) {
-      if (!preserveAllKeys && CATALOG_META_KEYS.has(k)) continue;
-      if (v == null) continue;
-      const s = scalarToText(v);
-      if (s) {
-        lines.push(!preserveAllKeys && PROSE_PROP_KEYS.has(k) ? s : `${k}: ${s}`);
-      } else if (Array.isArray(v) && v.length > 0 && v.every(x => typeof x === 'string' || (typeof x === 'number' && Number.isFinite(x)))) {
-        const isNumPair = v.every(x => typeof x === 'number');
-        if (isNumPair) {
-          lines.push(preserveAllKeys || !PROSE_PROP_KEYS.has(k) ? `${k}: ${v.join(', ')}` : v.join(', '));
-        } else {
-          for (const item of v) {
-            const itemText = scalarToText(item);
-            if (itemText) lines.push(itemText);
-          }
-        }
-      } else if (typeof v === 'object') {
-        collectRecursivePropLines(v, lines, { depth: depth + 1, maxDepth, preserveAllKeys });
-      }
-    }
+
+  for (const [k, v] of Object.entries(value)) {
+    if (!preserveAllKeys && CATALOG_META_KEYS.has(k)) continue;
+    if (v == null) continue;
+    collectRecursivePropLines(v, lines, { depth: depth + 1, maxDepth, preserveAllKeys, seen, parentKey: k });
   }
 }
 
@@ -930,25 +930,36 @@ function extractTableLines(props, lines) {
   if (caption) lines.push(caption);
   const columns = Array.isArray(props.columns) ? props.columns.map(c => scalarToText(c)) : [];
   const rows = Array.isArray(props.rows) ? props.rows.filter(Array.isArray) : [];
-  const escCell = v => scalarToText(v).replace(/\|/g, ' ');
+  const normCell = v => scalarToText(v).replace(/[\r\n]+/g, ' ').trim();
+  const escCell = v => scalarToText(v).replace(/[|\r\n]+/g, ' ').trim();
   if (columns.length && rows.length) {
-    lines.push(`| ${columns.map(escCell).join(' | ')} |`);
-    lines.push(`| ${columns.map(() => '---').join(' | ')} |`);
+    const colCount = Math.max(columns.length, ...rows.map(r => r.length));
+    const headerCells = Array.from({ length: colCount }, (_, i) => escCell(columns[i]));
+    lines.push(`| ${headerCells.join(' | ')} |`);
+    lines.push(`| ${Array.from({ length: colCount }, () => '---').join(' | ')} |`);
+    const pairedLines = [];
     for (const row of rows) {
-      const cells = columns.map((_, i) => escCell(row[i]));
+      const rowLen = Math.max(columns.length, row.length);
+      const cells = Array.from({ length: rowLen }, (_, i) => escCell(row[i]));
       lines.push(`| ${cells.join(' | ')} |`);
-      const paired = columns
-        .map((col, i) => {
-          const val = scalarToText(row[i]);
-          return col && val ? `${col}: ${val}` : val;
-        })
-        .filter(Boolean);
-      if (paired.length) lines.push(paired.join('; '));
+      const paired = [];
+      for (let i = 0; i < rowLen; i++) {
+        const col = normCell(columns[i]);
+        const val = normCell(row[i]);
+        if (col && val) paired.push(`${col}: ${val}`);
+        else if (val) paired.push(val);
+      }
+      if (paired.length) pairedLines.push(paired.join('; '));
     }
+    lines.push(...pairedLines);
     return;
   }
+  if (columns.length) {
+    const headerCells = columns.map(normCell).filter(Boolean);
+    if (headerCells.length) lines.push(headerCells.join(' '));
+  }
   for (const row of rows) {
-    const cells = row.map(scalarToText).filter(Boolean);
+    const cells = row.map(normCell).filter(Boolean);
     if (cells.length) lines.push(cells.join(' '));
   }
 }
@@ -958,9 +969,10 @@ function extractTableLines(props, lines) {
  * nodes (`view.nodes`) so anti-hallucination checks also inspect component props.
  * Skips pure structural/layout/control metadata keys and caps recursion depth.
  */
-export function extractCatalogPropsText(nodes, { maxDepth = 12 } = {}) {
+export function extractCatalogPropsText(nodes, { maxDepth = LIMITS.jsonDepth } = {}) {
   if (!Array.isArray(nodes) || !nodes.length) return '';
   const lines = [];
+  const seen = new WeakSet();
   for (const node of nodes) {
     const props = node?.props;
     if (!props || typeof props !== 'object') continue;
@@ -978,6 +990,7 @@ export function extractCatalogPropsText(nodes, { maxDepth = 12 } = {}) {
           const hint = scalarToText(item.hint);
           const base = k && v ? `${k}: ${v}` : (k || v);
           if (base) lines.push(hint ? `${base} (${hint})` : base);
+          else if (hint) lines.push(hint);
         }
         break;
       }
@@ -1009,7 +1022,7 @@ export function extractCatalogPropsText(nodes, { maxDepth = 12 } = {}) {
       case 'JsonView': {
         const title = scalarToText(props.title);
         if (title) lines.push(title);
-        collectRecursivePropLines(props.data, lines, { depth: 0, maxDepth, preserveAllKeys: true });
+        collectRecursivePropLines(props.data, lines, { depth: 0, maxDepth, preserveAllKeys: true, seen });
         break;
       }
       case 'Form': {
@@ -1042,7 +1055,7 @@ export function extractCatalogPropsText(nodes, { maxDepth = 12 } = {}) {
         break;
       }
       default:
-        collectRecursivePropLines(props, lines, { depth: 0, maxDepth, preserveAllKeys: false });
+        collectRecursivePropLines(props, lines, { depth: 0, maxDepth, preserveAllKeys: false, seen });
         break;
     }
   }
