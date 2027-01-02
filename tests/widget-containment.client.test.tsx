@@ -335,6 +335,12 @@ describe('widget frame containment', () => {
     const dom = new JSDOM('<button id="go">Go</button>', { runScripts: 'outside-only', url: 'https://example.test' })
     try {
       const posted: unknown[] = []
+      let clickCapture: ((e: any) => void) | undefined
+      const origAdd = dom.window.document.addEventListener.bind(dom.window.document)
+      dom.window.document.addEventListener = ((type: string, listener: any, options?: any) => {
+        if (type === 'click' && options === true && typeof listener === 'function') clickCapture = listener
+        return origAdd(type, listener, options)
+      }) as typeof dom.window.document.addEventListener
       dom.window.ResizeObserver = class { observe() {} disconnect() {} } as any
       dom.window.MessageChannel = class {
         port1 = { postMessage(m: unknown) { posted.push(m) }, addEventListener() {}, start() {}, close() {} }
@@ -343,16 +349,30 @@ describe('widget frame containment', () => {
       dom.window.eval(bootstrap)
       const bridge = (dom.window as any).Bridge
       await expect(bridge.openLink({ url: 'https://example.com/on-mount' })).rejects.toThrow(/user click/)
-      await new Promise<void>(resolve => dom.window.setTimeout(() => {
-        void expect(bridge.openLink('https://example.com/timer')).rejects.toThrow(/user click/).then(() => resolve())
+      await new Promise<void>((resolve, reject) => dom.window.setTimeout(() => {
+        void expect(bridge.openLink('https://example.com/timer')).rejects.toThrow(/user click/).then(() => resolve(), reject)
       }, 0))
+      const button = dom.window.document.querySelector('button')!
       let result: Promise<unknown> | undefined
-      dom.window.document.querySelector('button')!.addEventListener('click', () => {
+      button.addEventListener('click', () => {
         result = bridge.openLink('https://example.com/synthetic-click')
       })
-      dom.window.document.querySelector('button')!.click()
+      button.click()
       await expect(result).rejects.toThrow(/user click/)
       expect(posted.filter((m: any) => m?.type === 'rpc' && m?.method === 'openLink')).toHaveLength(0)
+
+      // Trusted click dispatches the openLink RPC to the host port once, then consumes the click.
+      expect(clickCapture).toBeTypeOf('function')
+      clickCapture!({ isTrusted: true, eventPhase: 2 })
+      void bridge.openLink('https://example.com/trusted-click')
+      expect(posted.filter((m: any) => m?.type === 'rpc' && m?.method === 'openLink')).toEqual([
+        expect.objectContaining({
+          type: 'rpc',
+          method: 'openLink',
+          params: { url: 'https://example.com/trusted-click' },
+        }),
+      ])
+      await expect(bridge.openLink('https://example.com/second-in-same-click')).rejects.toThrow(/user click/)
     } finally { dom.window.close() }
   })
 
