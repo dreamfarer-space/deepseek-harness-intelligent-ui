@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ComposeView, copyText } from '../client-src/compose/ComposeView.tsx'
 import { readComposeBlocks as readBlocks } from '../client-src/compose/blocks.ts'
 import { en } from '../client-src/locales.ts'
-import { resetUiStateMemory } from '../client-src/state.ts'
+import { getUiState, resetUiStateMemory } from '../client-src/state.ts'
 import { uiTurnDefinition } from '../client-src/turn.ts'
 import type { ToolResultNode, ToolViewProps } from '../client-src/types/dsh.ts'
 import { latestUiVersion, resetUiVersions } from '../client-src/versions.ts'
@@ -287,5 +287,71 @@ describe('ComposeView', () => {
     }} />)
     expect(host.querySelector('.diui-compose-salvaged')!.textContent).toContain('Finished block.')
     expect(host.querySelector('.diui-compose-salvaged')!.textContent).not.toContain('Unfinished trailing')
+  })
+
+  it('isolates sibling WidgetFrame heights and states in ui_compose without colliding with Form fields named height or widget', async () => {
+    const composeArgs = JSON.stringify({
+      title: 'Widgets and form',
+      blocks: [
+        {
+          id: 'form-block',
+          type: 'catalog',
+          root: 'f',
+          components: [
+            {
+              id: 'f',
+              type: 'Form',
+              props: {
+                title: 'Dimensions',
+                fields: [
+                  { name: 'height', label: 'Height', type: 'number', default: 180, bindKey: 'height' },
+                  { name: 'widget', label: 'Widget', type: 'text', default: 'alpha', bindKey: 'widget' },
+                ],
+              },
+            },
+          ],
+        },
+        { id: 'w1', type: 'widget', title: 'Widget 1', initialHeight: 200, html: '<p>One</p>' },
+        { id: 'w2', type: 'widget', title: 'Widget 2', initialHeight: 220, html: '<p>Two</p>' },
+      ],
+    })
+    const view = <ComposeView {...base()} sessionId="s-comp" callId="comp-w" phase="result" block={{
+      kind: 'tool-result',
+      callId: 'comp-w',
+      call: { name: 'ui_compose', argsRaw: composeArgs },
+      content: [],
+      isError: false,
+      meta: { ok: true },
+    }} />
+
+    render(view)
+    const frames = [...host.querySelectorAll('iframe')]
+    expect(frames).toHaveLength(2)
+
+    await act(async () => {
+      fromFrame(frames[0]!, { type: 'resize', height: 310 })
+      fromFrame(frames[0]!, { type: 'state', state: { data: { which: 'one' } } })
+      fromFrame(frames[1]!, { type: 'resize', height: 470 })
+      fromFrame(frames[1]!, { type: 'state', state: { data: { which: 'two' } } })
+    })
+
+    // Each sibling widget persists under its own block callId (<root>#<blockId>) with widget:height / widget:state.
+    expect(getUiState('comp-w#w1', 'widget:height', 's-comp')).toBe(310)
+    expect(getUiState('comp-w#w2', 'widget:height', 's-comp')).toBe(470)
+    expect(getUiState('comp-w#w1', 'widget:state', 's-comp')).toEqual({ data: { which: 'one' } })
+    expect(getUiState('comp-w#w2', 'widget:state', 's-comp')).toEqual({ data: { which: 'two' } })
+
+    // Shared Form fields named `height` and `widget` remain intact and uncorrupted.
+    expect(getUiState('comp-w', 'height', 's-comp')).toBe(180)
+    expect(getUiState('comp-w', 'widget', 's-comp')).toBe('alpha')
+
+    // After a reload, each sibling widget restores its own height and state independently.
+    resetUiStateMemory()
+    remount(view)
+    const reloaded = [...host.querySelectorAll('iframe')]
+    expect(reloaded[0]!.style.height).toBe('310px')
+    expect(reloaded[1]!.style.height).toBe('470px')
+    expect(reloaded[0]!.getAttribute('srcdoc')).toContain('"which":"one"')
+    expect(reloaded[1]!.getAttribute('srcdoc')).toContain('"which":"two"')
   })
 })

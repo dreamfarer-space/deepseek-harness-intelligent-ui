@@ -74,7 +74,7 @@ export function RenderView(props: ToolViewProps) {
   // moves a Progress bar, a chart series and a table filter without a round trip.
   const bindings = useMemo(() => collectBindings(tree?.nodes.values() ?? [], tree?.root), [tree])
   const computedSpecs = useMemo(() => [tree?.computed ?? []], [tree])
-  const computed = useComputedContext(props.callId, bindings, computedSpecs)
+  const computed = useComputedContext(props.callId, bindings, computedSpecs, undefined, props.sessionId)
   const block = props.phase === 'result' ? props.block : undefined
   const stopped = !!block && (interrupted(block) || block.isError)
   const policy = useMemo(
@@ -137,6 +137,7 @@ export function RenderView(props: ToolViewProps) {
             <ChoiceGroup
               scope="surface"
               storageCallId={props.callId ?? ''}
+              sessionId={props.sessionId}
               streaming={env.streaming}
               stopped={stopped}
               t={t}

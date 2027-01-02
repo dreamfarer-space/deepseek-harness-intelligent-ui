@@ -25,6 +25,7 @@ export interface GeoMapProps {
   basemap?: 'auto' | 'outline'
   tiles: MapTiles | null
   callId?: string
+  sessionId?: string
   nodeId: string
   t: Translate
 }
@@ -96,7 +97,7 @@ export function GeoMap(props: GeoMapProps) {
   const groups = useMemo(() => [...new Set(markers.map(m => m.group).filter((g): g is string => !!g))], [markers])
   const colorOf = (m: MapMarker) => m.group ? PALETTE[groups.indexOf(m.group) % PALETTE.length]! : PALETTE[0]!
   const [hiddenGroups, setHiddenGroups] = useState<ReadonlySet<string>>(new Set())
-  const [selectedId, setSelected] = useUiState<string>(props.callId, `map:${props.nodeId}:selected`, props.selected ?? '')
+  const [selectedId, setSelected] = useUiState<string>(props.callId, `map:${props.nodeId}:selected`, props.selected ?? '', props.sessionId)
   const selected = markers.find(m => m.id === selectedId)
 
   const fit = (): View => {
@@ -115,7 +116,7 @@ export function GeoMap(props: GeoMapProps) {
     const auto = x1 - x0 < 1e-7 && y1 - y0 < 1e-7 ? (useTiles ? 13 : 5) : fitZoom
     return { x: wrap((x0 + x1) / 2), y: (y0 + y1) / 2, z: clamp(props.zoom ?? auto, minZoom, maxZoom) }
   }
-  const [stored, setStored] = useUiState<View | null>(props.callId, `map:${props.nodeId}:view`, null)
+  const [stored, setStored] = useUiState<View | null>(props.callId, `map:${props.nodeId}:view`, null, props.sessionId)
   const [live, setLive] = useState<View | null>(null)
   const raw = live ?? stored ?? fit()
   const z = clamp(raw.z, minZoom, maxZoom)

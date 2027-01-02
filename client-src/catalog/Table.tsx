@@ -97,6 +97,7 @@ export interface TableProps {
   filterValue?: string
   t: Translate
   callId?: string
+  sessionId?: string
   nodeId: string
 }
 
@@ -156,11 +157,11 @@ function cleanText(text: string): string {
 export function Table(props: TableProps) {
   const { t, columns } = props
   const key = (k: string) => `${props.nodeId}:${k}`
-  const [stored, setSort] = useUiState<{ col: number; dir: 1 | -1 } | null>(props.callId, key('sort'), null)
-  const [search, setSearch] = useUiState(props.callId, key('search'), '')
-  const [filters, setFilters] = useUiState<Record<string, Filter>>(props.callId, key('filters'), {})
-  const [showFilters, setShowFilters] = useUiState(props.callId, key('showFilters'), false)
-  const [page, setPage] = useUiState(props.callId, key('page'), 0)
+  const [stored, setSort] = useUiState<{ col: number; dir: 1 | -1 } | null>(props.callId, key('sort'), null, props.sessionId)
+  const [search, setSearch] = useUiState(props.callId, key('search'), '', props.sessionId)
+  const [filters, setFilters] = useUiState<Record<string, Filter>>(props.callId, key('filters'), {}, props.sessionId)
+  const [showFilters, setShowFilters] = useUiState(props.callId, key('showFilters'), false, props.sessionId)
+  const [page, setPage] = useUiState(props.callId, key('page'), 0, props.sessionId)
   const uid = useId()
   // A patch may drop columns; a sort on a column that no longer exists is void.
   const sort = stored && stored.col < columns.length ? stored : null

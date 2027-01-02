@@ -1656,11 +1656,14 @@ describe('Multi-Choice groups (Issue #109)', () => {
     await act(async () => { resolveRetry() })
     expect(host.querySelector('[data-batch-state=frozen]')).toBeNull()
     expect(submitButton().disabled).toBe(true)
-    const persistedBag = JSON.parse(localStorage.getItem('diui:v1:tab-frozen') ?? '{}').v as Record<string, unknown>
+    const persistedBag = JSON.parse(localStorage.getItem('diui:v2:durable:_:tab-frozen') ?? '{}').v as Record<string, unknown>
     const storedBatches = persistedBag['tabs:tabs:panel:panel1:$choiceGroup:batches'] as Array<Record<string, unknown>>
     expect(storedBatches).toHaveLength(1)
     expect(storedBatches[0]!.done).toBe('new')
     expect(storedBatches[0]!.launch).toBeUndefined()
+    // Member :frozenBatch pointers must be deleted directly from diui:v2:durable: (not masked with null in ui).
+    expect(persistedBag['c1:frozenBatch']).toBeUndefined()
+    expect(persistedBag['c2:frozenBatch']).toBeUndefined()
   })
 
   it('does not block submission when an extension with children:true omits ctx.children', async () => {
@@ -1905,7 +1908,7 @@ describe('Multi-Choice groups (Issue #109)', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => now)
 
     // Seed shared composition field `budget = 42` under root callId `comp-scope`.
-    setUiState('comp-scope', 'budget', 42)
+    setUiState('comp-scope', 'budget', 42, { sessionId: 's1' })
 
     const patchedChoiceUi = {
       uiId: 'comp-scope#b2',
@@ -1939,7 +1942,7 @@ describe('Multi-Choice groups (Issue #109)', () => {
     expect(host.querySelector('.diui-choice-group-progress')!.textContent).toBe('0 / 2 answered')
 
     // Dynamically edit shared field `budget` from 42 -> 99 before submitting.
-    act(() => { setUiState('comp-scope', 'budget', 99) })
+    act(() => { setUiState('comp-scope', 'budget', 99, { sessionId: 's1' }) })
     expect(host.textContent).toContain('Confirm 99?')
 
     act(() => host.querySelector<HTMLInputElement>('input[value=confirm]')!.click())

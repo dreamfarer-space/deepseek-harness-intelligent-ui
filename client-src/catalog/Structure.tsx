@@ -27,7 +27,7 @@ export function Accordion(props: { title?: string; multiple?: boolean; items: Ac
   const keyOf = (it: AccordionItemSpec, i: number) => it.id ?? String(i)
   const defaults = items.flatMap((it, i) => (it.defaultOpen ? [keyOf(it, i)] : []))
   // A single-open accordion cannot honour several `defaultOpen` items: keep the first.
-  const [open, setOpen] = useUiState<string[]>(env.callId, `${props.nodeId}:open`, props.multiple ? defaults : defaults.slice(0, 1))
+  const [open, setOpen] = useUiState<string[]>(env.callId, `${props.nodeId}:open`, props.multiple ? defaults : defaults.slice(0, 1), env.sessionId)
   const uid = useId()
   const box = useRef<HTMLDivElement>(null)
   const openKeys = Array.isArray(open) ? open : []
@@ -161,7 +161,7 @@ interface FollowUpItem {
 /** Suggested next questions; each send is acknowledged and remembered. */
 export function FollowUp(props: { title?: string; items: FollowUpItem[]; env: RenderEnv; nodeId: string; onSendItem: (item: FollowUpItem, index: number) => Promise<boolean>; busy: boolean; note?: string }) {
   const { env } = props
-  const [sent, setSent] = useUiState<string[]>(env.callId, `${props.nodeId}:sent`, [])
+  const [sent, setSent] = useUiState<string[]>(env.callId, `${props.nodeId}:sent`, [], env.sessionId)
   const sentKeys = Array.isArray(sent) ? sent : []
   const frozen = props.busy || env.streaming || !!env.stopped
   const send = async (it: FollowUpItem, i: number, key: string) => {
@@ -233,18 +233,18 @@ export function Segmented(props: { label?: string; title?: string; bindKey?: str
   const initialVal: SegValue | undefined = props.defaultValue !== undefined && options.some(o => o.value === props.defaultValue)
     ? (props.defaultValue as SegValue)
     : options[0]?.value
-  const [local, setLocal] = useUiState<SegValue | undefined>(env.callId, `${props.nodeId}:value`, initialVal)
+  const [local, setLocal] = useUiState<SegValue | undefined>(env.callId, `${props.nodeId}:value`, initialVal, env.sessionId)
   // A second subscription keeps the shared key live when a sibling block writes it.
-  const [shared, setShared] = useUiState<SegValue | undefined>(env.callId, bind ?? `${props.nodeId}:unbound`, initialVal)
+  const [shared, setShared] = useUiState<SegValue | undefined>(env.callId, bind ?? `${props.nodeId}:unbound`, initialVal, env.sessionId)
   const track = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!bind) return
-    const current = getUiState(env.callId ?? '', bind)
+    const current = getUiState(env.callId ?? '', bind, env.sessionId)
     // Seed once or resynchronize if a patch removed the previously selected option.
     if (current !== undefined && options.some(o => o.value === current)) return
-    setUiState(env.callId ?? '', bind, initialVal)
+    setUiState(env.callId ?? '', bind, initialVal, { sessionId: env.sessionId })
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bind, env.callId, options, initialVal])
+  }, [bind, env.callId, env.sessionId, options, initialVal])
   const raw = bind ? shared : local
   // A patch can drop the selected option: fall back to the declared initial value.
   const selected = options.some(o => o.value === raw) ? raw : initialVal

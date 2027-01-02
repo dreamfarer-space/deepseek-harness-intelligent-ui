@@ -21,13 +21,14 @@ export interface PortableWidgetPolicy {
 export interface NativeUiEventRecord {
   seq: number;
   type: string;
+  sessionId?: string;
   surfaceOp?: string;
   data?: unknown;
 }
 
 export type NativeUiEventInput =
   | NativeUiEventRecord
-  | { event?: NativeUiEventRecord | null };
+  | { sessionId?: string; event?: NativeUiEventRecord | null };
 
 export interface NativeUiProjectionScope {
   hostId: string;

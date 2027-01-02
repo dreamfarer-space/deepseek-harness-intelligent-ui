@@ -19,7 +19,7 @@ export function createNewSessionSender(
   const pending = new Map<string, Promise<void>>()
   return (sourceId: string, text: string, uiId: string, nodeId: string): Promise<void> => {
     const key = `newSession:${JSON.stringify([sourceId, nodeId])}`
-    const lock = JSON.stringify([uiId, key])
+    const lock = JSON.stringify([sourceId, uiId, key])
     const running = pending.get(lock)
     if (running) return running
     const launch = async () => {
@@ -29,10 +29,10 @@ export function createNewSessionSender(
         throw new Error('This DSH host does not support creating and opening Agent sessions')
       }
       let state: Launch | undefined
-      try { state = getPersistentUiState<Launch>(uiId, key) }
+      try { state = getPersistentUiState<Launch>(uiId, key, sourceId) }
       catch { throw new Error('Could not read the new session recovery state; check browser storage and retry') }
       const save = () => {
-        if (!setPersistentUiState(uiId, key, { ...state })) throw new Error('Could not persist the new session recovery state; check browser storage and retry')
+        if (!setPersistentUiState(uiId, key, { ...state }, sourceId)) throw new Error('Could not persist the new session recovery state; check browser storage and retry')
       }
       if (!state) {
         const snapshot = workspaces?.list?.getSnapshot()

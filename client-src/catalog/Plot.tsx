@@ -70,10 +70,10 @@ export function plotPath(pts: readonly { x: number; y: number }[], sx: (x: numbe
   return d
 }
 
-export function Plot(props: PlotProps & { callId?: string; nodeId: string; t: Translate }) {
+export function Plot(props: PlotProps & { callId?: string; nodeId: string; sessionId?: string; t: Translate }) {
   const params = props.params ?? []
   const defaults = useMemo(() => Object.fromEntries(params.map(p => [p.name, p.value])), [params])
-  const [values, setValues] = useUiState<Record<string, number>>(props.callId, `${props.nodeId}:params`, defaults)
+  const [values, setValues] = useUiState<Record<string, number>>(props.callId, `${props.nodeId}:params`, defaults, props.sessionId)
   const scope = useMemo(() => ({ ...defaults, ...values }), [defaults, values])
   const [hover, setHover] = useState<number | undefined>(undefined)
   const uid = useId()

@@ -138,7 +138,7 @@ export function ComposeView(props: ToolViewProps) {
     for (const key of live.published) if (!out.has(key)) out.set(key, undefined)
     return out
   }, [bindings, live])
-  const computed = useComputedContext(props.callId, shared, computedSpecs)
+  const computed = useComputedContext(props.callId, shared, computedSpecs, undefined, props.sessionId)
   const policy = useMemo(
     () => props.phase === 'result' ? (stopped ? CLOSED_POLICY : policyFromMeta(block?.meta)) : PENDING_POLICY,
     [props.phase, stopped, block?.meta],
@@ -227,6 +227,7 @@ export function ComposeView(props: ToolViewProps) {
             <ChoiceGroup
               scope="surface"
               storageCallId={props.callId ?? ''}
+              sessionId={props.sessionId}
               streaming={env.streaming}
               stopped={stopped}
               t={t}
