@@ -4,6 +4,7 @@
  * never a blocking tool wait), with guards against runaway generated code.
  */
 import type { WidgetPolicy } from './policy.ts'
+import { parseHttpsUrl } from './url.ts'
 
 /** Sends one user message into the session; resolves when the Host accepted it. */
 export type PromptSink = (text: string) => Promise<void>
@@ -29,6 +30,7 @@ export class BridgeError extends Error {
 export class BridgeGuard {
   private readonly armedAt: number
   private lastSend = -Infinity
+  private lastLink = -Infinity
   private readonly now: () => number
   private readonly minInterval: number
 
@@ -64,13 +66,21 @@ export class BridgeGuard {
     if (this.opts.policy.allowOpenLink === false) {
       throw new BridgeError('origin', 'openLink is not allowed before policy is available')
     }
-    let url: URL
-    try { url = new URL(String(raw)) } catch { throw new BridgeError('bad-url', 'openLink needs an absolute https URL') }
-    if (url.protocol !== 'https:') throw new BridgeError('bad-url', 'openLink only opens https URLs')
+    const parsed = parseHttpsUrl(raw)
+    if (!parsed.ok) {
+      if (parsed.reason === 'protocol') throw new BridgeError('bad-url', 'openLink only opens https URLs')
+      if (parsed.reason === 'credentials') throw new BridgeError('bad-url', 'openLink does not allow embedded credentials')
+      throw new BridgeError('bad-url', 'openLink needs an absolute https URL')
+    }
+    const { url } = parsed
     const allowed = this.opts.policy.openLinkOrigins
     if (allowed.length > 0 && !allowed.some(o => { try { return new URL(o).origin === url.origin } catch { return false } })) {
       throw new BridgeError('origin', `openLink: ${url.origin} is not an allowed origin`)
     }
+    const t = this.now()
+    if (t < this.armedAt) throw new BridgeError('not-armed', 'openLink is only allowed in response to a user action, not on load')
+    if (t - this.lastLink < this.minInterval) throw new BridgeError('rate-limited', 'openLink called too often')
+    this.lastLink = t
     return url.href
   }
 }

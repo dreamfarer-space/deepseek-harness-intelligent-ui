@@ -1,20 +1,12 @@
 import type { WidgetPolicy } from '../policy.ts'
 import { resourceMode } from '../resources.ts'
+import { httpsUrl } from '../url.ts'
+
+export { httpsUrl }
 
 /** Why a media source is not loaded; the component shows a placeholder instead. */
 export type MediaBlock = 'invalid' | 'blocked' | 'offline' | 'pending' | 'unavailable'
 export type MediaCheck = { ok: true; url: string } | { ok: false; reason: MediaBlock }
-
-/** Absolute https URL without credentials, or undefined. */
-export function httpsUrl(raw: unknown): URL | undefined {
-  if (typeof raw !== 'string') return undefined
-  try {
-    const url = new URL(raw)
-    return url.protocol === 'https:' && !url.username && !url.password ? url : undefined
-  } catch {
-    return undefined
-  }
-}
 
 /**
  * Decide whether the browser may request a media URL under the call's policy:
