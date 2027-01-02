@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { applyPatch, collectUis, collectUisFromEvents, createUiSessionProjection, foldUiEvent, snapshotOf } from '../src/catalog/patch.js'
 import { clientPolicy, resolveConfig } from '../src/config.js'
 import { COMPOSE_TOOL } from '../src/compose/constants.js'
@@ -467,5 +467,110 @@ describe('PTC tool/ptc-dispatch and SessionProjection folding', () => {
     } finally {
       dispose()
     }
+  })
+
+  it('skips session.deriveMessages() when projection hits matching, newer, or non-integer baseVersion', async () => {
+    const v1 = snapshotOf('dash', DASHBOARD)
+    const v2 = applyPatch(v1, toLine).ui
+    const state = { pending: {}, uis: { dash: v2 } }
+    const patchWithProjection = createPatchTool(config, () => ({ stateOf: () => state }))
+
+    // 1. version === baseVersion: succeeds without calling deriveMessages
+    const deriveExact = vi.fn(() => { throw new Error('should not be called') })
+    const exactRes = await patchWithProjection.execute(
+      { uiId: 'dash', baseVersion: 2, ops: [{ op: 'setProps', id: 'chart', props: { kind: 'area' } }] },
+      { callId: 'p-exact', agent: { session: { deriveMessages: deriveExact } } },
+    )
+    expect(exactRes.ok).toBe(true)
+    expect(exactRes.ui.version).toBe(3)
+    expect(deriveExact).not.toHaveBeenCalled()
+
+    // 2. version > baseVersion: triggers stale rejection without calling deriveMessages
+    const deriveStale = vi.fn(() => { throw new Error('should not be called') })
+    const staleRes = await patchWithProjection.execute(
+      { uiId: 'dash', baseVersion: 1, ops: [{ op: 'setProps', id: 'chart', props: { kind: 'area' } }] },
+      { callId: 'p-stale', agent: { session: { deriveMessages: deriveStale } } },
+    )
+    expect(staleRes).toMatchObject({ ok: false, code: 'stale' })
+    expect(staleRes.errors[0]).toMatch(/is at version 2, not 1/)
+    expect(deriveStale).not.toHaveBeenCalled()
+
+    // 3. non-integer baseVersion: triggers invalid rejection without calling deriveMessages
+    for (const badBaseVersion of [undefined, '2', 1.5]) {
+      const deriveInvalid = vi.fn(() => { throw new Error('should not be called') })
+      const invalidRes = await patchWithProjection.execute(
+        { uiId: 'dash', baseVersion: badBaseVersion, ops: [{ op: 'setProps', id: 'chart', props: { kind: 'area' } }] },
+        { callId: 'p-invalid', agent: { session: { deriveMessages: deriveInvalid } } },
+      )
+      expect(invalidRes).toMatchObject({ ok: false, code: 'invalid' })
+      expect(invalidRes.errors[0]).toMatch(/baseVersion/)
+      expect(deriveInvalid).not.toHaveBeenCalled()
+    }
+  })
+
+  it('falls back to session.deriveMessages() and merges higher versions when projection is absent, throws, misses uiId, or is behind', async () => {
+    const v1 = snapshotOf('dash', DASHBOARD)
+    const histV1 = history(dash)
+    const histV2 = history(dash, { id: 'p1', name: PATCH_TOOL, args: toLine })
+
+    // 1. getProjection absent
+    const deriveAbsent = vi.fn(() => histV1)
+    const absentRes = await createPatchTool(config).execute(
+      toLine,
+      { callId: 'p-absent', agent: { session: { deriveMessages: deriveAbsent } } },
+    )
+    expect(absentRes.ok).toBe(true)
+    expect(absentRes.ui.version).toBe(2)
+    expect(deriveAbsent).toHaveBeenCalledTimes(1)
+
+    // 2. getProjection throws / stateOf throws
+    const deriveThrowProj = vi.fn(() => histV1)
+    const throwProjRes = await createPatchTool(config, () => { throw new Error('projection unavailable') }).execute(
+      toLine,
+      { callId: 'p-throw-proj', agent: { session: { deriveMessages: deriveThrowProj } } },
+    )
+    expect(throwProjRes.ok).toBe(true)
+    expect(deriveThrowProj).toHaveBeenCalledTimes(1)
+
+    const deriveThrowState = vi.fn(() => histV1)
+    const throwStateRes = await createPatchTool(config, () => ({ stateOf() { throw new Error('stateOf failed') } })).execute(
+      toLine,
+      { callId: 'p-throw-state', agent: { session: { deriveMessages: deriveThrowState } } },
+    )
+    expect(throwStateRes.ok).toBe(true)
+    expect(deriveThrowState).toHaveBeenCalledTimes(1)
+
+    // 3. projected misses target uiId -> falls back to deriveMessages (found in history)
+    const otherUi = snapshotOf('other', DASHBOARD)
+    const deriveMiss = vi.fn(() => histV1)
+    const missFoundRes = await createPatchTool(config, () => ({ stateOf: () => ({ pending: {}, uis: { other: otherUi } }) })).execute(
+      toLine,
+      { callId: 'p-miss-found', agent: { session: { deriveMessages: deriveMiss } } },
+    )
+    expect(missFoundRes.ok).toBe(true)
+    expect(missFoundRes.ui.version).toBe(2)
+    expect(deriveMiss).toHaveBeenCalledTimes(1)
+
+    // 3b. projected misses target uiId and history also misses it -> unknown error merges known UIs (up to 5)
+    const deriveUnknown = vi.fn(() => histV1)
+    const unknownRes = await createPatchTool(config, () => ({ stateOf: () => ({ pending: {}, uis: { other: otherUi } }) })).execute(
+      { uiId: 'nonexistent', baseVersion: 1, ops: toLine.ops },
+      { callId: 'p-unknown', agent: { session: { deriveMessages: deriveUnknown } } },
+    )
+    expect(unknownRes).toMatchObject({ ok: false, code: 'unknown' })
+    expect(unknownRes.errors[0]).toMatch(/dash \(v1/)
+    expect(unknownRes.errors[0]).toMatch(/other \(v1/)
+    expect(deriveUnknown).toHaveBeenCalledTimes(1)
+
+    // 4. projected has lower version (< baseVersion) -> falls back to deriveMessages and keeps higher version
+    const deriveBehind = vi.fn(() => histV2)
+    const behindRes = await createPatchTool(config, () => ({ stateOf: () => ({ pending: {}, uis: { dash: v1 } }) })).execute(
+      { uiId: 'dash', baseVersion: 2, ops: [{ op: 'setProps', id: 'chart', props: { kind: 'area' } }] },
+      { callId: 'p-behind', agent: { session: { deriveMessages: deriveBehind } } },
+    )
+    expect(behindRes.ok).toBe(true)
+    expect(behindRes.ui.version).toBe(3)
+    expect(byId(behindRes.ui).get('chart').props.kind).toBe('area')
+    expect(deriveBehind).toHaveBeenCalledTimes(1)
   })
 })
