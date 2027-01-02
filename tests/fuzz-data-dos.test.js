@@ -389,6 +389,9 @@ describe('data property invariants (null !== 0, ISO timezones, antimeridian, CSV
       ['AtSign', '@SUM(A1:A2)', 100, 'plain', false],
       ['MinusStr', '-2+3', 999, 'tab\tcell', true],
       ['TabPrefix', '\t=1+1', 1, 'ok', null],
+      ['LeadSpaceCmd', ' =CMD|" /C calc"!A0', -1.25, '  plain', null],
+      ['LeadSpacePlus', '  +2+2', 2, ' -1+1', '  @SUM(A1:A2)'],
+      ['LeadLf', '\n=1+1', 3, '\r=2+2', 'line1\nline2'],
     ]
     const csv = toCsv(columns, rows)
     expect(csv.charCodeAt(0)).toBe(0xfeff)
@@ -406,5 +409,21 @@ describe('data property invariants (null !== 0, ISO timezones, antimeridian, CSV
     expect(parsed[3][1]).toBe("'@SUM(A1:A2)")
     expect(parsed[4][1]).toBe("'-2+3")
     expect(parsed[5][1]).toBe("'\t=1+1")
+    // Leading whitespace and leading LF/CR before formula triggers are neutralized, while plain leading-space text and negative numbers stay unchanged
+    expect(parsed[6][1]).toBe('\' =CMD|" /C calc"!A0')
+    expect(parsed[6][2]).toBe('-1.25')
+    expect(parsed[6][3]).toBe('  plain')
+    expect(parsed[7][1]).toBe("'  +2+2")
+    expect(parsed[7][3]).toBe("' -1+1")
+    expect(parsed[7][4]).toBe("'  @SUM(A1:A2)")
+    expect(parsed[8][1]).toBe("'\n=1+1")
+    expect(parsed[8][3]).toBe("'\r=2+2")
+    expect(parsed[8][4]).toBe('line1\nline2')
+
+    // Formula payloads in column headers (including leading space and leading LF) are also neutralized
+    const hdrCsv = toCsv(['  plain', ' =HDR2', '\n=HDR3', '=HDR4'], [['  keep', '  +2+2', '\n=1+1', -42.5]])
+    const hdrParsed = parseRfc4180Csv(hdrCsv)
+    expect(hdrParsed[0]).toEqual(['  plain', "' =HDR2", "'\n=HDR3", "'=HDR4"])
+    expect(hdrParsed[1]).toEqual(['  keep', "'  +2+2", "'\n=1+1", '-42.5'])
   })
 })

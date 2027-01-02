@@ -3,15 +3,16 @@
  * values; nothing is parsed or rendered as HTML.
  *
  * CSV follows RFC 4180 (quote fields with `,` `"` CR or LF; double quotes) and
- * neutralises spreadsheet formula injection (OWASP): a text cell starting with
- * `=`, `+`, `-`, `@`, TAB or CR is prefixed with `'` so Excel/Sheets show it as
- * text instead of evaluating it. Numbers are written as numbers, so a negative
- * value stays numeric. A UTF-8 BOM keeps CJK text readable when Excel opens it.
+ * neutralises spreadsheet formula injection (OWASP): any text cell or header
+ * starting with TAB, CR, LF, or optional leading whitespace before `=`, `+`,
+ * `-`, or `@` is prefixed with `'` so Excel/Sheets show it as text instead of
+ * evaluating it. Numbers are written as numbers, so a negative value stays
+ * numeric. A UTF-8 BOM keeps CJK text readable when Excel opens it.
  */
 
 export type ExportCell = string | number | boolean | null | undefined
 
-const FORMULA_START = /^[=+\-@\t\r]/
+const FORMULA_START = /^(?:[\t\r\n]|\s*[=+\-@])/
 
 function csvField(v: ExportCell): string {
   if (v === null || v === undefined) return ''

@@ -69,6 +69,14 @@ describe('export helpers', () => {
     expect(csv).toContain('"say ""hi""",\'+1,3.5')
     expect(csv).toContain('"line\nbreak",\'@SUM(A1),\r\n')
     expect(csv).toContain("'-minus text,'\tTAB,\r\n")
+
+    const bypassCsv = toCsv(['  plain', ' =HDR2', '\n=HDR3'], [
+      ['  plain', ' =CMD|" /C calc"!A0', -42.5],
+      ['  +2+2', ' -1+1', '\n=1+1'],
+    ])
+    expect(bypassCsv.startsWith('﻿  plain,\' =HDR2,"\'\n=HDR3"\r\n')).toBe(true)
+    expect(bypassCsv).toContain('  plain,"\' =CMD|"" /C calc""!A0",-42.5\r\n')
+    expect(bypassCsv).toContain('\'  +2+2,\' -1+1,"\'\n=1+1"\r\n')
   })
   it('escapes Markdown table syntax and never emits raw HTML from cells', () => {
     const md = toMarkdown(['a|b', 'c'], [['x|y', 'two\nlines'], ['<script>', null]])
