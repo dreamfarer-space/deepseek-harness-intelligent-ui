@@ -189,7 +189,7 @@ describe('WCAG 2.2 AA theme palette contrast and SSOT parity', () => {
     expect(autoCss).toContain('--ui-border:var(--dsw-alias-border-l2,var(--dsw-alias-border-l1,light-dark(#00000014,#ffffff14)));')
     expect(autoCss).toContain('--ui-accent:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary,light-dark(#2b5fd9,#7aaaff)));')
     expect(autoCss).toContain('--ui-font:var(--dsw-font-family,var(--ds-font-family-sans,system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif));')
-    expect(autoCss).toContain('--ui-mono:var(--ds-font-family-code,var(--dsh-font-mono,ui-monospace, SFMono-Regular, Consolas, monospace));')
+    expect(autoCss).toContain('--ui-mono:var(--ds-font-family-code,var(--dsh-font-mono,ui-monospace, SFMono-Regular, Consolas, "PingFang SC", "Noto Sans SC", monospace));')
 
     const lightCss = themeTokenCss('light')
     expect(lightCss).toContain('--ui-bg:var(--dsw-alias-bg-base,#ffffff);')

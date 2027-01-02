@@ -104,6 +104,83 @@ describe('CodeDiff', () => {
     const big = 'x'.repeat(LIMITS.diffChars / 2 + 1)
     expect(validateProps('CodeDiff', { files: [{ path: 'a', before: big, after: big }] }).join()).toContain(`at most ${LIMITS.diffChars}`)
   })
+  it('exposes valid ARIA table and cell roles for empty, truncated, skip, gap, and normal diff rows', () => {
+    const assertAriaTableHierarchy = () => {
+      for (const table of host.querySelectorAll('[role="table"]')) {
+        expect(table.getAttribute('aria-label')).toBeTruthy()
+        expect(table.children.length).toBeGreaterThan(0)
+        for (const child of table.children) {
+          const role = child.getAttribute('role')
+          expect(role === 'row' || role === 'rowgroup').toBe(true)
+          if (role === 'rowgroup') {
+            for (const row of child.children) expect(row.getAttribute('role')).toBe('row')
+          }
+        }
+      }
+      for (const row of host.querySelectorAll('[role="row"]')) {
+        expect(row.querySelectorAll('[role="cell"]').length).toBeGreaterThanOrEqual(1)
+      }
+    }
+
+    // 1. Empty diffs (empty before/after and empty patch) must not render an empty role="table"
+    show('CodeDiff', {
+      files: [
+        { path: 'empty.txt', before: '', after: '' },
+        { path: 'empty.patch', patch: '' },
+      ],
+    })
+    expect(host.querySelectorAll('.diui-empty')).toHaveLength(2)
+    expect(host.querySelectorAll('[role="table"]')).toHaveLength(0)
+    assertAriaTableHierarchy()
+
+    // 2. Skip rows, gap rows (multi-hunk patch), and normal diff lines
+    show('CodeDiff', {
+      files: [
+        FILES[0]!,
+        { path: 'multi.ts', patch: '@@ -1,2 +1,2 @@\n-a\n+b\n c\n@@ -10,2 +10,3 @@ fn()\n x\n+y\n z\n' },
+      ],
+    })
+    expect(host.querySelectorAll('[role="table"]')).toHaveLength(2)
+    const skipBtn = host.querySelector('.diui-diff-skip')
+    expect(skipBtn).not.toBeNull()
+    expect(skipBtn!.parentElement?.getAttribute('role')).toBe('cell')
+    expect(skipBtn!.parentElement?.getAttribute('aria-colspan')).toBe('2')
+    expect(skipBtn!.parentElement?.parentElement?.getAttribute('role')).toBe('row')
+    expect(skipBtn!.parentElement?.parentElement?.parentElement?.getAttribute('role')).toBe('table')
+
+    const gapRow = host.querySelector('.diui-diff-gap')
+    expect(gapRow?.getAttribute('role')).toBe('row')
+    expect(gapRow?.querySelector('[role="cell"][aria-colspan="2"]')?.textContent).toContain('fn()')
+
+    const diffLinesEls = host.querySelectorAll('.diui-diff-line')
+    expect(diffLinesEls.length).toBeGreaterThan(0)
+    for (const line of diffLinesEls) {
+      expect(line.getAttribute('role')).toBe('row')
+      const sign = line.querySelector('.diui-diff-sign')
+      expect(sign?.getAttribute('role')).toBe('cell')
+      const op = line.getAttribute('data-op')
+      expect(sign?.getAttribute('aria-label')).toBe(op === '+' ? en['diff.added'] : op === '-' ? en['diff.deleted'] : null)
+      expect(line.querySelector('.diui-diff-text')?.getAttribute('role')).toBe('cell')
+      const lineNos = line.querySelectorAll('.diui-diff-no')
+      expect(lineNos).toHaveLength(2)
+      for (const no of lineNos) expect(no.getAttribute('aria-hidden')).toBe('true')
+    }
+    assertAriaTableHierarchy()
+
+    // 3. Truncated diff (> MAX_DIFF_EDITS = 2000) keeps .diui-note outside role="table"
+    const manyA = Array.from({ length: 1001 }, () => 'a').join('\n')
+    const manyB = Array.from({ length: 1001 }, () => 'b').join('\n')
+    show('CodeDiff', { files: [{ path: 'huge.txt', before: manyA, after: manyB }] })
+    // Large files (> 400 rows) start collapsed; expand to inspect body
+    click(buttonText('huge.txt'))
+    const note = host.querySelector('.diui-note')
+    const hugeTable = host.querySelector('[role="table"][aria-label="huge.txt"]')
+    expect(note).not.toBeNull()
+    expect(hugeTable).not.toBeNull()
+    expect(note!.closest('[role="table"]')).toBeNull()
+    expect(note!.parentElement?.classList.contains('diui-diff-body')).toBe(true)
+    assertAriaTableHierarchy()
+  })
 })
 
 describe('FileTree', () => {
