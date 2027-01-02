@@ -3,7 +3,7 @@ import { contextOf, type ControlledEnv, type ActionRequest } from '../controlled
 import { BridgeError, BridgeGuard, readFrameMessage } from '../bridge.ts'
 import { en } from '../locales.ts'
 import type { WidgetPolicy } from '../policy.ts'
-import { getUiState, setUiState } from '../state.ts'
+import { getUiState, onResetUiStateMemory, setUiState } from '../state.ts'
 import { onThemeChange, readTheme } from '../theme.ts'
 import type { Translate } from '../types/dsh.ts'
 import { buildFrameDocument, codePayload, schemeOf, themeCss } from './frame.ts'
@@ -15,8 +15,19 @@ const fallbackT: Translate = (key, vars) => {
   return text
 }
 
-/** Last known height per call, so a re-mounted frame opens at its previous size. */
+const WIDGET_HEIGHT_KEY = 'widget:height'
+const WIDGET_STATE_KEY = 'widget:state'
+
+/** Last known height per (sessionId, callId), so a re-mounted frame opens at its previous size. */
 const heights = new Map<string, number>()
+
+function heightKey(sessionId: string | undefined, callId: string): string {
+  return `${sessionId ?? ''}\0${callId}`
+}
+
+onResetUiStateMemory(() => {
+  heights.clear()
+})
 
 function token(): string {
   const bytes = new Uint8Array(16)
@@ -60,8 +71,8 @@ export function WidgetFrame(props: WidgetFrameProps) {
   const ref = useRef<HTMLIFrameElement>(null)
   const persist = props.persist !== false && !props.controlled
   const theme = useRef(readTheme())
-  const [height, setHeight] = useState(() => heights.get(props.callId)
-    ?? (persist ? getUiState<number>(props.callId, 'height') : undefined)
+  const [height, setHeight] = useState(() => heights.get(heightKey(props.sessionId, props.callId))
+    ?? (persist ? getUiState<number>(props.callId, WIDGET_HEIGHT_KEY, props.sessionId) : undefined)
     ?? clampHeight(props.initialHeight ?? 160, props.policy.maxHeight))
   const [action, setAction] = useState<{ id: number; request: ActionRequest } | undefined>(undefined)
   const pendingAction = useRef(false)
@@ -116,7 +127,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
       jsExpressions: p.jsExpressions,
       theme: theme.current,
       policy,
-      state: p.mode === 'final' && persist ? getUiState(p.callId, 'widget') : undefined,
+      state: p.mode === 'final' && persist ? getUiState(p.callId, WIDGET_STATE_KEY, p.sessionId) : undefined,
     })
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tok, props.css, policy, props.generation, resourceKey])
@@ -159,7 +170,7 @@ export function WidgetFrame(props: WidgetFrameProps) {
     const p = live.current
     if (finalized.current || !ready.current || p.mode !== 'final') return
     finalized.current = true
-    post({ type: 'final', html: p.html, code: codePayload({ jsFunctions: p.jsFunctions, jsExpressions: p.jsExpressions, state: persist ? getUiState(p.callId, 'widget') : undefined }) })
+    post({ type: 'final', html: p.html, code: codePayload({ jsFunctions: p.jsFunctions, jsExpressions: p.jsExpressions, state: persist ? getUiState(p.callId, WIDGET_STATE_KEY, p.sessionId) : undefined }) })
   }
 
   const syncTheme = () => {
@@ -251,13 +262,13 @@ export function WidgetFrame(props: WidgetFrameProps) {
           break
         case 'resize': {
           const h = clampHeight(msg.height, p.policy.maxHeight)
-          heights.set(p.callId, h)
-          if (persist && finalized.current) setUiState(p.callId, 'height', h)
+          heights.set(heightKey(p.sessionId, p.callId), h)
+          if (persist && finalized.current) setUiState(p.callId, WIDGET_HEIGHT_KEY, h, { sessionId: p.sessionId })
           setHeight(h)
           break
         }
         case 'state':
-          if (persist && finalized.current) setUiState(p.callId, 'widget', msg.state)
+          if (persist && finalized.current) setUiState(p.callId, WIDGET_STATE_KEY, msg.state, { sessionId: p.sessionId })
           break
         case 'error':
           if (finalized.current) {

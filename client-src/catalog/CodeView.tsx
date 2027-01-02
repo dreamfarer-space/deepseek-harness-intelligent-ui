@@ -13,7 +13,7 @@ type Row = Line | { op: 'gap'; text: string }
 
 export interface DiffFile { path: string; before?: string; after?: string; patch?: string; language?: string }
 
-interface Shared { t: Translate; callId?: string; nodeId: string }
+interface Shared { t: Translate; callId?: string; sessionId?: string; nodeId: string }
 
 export function CodeDiff(props: { files: DiffFile[]; title?: string; context?: number } & Shared) {
   const { t } = props
@@ -46,8 +46,8 @@ function fileDiff(f: DiffFile): { rows: Row[]; added: number; removed: number; t
 function DiffFileView(props: { file: DiffFile; diff: ReturnType<typeof fileDiff>; index: number; context: number } & Shared) {
   const { t, file, diff } = props
   // Large files start collapsed; the user's choice persists.
-  const [open, setOpen] = useUiState(props.callId, `${props.nodeId}:file${props.index}`, diff.rows.length <= 400)
-  const [expanded, setExpanded] = useUiState<number[]>(props.callId, `${props.nodeId}:expand${props.index}`, [])
+  const [open, setOpen] = useUiState(props.callId, `${props.nodeId}:file${props.index}`, diff.rows.length <= 400, props.sessionId)
+  const [expanded, setExpanded] = useUiState<number[]>(props.callId, `${props.nodeId}:expand${props.index}`, [], props.sessionId)
   const blocks = useMemo(() => {
     if (typeof file.patch === 'string') return [{ kind: 'lines' as const, lines: diff.rows }]
     return hunks(diff.rows as Line[], props.context) as { kind: 'lines' | 'skip'; lines: Row[] }[]
@@ -120,7 +120,7 @@ export function FileTree(props: { entries: TreeEntry[]; title?: string; expandDe
   const { t } = props
   const root = useMemo(() => buildTree(props.entries), [props.entries])
   const depth = props.expandDepth ?? 2
-  const [toggled, setToggled] = useUiState<string[]>(props.callId, `${props.nodeId}:toggled`, [])
+  const [toggled, setToggled] = useUiState<string[]>(props.callId, `${props.nodeId}:toggled`, [], props.sessionId)
   const isOpen = (n: TreeNode, level: number) => (level < depth) !== toggled.includes(n.path)
   const toggle = (path: string) => setToggled(toggled.includes(path) ? toggled.filter(p => p !== path) : [...toggled, path])
   const render = (n: TreeNode, level: number): ReactNode => {
@@ -174,7 +174,7 @@ export function childPath(parent: string, key: string | number): string {
 export function JsonView(props: { data: Json; title?: string; expandDepth?: number } & Shared) {
   const { t } = props
   const depth = props.expandDepth ?? 2
-  const [toggled, setToggled] = useUiState<string[]>(props.callId, `${props.nodeId}:toggled`, [])
+  const [toggled, setToggled] = useUiState<string[]>(props.callId, `${props.nodeId}:toggled`, [], props.sessionId)
   const [copied, setCopied] = useState<string | undefined>(undefined)
   const copy = (text: string, what: string) => {
     void navigator.clipboard?.writeText(text).then(() => setCopied(what), () => setCopied(undefined))

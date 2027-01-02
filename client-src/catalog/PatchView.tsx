@@ -79,7 +79,7 @@ export function PatchView(props: ToolViewProps) {
   const computedSpecs = useMemo(() => [Array.isArray(ui?.computed) ? ui!.computed as unknown[] : []], [ui])
   // A block's forms keep publishing into the answer-wide pool even when this
   // block's own formulas read none of their fields: the sibling blocks still do.
-  const computed = useComputedContext(ui?.uiId, bindings, computedSpecs, sharedScope)
+  const computed = useComputedContext(ui?.uiId, bindings, computedSpecs, sharedScope, props.sessionId)
   const [sending, setSending] = useState(false)
   const { t } = props
   const title = ui?.title || latest?.title || t('render.title')
@@ -131,6 +131,7 @@ export function PatchView(props: ToolViewProps) {
       <ChoiceGroup
         scope="surface"
         storageCallId={ui.uiId}
+        sessionId={props.sessionId}
         streaming={false}
         t={t}
         policy={policy}

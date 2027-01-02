@@ -70,6 +70,7 @@ export function TurnTail(props: TailProps) {
         <ChoiceGroup
           scope="turn"
           storageCallId={turnStorageCallId}
+          sessionId={props.sessionId}
           groupNodeId={TURN_GROUP_ID}
           streaming={false}
           stopped={false}

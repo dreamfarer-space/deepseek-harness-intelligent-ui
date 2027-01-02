@@ -109,8 +109,9 @@ describe('historical Golden Session replay (0.2.3 / 0.2.8 / 0.2.10 / 0.2.12)', (
     for (let i = 0; i < 210; i++) {
       expect(setUiState(`evict-${i}`, 'k', i)).toBe(true)
     }
-    const storedKeys = Object.keys(localStorage).filter(k => k.startsWith('diui:v1:'))
-    expect(storedKeys.length).toBeLessThanOrEqual(203)
+    const storedKeys = Object.keys(localStorage).filter(k => k.startsWith('diui:v2:ui:'))
+    expect(storedKeys.length).toBeGreaterThan(0)
+    expect(storedKeys.length).toBeLessThanOrEqual(200)
   })
 })
 

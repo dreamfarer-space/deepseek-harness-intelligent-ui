@@ -6,7 +6,7 @@ import { libPayload, libSources, runMermaidFrame } from '../client-src/catalog/L
 import { RenderView } from '../client-src/catalog/RenderView.tsx'
 import { en, zh } from '../client-src/locales.ts'
 import { DEFAULT_POLICY } from '../client-src/policy.ts'
-import { resetUiStateMemory } from '../client-src/state.ts'
+import { resetUiStateMemory, setUiState } from '../client-src/state.ts'
 import type { ToolViewProps } from '../client-src/types/dsh.ts'
 import { mount } from '../renderer-src/index.tsx'
 
@@ -290,5 +290,61 @@ describe('catalog Mermaid LibFrame loading state', () => {
 
     act(() => portableEn.dispose())
     host.remove()
+  })
+
+  it('isolates Math and Mermaid LibFrame persisted heights by sessionId', () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    })
+
+    // Pre-seed distinct persisted heights for the same callId/nodeId across two sessions.
+    expect(setUiState('shared-call:m1', 'widget:height', 310, { sessionId: 'sess-A' })).toBe(true)
+    expect(setUiState('shared-call:m1', 'widget:height', 520, { sessionId: 'sess-B' })).toBe(true)
+    expect(setUiState('shared-call:eq1', 'widget:height', 96, { sessionId: 'sess-A' })).toBe(true)
+    expect(setUiState('shared-call:eq1', 'widget:height', 164, { sessionId: 'sess-B' })).toBe(true)
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root: Root = createRoot(host)
+    const makeT = ((key: keyof typeof en, vars?: Record<string, string | number>) =>
+      en[key].replace(/\{(\w+)\}/g, (_, k: string) => String(vars?.[k] ?? ''))) as ToolViewProps['t']
+    const block = {
+      kind: 'tool-result' as const,
+      callId: 'shared-call',
+      call: {
+        name: 'ui_render',
+        argsRaw: JSON.stringify({
+          root: 's',
+          components: [
+            { id: 's', type: 'Stack', children: ['m1', 'eq1'] },
+            { id: 'm1', type: 'Mermaid', props: { code: 'flowchart LR\n  A-->B' } },
+            { id: 'eq1', type: 'Math', props: { tex: 'E = mc^2' } },
+          ],
+        }),
+      },
+      content: [],
+      isError: false,
+      meta: { ok: true, policy: DEFAULT_POLICY },
+    }
+
+    try {
+      act(() => {
+        root.render(<RenderView key="a" callId="shared-call" sessionId="sess-A" toolName="ui_render" t={makeT} sendPrompt={async () => {}} phase="result" block={block} />)
+      })
+      const iframesA = host.querySelectorAll<HTMLIFrameElement>('.diui-lib iframe')
+      expect(iframesA[0]?.style.height).toBe('310px')
+      expect(iframesA[1]?.style.height).toBe('96px')
+
+      act(() => {
+        root.render(<RenderView key="b" callId="shared-call" sessionId="sess-B" toolName="ui_render" t={makeT} sendPrompt={async () => {}} phase="result" block={block} />)
+      })
+      const iframesB = host.querySelectorAll<HTMLIFrameElement>('.diui-lib iframe')
+      expect(iframesB[0]?.style.height).toBe('520px')
+      expect(iframesB[1]?.style.height).toBe('164px')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
   })
 })

@@ -160,4 +160,41 @@ describe('native portable artifact contract', () => {
     expect(snapshot).toHaveLength(1);
     expect(snapshot[0]).toMatchObject({ kind: 'widget', uiId: 'w-ok', title: 'Valid', definition: validWidget });
   });
+
+  it('drops events tagged for another session while keeping matching and untagged events', () => {
+    const treeA = { root: 't', components: [{ id: 't', type: 'Text', props: { text: 'From session A' } }] };
+    const treeB = { root: 't', components: [{ id: 't', type: 'Text', props: { text: 'From session B' } }] };
+    const treeLegacy = { root: 't', components: [{ id: 't', type: 'Text', props: { text: 'Legacy untagged' } }] };
+
+    const list = [
+      // Mismatched row.sessionId
+      { ...call(1, 'from-row-a', 'ui_render', treeA), sessionId: 'session-A' },
+      { ...result(2, 'from-row-a', { ok: true }), sessionId: 'session-A' },
+      // Mismatched event.sessionId (wrapped row with event.sessionId)
+      { event: { ...call(3, 'from-ev-a', 'ui_render', treeA), sessionId: 'session-A' } },
+      { event: { ...result(4, 'from-ev-a', { ok: true }), sessionId: 'session-A' } },
+      // Mismatched event.data.sessionId (wrapped row with event.data.sessionId)
+      { event: { ...call(5, 'from-data-a', 'ui_render', treeA), data: { ...call(5, 'from-data-a', 'ui_render', treeA).data, sessionId: 'session-A' } } },
+      { event: { ...result(6, 'from-data-a', { ok: true }), data: { ...result(6, 'from-data-a', { ok: true }).data, sessionId: 'session-A' } } },
+      // Matching session-B event
+      { ...call(7, 'from-b', 'ui_render', treeB), sessionId: 'session-B' },
+      { ...result(8, 'from-b', { ok: true }), sessionId: 'session-B' },
+      // Untagged legacy fixture event (kept for backward compatibility)
+      call(9, 'legacy-ok', 'ui_render', treeLegacy),
+      result(10, 'legacy-ok', { ok: true }),
+    ];
+
+    const snapshotB = projectNativeUiEvents(list, { hostId: 'h1', sessionId: 'session-B' });
+    expect(snapshotB.map(a => a.uiId)).toEqual(['from-b', 'legacy-ok']);
+    expect(snapshotB[0].definition).toEqual(treeB);
+    expect(snapshotB[1].definition).toEqual(treeLegacy);
+
+    // Verify all three session-A event shapes are valid projectable events when queried for session-A.
+    const snapshotA = projectNativeUiEvents(list, { hostId: 'h1', sessionId: 'session-A' });
+    expect(snapshotA.map(a => a.uiId)).toEqual(['from-row-a', 'from-ev-a', 'from-data-a', 'legacy-ok']);
+    expect(snapshotA[0].definition).toEqual(treeA);
+    expect(snapshotA[1].definition).toEqual(treeA);
+    expect(snapshotA[2].definition).toEqual(treeA);
+    expect(snapshotA[3].definition).toEqual(treeLegacy);
+  });
 });
