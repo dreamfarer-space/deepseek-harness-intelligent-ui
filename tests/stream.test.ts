@@ -376,4 +376,159 @@ describe('processPartialHtml', () => {
       globalThis.document = origDoc
     }
   })
+
+  it('strips dangerous javascript: and vbscript: URL protocols across DOM and non-DOM paths while preserving safe URLs', () => {
+    const dangerousCases: Array<{ input: string; attr: string; probe: string }> = [
+      {
+        input: '<a href="javascript:void(0)" data-probe="preview-js-uri">Click</a>',
+        attr: 'href',
+        probe: 'preview-js-uri',
+      },
+      {
+        input: '<a href="JaVaScRiPt:alert(1)" data-probe="mixed-case">Click</a>',
+        attr: 'href',
+        probe: 'mixed-case',
+      },
+      {
+        input: '<a href="&#106;avascript:void(0)" data-probe="preview-js-entity">Click</a>',
+        attr: 'href',
+        probe: 'preview-js-entity',
+      },
+      {
+        input: '<a href="&#x6a;avascript:void(0)" data-probe="hex-entity">Click</a>',
+        attr: 'href',
+        probe: 'hex-entity',
+      },
+      {
+        input: '<a href="&#106avascript:void(0)" data-probe="no-semi-entity">Click</a>',
+        attr: 'href',
+        probe: 'no-semi-entity',
+      },
+      {
+        input: '<a href="javascript&colon;void(0)" data-probe="named-colon">Click</a>',
+        attr: 'href',
+        probe: 'named-colon',
+      },
+      {
+        input: '<a href="java&Tab;script:void(0)" data-probe="named-tab">Click</a>',
+        attr: 'href',
+        probe: 'named-tab',
+      },
+      {
+        input: '<map name="m"><area href="  \t\njavascript:void(0)" data-probe="preview-area-js" alt="go"></map>',
+        attr: 'href',
+        probe: 'preview-area-js',
+      },
+      {
+        input: '<a href="\u0001\u000bjava\tscript:void(0)" data-probe="ctrl-chars">Click</a>',
+        attr: 'href',
+        probe: 'ctrl-chars',
+      },
+      {
+        input: '<svg><a xlink:href="javascript:void(0)" data-probe="preview-svg-xlink"><text>Click</text></a></svg>',
+        attr: 'xlink:href',
+        probe: 'preview-svg-xlink',
+      },
+      {
+        input: '<a href="vbscript:msgbox(1)" data-probe="vbs">Click</a>',
+        attr: 'href',
+        probe: 'vbs',
+      },
+      {
+        input: '<form action="javascript:void(0)" data-probe="form-action"><button formaction="javascript:void(0)" data-probe="btn-formaction">Go</button></form>',
+        attr: 'action',
+        probe: 'form-action',
+      },
+      {
+        input: '<img src="javascript:void(0)" data-probe="img-src" alt="x">',
+        attr: 'src',
+        probe: 'img-src',
+      },
+      {
+        input: '<object data="javascript:void(0)" data-probe="obj-data"></object>',
+        attr: 'data',
+        probe: 'obj-data',
+      },
+      {
+        input: '<video poster="javascript:void(0)" data-probe="vid-poster"></video>',
+        attr: 'poster',
+        probe: 'vid-poster',
+      },
+      {
+        input: "<a href='javascript:void(0)' data-probe='single-quoted'>Click</a>",
+        attr: 'href',
+        probe: 'single-quoted',
+      },
+      {
+        input: '<a href=javascript:void(0) data-probe="unquoted">Click</a>',
+        attr: 'href',
+        probe: 'unquoted',
+      },
+    ]
+
+    const safeCases = [
+      '<a href="https://example.com/docs?a=1&amp;b=2">HTTPS</a>',
+      '<a href="http://example.com">HTTP</a>',
+      '<a href="mailto:user@example.com">Mail</a>',
+      '<a href="tel:+1234567890">Tel</a>',
+      '<a href="/relative/path">Relative</a>',
+      '<a href="#section-1">Anchor</a>',
+      '<img src="data:image/png;base64,iVBORw0KGgo=" alt="pixel">',
+      '<a href data-bool>Boolean href</a>',
+    ]
+
+    const verifyMode = (mode: 'dom' | 'no-dom') => {
+      for (const { input, attr, probe } of dangerousCases) {
+        const out = processPartialHtml(input)
+        expect(out, `${mode} should keep probe ${probe}`).toContain(probe)
+        const dom = new JSDOM(`<div id="ui-root">${out}</div>`)
+        const root = dom.window.document.getElementById('ui-root')!
+        for (const el of root.querySelectorAll('*')) {
+          expect(el.getAttribute(attr), `${mode} should strip ${attr} for ${probe}`).toBeNull()
+          expect(el.getAttribute('formaction'), `${mode} should strip formaction for ${probe}`).toBeNull()
+        }
+      }
+
+      // Safe URLs and valueless boolean attributes must be preserved.
+      const httpsOut = processPartialHtml(safeCases[0])
+      expect(httpsOut).toContain('https://example.com/docs')
+      expect(processPartialHtml(safeCases[1])).toContain('http://example.com')
+      expect(processPartialHtml(safeCases[2])).toContain('mailto:user@example.com')
+      expect(processPartialHtml(safeCases[3])).toContain('tel:+1234567890')
+      expect(processPartialHtml(safeCases[4])).toContain('/relative/path')
+      expect(processPartialHtml(safeCases[5])).toContain('#section-1')
+      expect(processPartialHtml(safeCases[6])).toContain('data:image/png;base64,iVBORw0KGgo=')
+      expect(processPartialHtml(safeCases[7])).toContain('href')
+      expect(processPartialHtml(safeCases[7])).toContain('data-bool')
+    }
+
+    // 1. DOM path (also check DOM clobbering and nested <template>)
+    verifyMode('dom')
+    const clobbered = processPartialHtml(
+      '<form action="javascript:alert(1)"><input name="attributes"><input name="action"><button formaction="javascript:alert(1)">Go</button></form>',
+    )
+    const clobberDom = new JSDOM(`<div id="ui-root">${clobbered}</div>`)
+    expect(clobberDom.window.document.querySelector('form')?.getAttribute('action')).toBeNull()
+    expect(clobberDom.window.document.querySelector('button')?.getAttribute('formaction')).toBeNull()
+
+    const tplOut = processPartialHtml('<template><a href="javascript:void(0)">bad</a><a href="https://example.com">ok</a></template>')
+    const tplDom = new JSDOM(`<div id="ui-root">${tplOut}</div>`)
+    const tplLinks = tplDom.window.document.querySelector('template')!.content.querySelectorAll('a')
+    expect(tplLinks[0]?.getAttribute('href')).toBeNull()
+    expect(tplLinks[1]?.getAttribute('href')).toBe('https://example.com')
+
+    // 2. Non-DOM fallback path
+    const origDOMParser = globalThis.DOMParser
+    const origDoc = globalThis.document
+    try {
+      // @ts-expect-error testing non-DOM fallback branch
+      globalThis.DOMParser = undefined
+      // @ts-expect-error testing non-DOM fallback branch
+      globalThis.document = undefined
+      verifyMode('no-dom')
+    } finally {
+      globalThis.DOMParser = origDOMParser
+      globalThis.document = origDoc
+    }
+  })
 })
