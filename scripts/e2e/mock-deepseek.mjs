@@ -60,9 +60,9 @@ function toolEvents(model, name, input, chunk = 40) {
   ev.push({ type: 'content_block_stop', index: 0 }, { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 100 } }, { type: 'message_stop' })
   return ev
 }
-function ptcToolEvents(model, name, input, chunk = 48) {
+function ptcToolEvents(model, name, input, chunk = 48, description = `Invoke ${name}`) {
   return toolEvents(model, 'run_code', {
-    description: `Invoke ${name}`,
+    description,
     code: `console.log((await tools.${name}(${JSON.stringify(input)})).summary);`,
   }, chunk)
 }
@@ -113,9 +113,29 @@ const AFTER = {
   ui_patch: 'The revenue chart is now a line chart; everything else is as you left it.',
 }
 
-/** The dashboard's uiId: the id of the ui_render call that showed it. */
-const dashboardId = messages => messages.flatMap(m => Array.isArray(m.content) ? m.content : [])
-  .find(c => c.type === 'tool_use' && c.name === 'ui_render' && c.input?.title === DASHBOARD.title)?.id
+/** Find the tool_result text paired with a matching run_code tool_use call. */
+function ptcResultTextFor(messages, codePredicate) {
+  const blocks = messages.flatMap(m => Array.isArray(m.content) ? m.content : [])
+  const ids = new Set(
+    blocks
+      .filter(c => c.type === 'tool_use' && c.name === 'run_code' && codePredicate(String(c.input?.code || '')))
+      .map(c => c.id),
+  )
+  for (const c of blocks) {
+    if (c.type === 'tool_result' && ids.has(c.tool_use_id)) return textOf(c.content)
+  }
+  return undefined
+}
+
+/** The dashboard's uiId: direct ui_render call id, or subCallId from a PTC run_code tool_result. */
+const dashboardId = messages => {
+  const blocks = messages.flatMap(m => Array.isArray(m.content) ? m.content : [])
+  const direct = blocks.find(c => c.type === 'tool_use' && c.name === 'ui_render' && c.input?.title === DASHBOARD.title)
+  if (direct) return direct.id
+  const ptcText = ptcResultTextFor(messages, code => code.includes('tools.ui_render(') && code.includes(JSON.stringify(DASHBOARD.title)))
+    ?? blocks.filter(c => c.type === 'tool_result').map(c => textOf(c.content)).find(t => t.includes(`"${DASHBOARD.title}"`) && /uiId ([^\s,]+), version 1/.test(t))
+  return ptcText ? /uiId ([^\s,]+), version 1/.exec(ptcText)?.[1] : undefined
+}
 
 /** Find the subCallId of the PTC ui_render call from an earlier run_code tool_result. */
 const ptcRenderId = messages => {
@@ -130,11 +150,15 @@ const ptcRenderId = messages => {
   }
   return undefined
 }
-/** The composition call id and its chart block's uiId. */
+/** The composition call id and its chart block's uiId (direct ui_compose or PTC run_code). */
 const composeIds = messages => {
-  const call = messages.flatMap(m => Array.isArray(m.content) ? m.content : [])
-    .find(c => c.type === 'tool_use' && c.name === 'ui_compose' && c.input?.title === COMPOSE.title)
-  return call ? { callId: call.id, blockId: `${call.id}#compare` } : undefined
+  const blocks = messages.flatMap(m => Array.isArray(m.content) ? m.content : [])
+  const call = blocks.find(c => c.type === 'tool_use' && c.name === 'ui_compose' && c.input?.title === COMPOSE.title)
+  if (call) return { callId: call.id, blockId: `${call.id}#compare` }
+  const ptcText = ptcResultTextFor(messages, code => code.includes('tools.ui_compose(') && code.includes(JSON.stringify(COMPOSE.title)))
+    ?? blocks.filter(c => c.type === 'tool_result').map(c => textOf(c.content)).find(t => t.includes(`"${COMPOSE.title}"`) && /Composition uiId ([^\s.,]+)/.test(t))
+  const callId = ptcText ? /Composition uiId ([^\s.,]+)/.exec(ptcText)?.[1] : undefined
+  return callId ? { callId, blockId: `${callId}#compare` } : undefined
 }
 
 createServer((req, res) => {
@@ -150,7 +174,10 @@ createServer((req, res) => {
     const toolResult = Array.isArray(last.content) && last.content.find(c => c.type === 'tool_result')
     // The most recent tool call, to phrase the closing sentence.
     const prev = b.messages[b.messages.length - 2]
-    const lastTool = toolResult && Array.isArray(prev?.content) ? prev.content.find(c => c.type === 'tool_use')?.name : undefined
+    const lastCall = toolResult && Array.isArray(prev?.content) ? prev.content.find(c => c.type === 'tool_use') : undefined
+    const lastTool = lastCall?.name === 'run_code'
+      ? (/tools\.(ui_[a-z_]+)\(/.exec(String(lastCall.input?.code || ''))?.[1] ?? 'run_code')
+      : lastCall?.name
     const refusedPatch = lastTool === 'ui_patch' && /UI not changed/.test(textOf(toolResult.content))
     const decision = toolResult ? (refusedPatch ? 'patch-retry' : 'after-tool') : decide(lastText, tools)
     log({ at: new Date().toISOString(), decision, uiTools: tools.filter(t => t.startsWith('ui_')), toolCount: tools.length, guidance: system.includes('# Intelligent UI'), lastText: lastText.slice(0, 200), toolResult: toolResult ? textOf(toolResult.content).slice(0, 300) : undefined,
@@ -164,16 +191,10 @@ createServer((req, res) => {
     switch (decision) {
       case 'computed-planner': return sse(res, uiEvents('ui_render', COMPUTED_PLANNER, 36), 20)
       case 'slash-inspector': return sse(res, uiEvents('ui_render', SYSTEM_INSPECTOR, 36), 20)
-      case 'ptc-render': return sse(res, toolEvents(model, 'run_code', {
-        description: 'Render PTC pipeline monitor card',
-        code: `console.log((await tools.ui_render(${JSON.stringify(PTC_CARD)})).summary);`,
-      }, 48), 15)
+      case 'ptc-render': return sse(res, ptcToolEvents(model, 'ui_render', PTC_CARD, 48, 'Render PTC pipeline monitor card'), 15)
       case 'ptc-patch': {
         const id = ptcRenderId(b.messages) || 'missing'
-        return sse(res, toolEvents(model, 'run_code', {
-          description: 'Patch PTC pipeline monitor chart to line',
-          code: `console.log((await tools.ui_patch(${JSON.stringify(ptcPatch(id))})).summary);`,
-        }, 48), 15)
+        return sse(res, ptcToolEvents(model, 'ui_patch', ptcPatch(id), 48, 'Patch PTC pipeline monitor chart to line'), 15)
       }
       case 'data-tools': return sse(res, uiEvents('ui_render', DATA_TOOLS, 36), 20)
       case 'compose': return sse(res, uiEvents('ui_compose', COMPOSE, 30), 25)

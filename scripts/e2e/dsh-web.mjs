@@ -88,8 +88,8 @@ export function installPlugin(spec, dshHome, profile = 'web') {
  * @param {string} dump
  */
 export function webDefaultsToPtc(dump) {
-  const match = /- id:\s*agent-preset-registry\b[\s\S]*?(?=\n- id:|$)/.exec(String(dump || ''))
-  return !!match && /\bdefault:\s*['"]?ptc['"]?\b/.test(match[0])
+  const match = /^- id:\s*agent-preset-registry[ \t]*\r?$([\s\S]*?)(?=\r?\n- id:|(?![\s\S]))/m.exec(String(dump || ''))
+  return !!match && /^\s+default:\s*(?:ptc|'ptc'|"ptc")[ \t]*(?:#.*)?\r?$/m.test(match[1])
 }
 
 /**

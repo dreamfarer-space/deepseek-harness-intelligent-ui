@@ -634,8 +634,10 @@ async function checkPtcAndPluginManager() {
   if (presetChip) {
     await sleep(400)
     const ptcPicked = await page.evaluate(() => {
-      const item = [...document.querySelectorAll('[role="menuitem"], [role="option"], button, li')].find(el =>
-        /\bPTC\b|程序化工具调用|Programmatic|Agent Mode|智能体模式/i.test(el.textContent || ''))
+      const re = /\bPTC\b|程序化工具调用|Programmatic|Agent Mode|智能体模式/i
+      const item = [...document.querySelectorAll('[role="menu"] [role="menuitem"], [role="listbox"] [role="option"], [role="menuitem"], [role="option"]')].find(el => re.test(el.textContent || ''))
+        || [...document.querySelectorAll('[role="menu"] button, [role="menu"] li, [role="listbox"] button, [role="listbox"] li')].find(el => re.test(el.textContent || ''))
+        || [...document.querySelectorAll('button:not([aria-haspopup="menu"]), li')].find(el => re.test(el.textContent || ''))
       if (!item) return false
       item.click()
       return true
