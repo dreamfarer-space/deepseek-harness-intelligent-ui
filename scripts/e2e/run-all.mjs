@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DSH, capture, freePorts, installPlugin, kill, run, start, startDshWeb } from './dsh-web.mjs'
+import { DSH, capture, freePorts, installPlugin, kill, run, start, startDshWeb, webDefaultsToPtc } from './dsh-web.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const arg = (name, fallback) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : fallback }
@@ -46,7 +46,15 @@ try {
   rmSync(mockLog, { force: true })
   for (const kind of ['dashboard', 'sphere', 'slow']) rmSync(`${mockLog}.${kind}-preview`, { force: true })
   children.push(start(process.execPath, [path.join(root, 'scripts/e2e/mock-deepseek.mjs'), String(MOCK_PORT), mockLog, '--wait-for-preview'], { stdio: 'ignore' }))
-  const web = await startDshWeb({ dshHome, port: WEB_PORT, mockPort: MOCK_PORT })
+  const dump = capture(DSH, ['--profile', 'web', '--dump-config'], { cwd: dshHome, env: { ...process.env, DSH_HOME: dshHome } })
+  // DSH 0.4.1+ defaults Web sessions to Agent Mode (`ptc`), where `run_code` is
+  // the only directly callable tool. Keep the direct-tool streaming suite
+  // (checks 1-16) on `standard` (Legacy mode) while check 17 explicitly
+  // switches to Agent Mode (`ptc`) and verifies `run_code` -> `tool/ptc-dispatch`.
+  const patches = dump.status === 0 && webDefaultsToPtc(dump.stdout)
+    ? [{ id: 'agent-preset-registry', config: { default: 'standard', legacyEnabled: true } }]
+    : []
+  const web = await startDshWeb({ dshHome, port: WEB_PORT, mockPort: MOCK_PORT, patches })
   children.push(web.child)
   await new Promise(r => setTimeout(r, 1500))
 
