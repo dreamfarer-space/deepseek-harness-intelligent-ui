@@ -3,7 +3,7 @@ import { compileExpression } from '../../src/catalog/expr.js'
 import { useUiState } from '../state.ts'
 import type { Translate } from '../types/dsh.ts'
 import { formatNumber, niceTicks, PALETTE, useLayoutWidth } from './Chart.tsx'
-import { truncateToWidth } from './svg-labels.ts'
+import { SVG_LABEL_FONT_SIZE, truncateToWidth } from './svg-labels.ts'
 
 export interface PlotParam { name: string; label?: string; min: number; max: number; step?: number; value: number }
 export interface PlotProps {
@@ -92,11 +92,12 @@ export function Plot(props: PlotProps & { callId?: string; nodeId: string; t: Tr
   const auto = autoRange(series.flatMap(s => s.map(p => p.y)))
   const y0 = props.yMin ?? auto[0]
   const y1 = props.yMax ?? auto[1]
-  const padBottom = props.xLabel ? 40 : PAD.bottom
+  const padTop = props.yLabel ? 18 : PAD.top
+  const padBottom = props.xLabel ? 44 : PAD.bottom
   const iw = W - PAD.left - PAD.right
-  const ih = H - PAD.top - padBottom
+  const ih = H - padTop - padBottom
   const sx = (x: number) => PAD.left + ((x - x0) / (x1 - x0)) * iw
-  const sy = (y: number) => PAD.top + ih - ((y - y0) / (y1 - y0)) * ih
+  const sy = (y: number) => padTop + ih - ((y - y0) / (y1 - y0)) * ih
   const xTickCount = W < 380 ? 4 : W < 500 ? 6 : 8
   const xt = niceTicks(x0, x1, xTickCount).filter(v => v >= x0 && v <= x1)
   const yt = niceTicks(y0, y1, 5).filter(v => v >= y0 && v <= y1)
@@ -135,30 +136,30 @@ export function Plot(props: PlotProps & { callId?: string; nodeId: string; t: Tr
           ))}
           {xt.map(v => (
             <g key={`x${v}`}>
-              <line y1={PAD.top} y2={H - padBottom} x1={sx(v)} x2={sx(v)} className={v === 0 ? 'diui-axis-zero' : 'diui-grid'} />
-              <text x={sx(v)} y={H - padBottom + 16} textAnchor="middle" className="diui-tick">{formatNumber(v)}</text>
+              <line y1={padTop} y2={H - padBottom} x1={sx(v)} x2={sx(v)} className={v === 0 ? 'diui-axis-zero' : 'diui-grid'} />
+              <text x={sx(v)} y={H - padBottom + 18} textAnchor="middle" className="diui-tick">{formatNumber(v)}</text>
             </g>
           ))}
           {props.xLabel && (
             <text x={W - PAD.right} y={H - 4} textAnchor="end" className="diui-tick">
-              {truncateToWidth(props.xLabel, Math.max(40, iw), 11)}
+              {truncateToWidth(props.xLabel, Math.max(40, iw), SVG_LABEL_FONT_SIZE)}
               <title>{props.xLabel}</title>
             </text>
           )}
           {props.yLabel && (
-            <text x={PAD.left} y={PAD.top - 2} className="diui-tick">
-              {truncateToWidth(props.yLabel, Math.max(40, iw), 11)}
+            <text x={PAD.left} y={padTop - 4} className="diui-tick">
+              {truncateToWidth(props.yLabel, Math.max(40, iw), SVG_LABEL_FONT_SIZE)}
               <title>{props.yLabel}</title>
             </text>
           )}
-          <clipPath id={`${uid}-clip`}><rect x={PAD.left} y={PAD.top} width={iw} height={ih} /></clipPath>
+          <clipPath id={`${uid}-clip`}><rect x={PAD.left} y={padTop} width={iw} height={ih} /></clipPath>
           <g clipPath={`url(#${uid}-clip)`}>
             {series.map((pts, i) => (
               <path key={i} d={plotPath(pts, sx, sy, y0, y1)} fill="none" stroke={PALETTE[i % PALETTE.length]} strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
             ))}
             {hover !== undefined && (
               <>
-                <line x1={sx(hover)} x2={sx(hover)} y1={PAD.top} y2={H - padBottom} className="diui-crosshair" />
+                <line x1={sx(hover)} x2={sx(hover)} y1={padTop} y2={H - padBottom} className="diui-crosshair" />
                 {series.map((_, i) => {
                   const y = at(i, hover)
                   return Number.isFinite(y) && y >= y0 && y <= y1

@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RenderView } from '../client-src/catalog/RenderView.tsx'
-import { computeTickStep, estimateTextWidth, truncateToWidth } from '../client-src/catalog/svg-labels.ts'
+import { computeTickStep, estimateTextWidth, SVG_LABEL_FONT_SIZE, truncateToWidth } from '../client-src/catalog/svg-labels.ts'
 import { en } from '../client-src/locales.ts'
 import { resetUiStateMemory } from '../client-src/state.ts'
 import type { ToolViewProps } from '../client-src/types/dsh.ts'
@@ -81,40 +81,56 @@ function ownText(el: Element): string {
 }
 
 describe('svg-labels pure helpers', () => {
-  it('estimates CJK text significantly wider than same-length Latin text and scales by fontSize', () => {
-    const latin = estimateTextWidth('abcdefghij', 11)
-    const cjk = estimateTextWidth('第一季度线上华东区域', 11)
-    expect(latin).toBeCloseTo(66, 1)
-    expect(cjk).toBeCloseTo(115, 1)
-    expect(cjk).toBeGreaterThan(latin * 1.5)
-    expect(estimateTextWidth('第一季度', 22)).toBeCloseTo(estimateTextWidth('第一季度', 11) * 2, 1)
-    expect(estimateTextWidth('', 11)).toBe(0)
+  it('estimates CJK, tiered Latin widths, and grapheme clusters accurately and scales by fontSize', () => {
+    expect(SVG_LABEL_FONT_SIZE).toBe(12)
+    const narrow = estimateTextWidth('iiiiii', 12)
+    const regular = estimateTextWidth('aaaaaa', 12)
+    const wideLatin = estimateTextWidth('WWWWWW', 12)
+    const cjk = estimateTextWidth('第一季度线上华东区域', 12)
+    expect(narrow).toBeLessThan(regular)
+    expect(wideLatin).toBeGreaterThan(regular * 1.4)
+    expect(cjk).toBeGreaterThan(estimateTextWidth('abcdefghij', 12) * 1.5)
+    expect(estimateTextWidth('第一季度', 24)).toBeCloseTo(estimateTextWidth('第一季度', 12) * 2, 1)
+    expect(estimateTextWidth('', 12)).toBe(0)
+    // Combining diacritic counts as one Latin grapheme, not two characters
+    expect(estimateTextWidth('e\u0301', 12)).toBeCloseTo(estimateTextWidth('e', 12), 1)
+    // ZWJ emoji counts as one wide grapheme
+    expect(estimateTextWidth('👨‍👩‍👧‍👦', 12)).toBeCloseTo(1.05 * 12, 1)
   })
 
-  it('truncates CJK and Latin strings to a pixel budget without splitting surrogate pairs', () => {
-    expect(truncateToWidth('Q1', 40, 11)).toBe('Q1')
-    expect(truncateToWidth('', 40, 11)).toBe('')
-    expect(truncateToWidth('Hello', 0, 11)).toBe('')
+  it('truncates CJK, Latin, and emoji strings strictly within pixel budget without splitting graphemes', () => {
+    expect(truncateToWidth('Q1', 40, 12)).toBe('Q1')
+    expect(truncateToWidth('', 40, 12)).toBe('')
+    expect(truncateToWidth('Hello', 0, 12)).toBe('')
+    // When maxWidthPx < ellipsis width, returns empty string instead of exceeding budget
+    expect(truncateToWidth('Hello', 4, 12)).toBe('')
+    expect(truncateToWidth('第一季度', 10, 12)).toBe('')
 
     const longCjk = '第一季度线上华东区域销售渠道'
-    const cut = truncateToWidth(longCjk, 60, 11)
+    const cut = truncateToWidth(longCjk, 60, 12)
     expect(cut.endsWith('…')).toBe(true)
-    expect(estimateTextWidth(cut, 11)).toBeLessThanOrEqual(60)
+    expect(estimateTextWidth(cut, 12)).toBeLessThanOrEqual(60)
 
     const astral = '🚀🔥🎯💡🌟✨'
-    const cutAstral = truncateToWidth(astral, 35, 11)
+    const cutAstral = truncateToWidth(astral, 38, 12)
     expect(cutAstral.endsWith('…')).toBe(true)
     // Ensure no unpaired UTF-16 surrogates
     expect([...cutAstral].every(ch => ch.codePointAt(0)! < 0xd800 || ch.codePointAt(0)! > 0xdfff)).toBe(true)
+
+    const zwj = '👨‍👩‍👧‍👦👨‍👩‍👧‍👦👨‍👩‍👧‍👦👨‍👩‍👧‍👦'
+    const cutZwj = truncateToWidth(zwj, 35, 12)
+    expect(cutZwj).toBe('👨‍👩‍👧‍👦👨‍👩‍👧‍👦…')
+    expect(estimateTextWidth(cutZwj, 12)).toBeLessThanOrEqual(35)
   })
 
-  it('computes integer tick strides that maintain at least minGapPx', () => {
-    expect(computeTickStep(1, 5, 14)).toBe(1)
-    expect(computeTickStep(60, 10, 14)).toBe(2)
-    expect(computeTickStep(60, 10 * Math.sin((40 * Math.PI) / 180), 14)).toBe(3)
-    expect(computeTickStep(60, 4.8, 14)).toBe(3)
-    expect(computeTickStep(60, 20, 14)).toBe(1)
-    expect(computeTickStep(10, 0, 14)).toBe(10)
+  it('computes integer tick strides that maintain at least minGapPx and guards non-finite inputs', () => {
+    expect(computeTickStep(1, 5, 16)).toBe(1)
+    expect(computeTickStep(60, 10, 16)).toBe(2)
+    expect(computeTickStep(60, 10 * Math.sin((40 * Math.PI) / 180), 16)).toBe(3)
+    expect(computeTickStep(60, 4.8, 16)).toBe(4)
+    expect(computeTickStep(60, 20, 16)).toBe(1)
+    expect(computeTickStep(10, 0, 16)).toBe(10)
+    expect(computeTickStep(10, Number.NaN, 16)).toBe(10)
     expect(computeTickStep(10, 10, 0)).toBe(1)
   })
 })
@@ -180,6 +196,26 @@ describe('Chart SVG label layout (Cartesian, HBar, Radar, Pie)', () => {
     expect(rotatedDense.length).toBeLessThan(15)
   })
 
+  it('constrains rotated X-axis labels on short charts (H=160) so they never clip below the SVG viewBox', () => {
+    mockContainerWidth(640)
+    const H = 160
+    show('Chart', {
+      kind: 'bar',
+      height: H,
+      labels: LONG_CJK_LABELS,
+      series: [{ name: 'Revenue', values: [1280, 1540, 1390, 2120, 3450] }],
+    }, 'svg-short')
+    const xTicks = [...host.querySelectorAll('svg.diui-chart-svg text.diui-tick')].filter(el => el.getAttribute('transform')?.includes('rotate(-35'))
+    expect(xTicks.length).toBeGreaterThan(0)
+    const rad = (35 * Math.PI) / 180
+    for (const el of xTicks) {
+      const ly = Number(el.getAttribute('y'))
+      const textW = estimateTextWidth(ownText(el), SVG_LABEL_FONT_SIZE)
+      const bottomEdge = ly + textW * Math.sin(rad) + SVG_LABEL_FONT_SIZE * Math.cos(rad)
+      expect(bottomEdge).toBeLessThanOrEqual(H)
+    }
+  })
+
   it('truncates HBar long CJK labels by width and thins Y ticks when band < 14', () => {
     const denseRows = Array.from({ length: 30 }, (_, i) => `超长水平柱状图分类名称编号${i + 1}`)
     show('Chart', {
@@ -192,7 +228,7 @@ describe('Chart SVG label layout (Cartesian, HBar, Radar, Pie)', () => {
     expect(yTicks.length).toBeLessThan(denseRows.length)
     expect(yTicks.length).toBeGreaterThan(5)
     for (const el of yTicks) {
-      expect(estimateTextWidth(ownText(el), 11)).toBeLessThanOrEqual(94)
+      expect(estimateTextWidth(ownText(el), SVG_LABEL_FONT_SIZE)).toBeLessThanOrEqual(94)
       expect(el.querySelector('title')?.textContent).toMatch(/^超长水平柱状图分类名称编号\d+$/)
     }
   })
@@ -227,25 +263,32 @@ describe('Chart SVG label layout (Cartesian, HBar, Radar, Pie)', () => {
 })
 
 describe('Heatmap and Scatter SVG label layout', () => {
-  it('thins 60x60 Heatmap row and column labels adaptively at 360px and preserves full tooltip text', () => {
+  it('renders 60x60 Heatmap at 1:1 scale inside a horizontal scroll container with thinned labels and full tooltip text', () => {
     mockContainerWidth(328)
     const xLabels = Array.from({ length: 60 }, (_, i) => `C${i + 1}`)
     const yLabels = Array.from({ length: 60 }, (_, i) => `R${i + 1}`)
     const values = Array.from({ length: 60 }, (_, r) => Array.from({ length: 60 }, (__, c) => r - c))
 
     show('Heatmap', { title: '60x60 Heatmap', xLabels, yLabels, values, scale: 'diverging' })
-    const allTicks = [...host.querySelectorAll('svg.diui-chart-svg text.diui-tick')]
+    const scroller = host.querySelector('.diui-heatmap-scroll')
+    expect(scroller).not.toBeNull()
+    const svg = host.querySelector<SVGSVGElement>('svg.diui-chart-svg')!
+    const [, , vbW] = (svg.getAttribute('viewBox') ?? '').split(' ').map(Number)
+    // 1:1 CSS-to-SVG pixel ratio preserved: SVG width & minWidth match viewBox width so 12px text never shrinks on narrow screens
+    expect(Number(svg.getAttribute('width'))).toBe(vbW)
+    expect(svg.style.minWidth).toBe(`${vbW}px`)
+
+    const allTicks = [...svg.querySelectorAll('text.diui-tick')]
     const yTicks = allTicks.filter(el => el.getAttribute('text-anchor') === 'end')
     const xTicks = allTicks.filter(el => el.getAttribute('transform')?.includes('rotate(40)'))
 
-    expect(yTicks.length).toBeLessThanOrEqual(20)
-    expect(yTicks.length).toBeGreaterThanOrEqual(10)
-    expect(xTicks.length).toBeLessThanOrEqual(15)
-    expect(xTicks.length).toBeGreaterThanOrEqual(8)
+    expect(yTicks.length).toBeLessThanOrEqual(30)
+    expect(yTicks.length).toBeGreaterThanOrEqual(15)
+    expect(xTicks.length).toBeLessThanOrEqual(25)
+    expect(xTicks.length).toBeGreaterThanOrEqual(15)
     expect(ownText(yTicks[0]!)).toBe('R1')
     expect(ownText(xTicks[0]!)).toBe('C1')
 
-    const svg = host.querySelector<SVGSVGElement>('svg.diui-chart-svg')!
     act(() => { svg.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
     expect(host.querySelector('.diui-tooltip-head')?.textContent).toBe('R1 · C1')
   })
@@ -300,6 +343,8 @@ describe('Plot SVG label layout', () => {
     expect(titled[0]!.querySelector('title')?.textContent).toBe(longX)
     expect(ownText(titled[1]!).endsWith('…')).toBe(true)
     expect(titled[1]!.querySelector('title')?.textContent).toBe(longY)
+    // yLabel has enough top headroom for 12px CJK ascenders
+    expect(Number(titled[1]!.getAttribute('y'))).toBeGreaterThanOrEqual(14)
   })
 })
 
@@ -337,5 +382,28 @@ describe('GeoMap greedy 2D marker label placement', () => {
     const m3Text = m3.querySelector('text')
     expect(m3Text).not.toBeNull()
     expect(m3Text!.getAttribute('text-anchor')).toBe('end')
+  })
+
+  it('re-truncates centered selected marker label on narrow 240px map so it stays within horizontal bounds', () => {
+    mockContainerWidth(240)
+    show('Map', {
+      title: 'Narrow Map',
+      center: { lat: 31.23, lon: 121.47 },
+      zoom: 10,
+      selected: 'sel',
+      markers: [
+        { id: 'sel', lat: 31.23, lon: 121.47, label: '超长居中选中标记点名称测试用于验证窄屏重新截断不溢出边界' },
+      ],
+    }, 'map-narrow')
+    const selText = host.querySelector('[data-marker="sel"] text')
+    expect(selText).not.toBeNull()
+    const x = Number(selText!.getAttribute('x'))
+    const anchor = selText!.getAttribute('text-anchor')
+    const w = estimateTextWidth(ownText(selText!), SVG_LABEL_FONT_SIZE)
+    if (anchor === 'start') {
+      expect(x + w).toBeLessThanOrEqual(240)
+    } else {
+      expect(x - w).toBeGreaterThanOrEqual(0)
+    }
   })
 })

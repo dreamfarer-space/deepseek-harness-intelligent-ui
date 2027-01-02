@@ -5,7 +5,7 @@ import type { Translate } from '../types/dsh.ts'
 import { PALETTE, useLayoutWidth } from './Chart.tsx'
 import { Inline } from './inline.tsx'
 import { worldLand } from './map-land.ts'
-import { estimateTextWidth, truncateToWidth } from './svg-labels.ts'
+import { estimateTextWidth, SVG_LABEL_FONT_SIZE, truncateToWidth } from './svg-labels.ts'
 
 const TILE = 256
 const MAX_LAT = 85.0511287798
@@ -249,31 +249,51 @@ export function GeoMap(props: GeoMapProps) {
   {
     const maxLabelW = Math.min(180, Math.max(60, W * 0.45))
     const boxes: { left: number; right: number; top: number; bottom: number }[] = []
-    const collides = (a: { left: number; right: number; top: number; bottom: number }) =>
+    const markerBoxes = inBounds.map(item => {
+      const r = item.on ? 8 : 6
+      return { id: item.m.id, left: item.sx - r, right: item.sx + r, top: item.sy - r, bottom: item.sy + r }
+    })
+    const collides = (a: { left: number; right: number; top: number; bottom: number }, ownerId: string) =>
       boxes.some(b => a.left < b.right + 2 && a.right + 2 > b.left && a.top < b.bottom + 2 && a.bottom + 2 > b.top)
+      || markerBoxes.some(b => b.id !== ownerId && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)
     // Process selected marker first so its label is always placed and non-selected labels yield to it.
     const candidates = [
       ...inBounds.filter(item => item.on),
       ...(showLabels ? inBounds.filter(item => !item.on) : []),
     ]
     for (const item of candidates) {
-      const text = truncateToWidth(item.m.label, maxLabelW, 12)
+      let text = truncateToWidth(item.m.label, maxLabelW, SVG_LABEL_FONT_SIZE)
       if (!text) continue
-      const lw = estimateTextWidth(text, 12) + 4
-      const top = item.sy - 8
-      const bottom = item.sy + 8
+      let lw = estimateTextWidth(text, SVG_LABEL_FONT_SIZE) + 4
+      const labelY = item.on ? clamp(item.sy, 10, H - 10) : item.sy
+      const top = labelY - 8
+      const bottom = labelY + 8
       const rightCand = { x: item.sx + 10, anchor: 'start' as const, box: { left: item.sx + 8, right: item.sx + 10 + lw, top, bottom } }
       const leftCand = { x: item.sx - 10, anchor: 'end' as const, box: { left: item.sx - 10 - lw, right: item.sx - 8, top, bottom } }
       const nearRight = rightCand.box.right > W - 6
       const order = nearRight ? [leftCand, rightCand] : [rightCand, leftCand]
       if (item.on) {
-        const chosen = order.find(c => c.box.left >= 2 && c.box.right <= W - 2) ?? order[0]!
-        placedLabels.set(item.m.id, { x: chosen.x, y: item.sy + 4, anchor: chosen.anchor, text })
+        let chosen = order.find(c => c.box.left >= 2 && c.box.right <= W - 2)
+        if (!chosen) {
+          // Both sides overflow: pick the wider side and re-truncate to fit cleanly within bounds.
+          const rightSpace = W - 2 - (item.sx + 10)
+          const leftSpace = (item.sx - 10) - 2
+          const useRight = rightSpace >= leftSpace
+          const avail = Math.max(SVG_LABEL_FONT_SIZE, Math.min(maxLabelW, (useRight ? rightSpace : leftSpace) - 4))
+          text = truncateToWidth(item.m.label, avail, SVG_LABEL_FONT_SIZE) || text
+          lw = estimateTextWidth(text, SVG_LABEL_FONT_SIZE) + 4
+          chosen = useRight
+            ? { x: item.sx + 10, anchor: 'start' as const, box: { left: item.sx + 8, right: item.sx + 10 + lw, top, bottom } }
+            : { x: item.sx - 10, anchor: 'end' as const, box: { left: item.sx - 10 - lw, right: item.sx - 8, top, bottom } }
+        }
+        placedLabels.set(item.m.id, { x: chosen.x, y: labelY + 4, anchor: chosen.anchor, text })
         boxes.push(chosen.box)
       } else {
-        const chosen = order.find(c => c.box.left >= 2 && c.box.right <= W - 2 && !collides(c.box))
+        const chosen = order.find(
+          c => c.box.left >= 2 && c.box.right <= W - 2 && c.box.top >= 2 && c.box.bottom <= H - 2 && !collides(c.box, item.m.id),
+        )
         if (chosen) {
-          placedLabels.set(item.m.id, { x: chosen.x, y: item.sy + 4, anchor: chosen.anchor, text })
+          placedLabels.set(item.m.id, { x: chosen.x, y: labelY + 4, anchor: chosen.anchor, text })
           boxes.push(chosen.box)
         }
       }
