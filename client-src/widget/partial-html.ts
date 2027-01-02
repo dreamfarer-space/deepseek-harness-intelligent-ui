@@ -19,8 +19,9 @@
  *    accessors, removing all comments, forbidden elements across all namespaces
  *    (`script`, `style`, `head`, `base`, `link`, `meta`, `iframe`, `xmp`,
  *    `noembed`, `noframes`, `noscript`), HTML-namespace `title` (preserving
- *    `<svg><title>` and `<math><title>`), malformed tag names, and all `on*`
- *    event handler attributes, recursively sanitizing nested `<template>`
+ *    `<svg><title>` and `<math><title>`), malformed tag names, all `on*`
+ *    event handler attributes, and dangerous URI protocols (`javascript:`,
+ *    `vbscript:`) on URL attributes, recursively sanitizing nested `<template>`
  *    contents, and compensating for HTML5's leading-newline stripping in
  *    `<textarea>`, `<pre>`, and `<listing>` across re-parses.
  */
@@ -41,9 +42,59 @@ const FORBIDDEN_ELEMENTS = new Set([
 
 const LEADING_NEWLINE_ELEMENTS = new Set(['textarea', 'pre', 'listing'])
 
+const URL_ATTRS = new Set([
+  'href',
+  'xlink:href',
+  'action',
+  'formaction',
+  'src',
+  'data',
+  'poster',
+])
+
 const XHTML_NS = 'http://www.w3.org/1999/xhtml'
 const VALID_TAG_NAME_RE = /^[a-z][a-z0-9:._-]*$/i
 const TRAILING_ENTITY_RE = /&[#a-zA-Z0-9]{0,10}$/
+const URL_CONTROL_AND_SPACE_RE = /[\u0000-\u0020]+/g
+const DANGEROUS_URL_PROTOCOL_RE = /^(?:javascript|vbscript):/i
+const HTML_ENTITY_RE = /&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z]+));?/gi
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  colon: ':',
+  tab: '\t',
+  newline: '\n',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+}
+
+function decodeHtmlEntities(input: string): string {
+  if (!input.includes('&')) return input
+  return input.replace(
+    HTML_ENTITY_RE,
+    (match, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
+      if (hex !== undefined) {
+        const cp = Number.parseInt(hex, 16)
+        return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '\uFFFD'
+      }
+      if (dec !== undefined) {
+        const cp = Number.parseInt(dec, 10)
+        return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '\uFFFD'
+      }
+      if (named !== undefined) {
+        const mapped = NAMED_HTML_ENTITIES[named.toLowerCase()]
+        if (mapped !== undefined) return mapped
+      }
+      return match
+    },
+  )
+}
+
+function hasDangerousUrlProtocol(value: string): boolean {
+  const normalized = value.replace(URL_CONTROL_AND_SPACE_RE, '')
+  return DANGEROUS_URL_PROTOCOL_RE.test(normalized)
+}
 
 // Lightweight fallback patterns used only in non-DOM environments (e.g. pure Node tests).
 const FALLBACK_FORBIDDEN_BLOCK_RE =
@@ -92,6 +143,10 @@ function sanitizeWithDom(trimmed: string): string {
   const namespaceUriGet = Object.getOwnPropertyDescriptor(Element.prototype, 'namespaceURI')?.get
   const attributesGet = Object.getOwnPropertyDescriptor(Element.prototype, 'attributes')?.get
   const removeAttributeNodeFn = Element.prototype.removeAttributeNode
+  const attrNameGet =
+    typeof Attr !== 'undefined' ? Object.getOwnPropertyDescriptor(Attr.prototype, 'name')?.get : undefined
+  const attrValueGet =
+    typeof Attr !== 'undefined' ? Object.getOwnPropertyDescriptor(Attr.prototype, 'value')?.get : undefined
   const innerHtmlGet = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML')?.get
   const templateContentGet =
     typeof HTMLTemplateElement !== 'undefined'
@@ -141,8 +196,16 @@ function sanitizeWithDom(trimmed: string): string {
         attributesGet ? (attributesGet.call(el) as NamedNodeMap) : el.attributes,
       )
       for (const attr of attrs) {
-        if (attr.name.toLowerCase().startsWith('on')) {
+        const attrName = (attrNameGet ? (attrNameGet.call(attr) as string) : attr.name).toLowerCase()
+        if (attrName.startsWith('on')) {
           removeAttributeNodeFn.call(el, attr)
+          continue
+        }
+        if (URL_ATTRS.has(attrName)) {
+          const attrValue = attrValueGet ? (attrValueGet.call(attr) as string) : attr.value
+          if (hasDangerousUrlProtocol(attrValue)) {
+            removeAttributeNodeFn.call(el, attr)
+          }
         }
       }
 
@@ -200,21 +263,30 @@ function stripEventAttrsFromOpenTag(tag: string): string {
     while (i < len && !/[\s=/>]/.test(tag.charAt(i))) i++
     const attrName = tag.slice(nameStart, i)
     let attrEnd = i
+    let rawValue = ''
+    let hasValue = false
     let j = i
     while (j < len && /\s/.test(tag.charAt(j))) j++
     if (j < len && tag.charAt(j) === '=') {
+      hasValue = true
       j++
       while (j < len && /\s/.test(tag.charAt(j))) j++
+      const valStart = j
       if (j < len && (tag.charAt(j) === '"' || tag.charAt(j) === "'")) {
         const q = tag.charAt(j++)
         while (j < len && tag.charAt(j) !== q) j++
+        rawValue = tag.slice(valStart + 1, j)
         if (j < len) j++
       } else {
-        while (j < len && !/[\s/>]/.test(tag.charAt(j))) j++
+        while (j < len && !/[\s>]/.test(tag.charAt(j)) && !(tag.charAt(j) === '/' && tag.charAt(j + 1) === '>')) j++
+        rawValue = tag.slice(valStart, j)
       }
       attrEnd = j
     }
-    if (!attrName.toLowerCase().startsWith('on')) {
+    const lowerAttrName = attrName.toLowerCase()
+    const isDangerousUrl =
+      hasValue && URL_ATTRS.has(lowerAttrName) && hasDangerousUrlProtocol(decodeHtmlEntities(rawValue))
+    if (!lowerAttrName.startsWith('on') && !isDangerousUrl) {
       out += (sep || ' ') + tag.slice(nameStart, attrEnd)
     }
     i = attrEnd
