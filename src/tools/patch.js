@@ -29,14 +29,18 @@ const nodeSchema = () => ({
 
 /**
  * The UIs of the calling conversation, or an explanation why there are none.
- * Combines the incremental `sessionProjections` state (which covers PTC
- * `tool/ptc-dispatch` sub-calls and pre-compaction turns) with
- * `session.deriveMessages()` fallback for older hosts and unit tests.
+ * Prefers the incremental `sessionProjections` state (which covers PTC
+ * `tool/ptc-dispatch` sub-calls and pre-compaction turns) and skips
+ * `session.deriveMessages()` history replay when the projection already holds
+ * the target UI at a sufficient version; falls back to `deriveMessages()` for
+ * older hosts, unit tests, missing UIs, or behind-version projections.
  * @param {any} exec - ToolRunContext.
  * @param {ReturnType<import('../config.js').resolveConfig>} config
- * @param {() => any} [getProjection]
+ * @param {(() => any) | undefined} [getProjection]
+ * @param {string} [uiId]
+ * @param {unknown} [baseVersion]
  */
-async function conversationUis(exec, config, getProjection) {
+async function conversationUis(exec, config, getProjection, uiId, baseVersion) {
   const session = exec?.agent?.session;
   if (!session) return undefined;
   let projected;
@@ -49,6 +53,10 @@ async function conversationUis(exec, config, getProjection) {
       }
     }
   } catch { /* fallback to deriveMessages when session is a test double */ }
+  const hit = typeof uiId === 'string' ? projected?.get(uiId) : undefined;
+  if (hit && (!Number.isInteger(baseVersion) || (hit.version ?? 0) >= baseVersion)) {
+    return projected;
+  }
   let derived;
   if (typeof session.deriveMessages === 'function') {
     try {
@@ -155,7 +163,7 @@ export function createPatchTool(config, getProjection) {
       if (typeof args !== 'object' || args === null || typeof args.uiId !== 'string' || args.uiId === '') {
         return refuse(['uiId: expected the uiId of a UI shown earlier in this conversation']);
       }
-      const uis = await conversationUis(exec, config, getProjection);
+      const uis = await conversationUis(exec, config, getProjection, args.uiId, args.baseVersion);
       if (!uis) return refuse([`${PATCH_TOOL} is only available inside a conversation; call ${RENDER_TOOL} with the complete UI`], 'unavailable');
       const ui = uis.get(args.uiId);
       if (!ui) {
