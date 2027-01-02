@@ -143,16 +143,17 @@ export const STYLES = `
 .diui-diff-del{color:var(--ui-error);font-variant-numeric:tabular-nums}
 .diui-diff-file{border:1px solid var(--ui-border);border-radius:var(--ui-radius);overflow:hidden}
 .diui-diff-head{display:flex;align-items:center;gap:8px;width:100%;border:0;background:var(--ui-surface);color:var(--ui-text);font:inherit;font-size:12px;padding:8px 12px;cursor:pointer;text-align:left}
+.diui-diff-head .diui-badge,.diui-diff-head .diui-diff-add,.diui-diff-head .diui-diff-del{white-space:nowrap;flex-shrink:0}
 .diui-diff-head:focus-visible,.diui-tree-toggle:focus-visible,.diui-diff-skip:focus-visible,.diui-json-copy:focus-visible{outline:2px solid var(--ui-accent);outline-offset:-2px}
 .diui-diff-path{font-family:var(--ui-mono);overflow-wrap:anywhere;flex:1 1 auto;min-width:0}
 .diui-diff-body{overflow:auto;max-height:520px;font-family:var(--ui-mono);font-size:12px;line-height:1.5}
 .diui-diff-line{display:grid;grid-template-columns:auto auto 1.4em 1fr;min-width:max-content}
 .diui-diff-line[data-op="+"]{background:color-mix(in srgb,var(--ui-success) 14%,transparent)}
 .diui-diff-line[data-op="-"]{background:color-mix(in srgb,var(--ui-error) 14%,transparent)}
-.diui-diff-no{color:var(--ui-muted);text-align:right;padding:0 6px;min-width:3.2em;user-select:none;border-right:1px solid var(--ui-border)}
+.diui-diff-no{color:var(--ui-muted);text-align:right;padding:0 6px;min-width:3.2em;font-variant-numeric:tabular-nums;user-select:none;border-right:1px solid var(--ui-border)}
 .diui-diff-sign{text-align:center;user-select:none;color:var(--ui-muted)}
 .diui-diff-text{white-space:pre;overflow-wrap:normal;padding-right:12px;font:inherit;background:none}
-.diui-diff-gap,.diui-diff-skip{display:block;width:100%;text-align:left;border:0;padding:2px 10px;font:inherit;font-size:11px;color:var(--ui-muted);background:color-mix(in srgb,var(--ui-accent) 6%,var(--ui-bg))}
+.diui-diff-gap,.diui-diff-skip{display:block;width:100%;text-align:left;border:0;padding:2px 10px;font:inherit;font-family:var(--ui-font);font-size:12px;color:var(--ui-muted);background:color-mix(in srgb,var(--ui-accent) 6%,var(--ui-bg))}
 .diui-diff-skip{cursor:pointer}
 .diui-diff-skip:hover{color:var(--ui-accent)}
 .diui-tree,.diui-json{font-size:13px;min-width:0}

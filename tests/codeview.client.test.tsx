@@ -156,7 +156,10 @@ describe('CodeDiff', () => {
     expect(diffLinesEls.length).toBeGreaterThan(0)
     for (const line of diffLinesEls) {
       expect(line.getAttribute('role')).toBe('row')
-      expect(line.querySelector('.diui-diff-sign')?.getAttribute('role')).toBe('cell')
+      const sign = line.querySelector('.diui-diff-sign')
+      expect(sign?.getAttribute('role')).toBe('cell')
+      const op = line.getAttribute('data-op')
+      expect(sign?.getAttribute('aria-label')).toBe(op === '+' ? en['diff.added'] : op === '-' ? en['diff.deleted'] : null)
       expect(line.querySelector('.diui-diff-text')?.getAttribute('role')).toBe('cell')
       const lineNos = line.querySelectorAll('.diui-diff-no')
       expect(lineNos).toHaveLength(2)
