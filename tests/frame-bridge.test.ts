@@ -84,11 +84,36 @@ describe('bridge guard', () => {
     expect(() => guard.admitPrompt('123456')).toThrow(/exceeds 5/)
     expect(() => guard.admitLink('http://ok.dev')).toThrow(/https/)
     expect(() => guard.admitLink('https://evil.dev')).toThrow(/not an allowed origin/)
+    expect(() => guard.admitLink('https://user:pass@ok.dev/a')).toThrow(/credentials/)
+    expect(() => guard.admitLink('https://user@ok.dev/a')).toThrow(/credentials/)
+    expect(() => guard.admitLink('https://:pass@ok.dev/a')).toThrow(/credentials/)
+    expect(() => guard.admitLink(null)).toThrow(/absolute https URL/)
+    expect(() => guard.admitLink(undefined)).toThrow(/absolute https URL/)
+    expect(() => guard.admitLink(123)).toThrow(/absolute https URL/)
+    expect(() => guard.admitLink({})).toThrow(/absolute https URL/)
+    expect(() => guard.admitLink({ toString() { throw new Error('boom') } })).toThrow(/absolute https URL/)
+    expect(() => guard.admitLink(Symbol('bad'))).toThrow(/absolute https URL/)
     expect(guard.admitLink('https://ok.dev/a?b=1')).toBe('https://ok.dev/a?b=1')
     const pendingGuard = new BridgeGuard({ policy: PENDING_POLICY, armDelayMs: 0 })
     expect(() => pendingGuard.admitLink('https://ok.dev/a')).toThrow(/not allowed/)
     const closedGuard = new BridgeGuard({ policy: CLOSED_POLICY, armDelayMs: 0 })
     expect(() => closedGuard.admitLink('https://ok.dev/a')).toThrow(/not allowed/)
+  })
+
+  it('refuses openLink during the arm window, rate-limits bursts, and tracks lastLink independently from lastSend', () => {
+    let now = 1000
+    const guard = new BridgeGuard({ policy: DEFAULT_POLICY, now: () => now })
+    expect(() => guard.admitLink('https://example.com/a')).toThrow(/user action/)
+    now += 1000
+    expect(guard.admitLink('https://example.com/a')).toBe('https://example.com/a')
+    // Clicking a link must not rate-limit a subsequent sendPrompt call.
+    expect(guard.admitPrompt('hello')).toBe('hello')
+    // Rapid repeated openLink is rate-limited.
+    expect(() => guard.admitLink('https://example.com/b')).toThrow(/too often/)
+    now += 2000
+    // Sending a prompt must not rate-limit a subsequent openLink call.
+    expect(guard.admitPrompt('world')).toBe('world')
+    expect(guard.admitLink('https://example.com/b')).toBe('https://example.com/b')
   })
 
   it('reads only well-formed messages carrying the frame token', () => {
