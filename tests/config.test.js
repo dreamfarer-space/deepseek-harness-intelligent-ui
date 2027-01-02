@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { Config, DEFAULTS, clientPolicy, resolveConfig } from '../src/config.js'
+import { Config, DEFAULTS, VOLATILE_BOUNDS, clientPolicy, resolveConfig } from '../src/config.js'
+import { policyFromMeta } from '../client-src/policy.ts'
 import { createWidgetTool, validateWidget } from '../src/tools/widget.js'
 import { createComposeTool } from '../src/tools/compose.js'
 import { createRenderTool } from '../src/tools/render.js'
@@ -150,6 +151,10 @@ describe('volatile runtime coercion and bounds clamping', () => {
         maxZoom: 22,
       },
     })
+
+    // Huge finite values (e.g. 1e308) are capped at the finite upper bound instead of disabling size checks.
+    raw.maxWidgetBytes[VOLATILE_WRITE](1e308)
+    expect(config.maxWidgetBytes).toBe(VOLATILE_BOUNDS.maxWidgetBytes.max)
   })
 
   it('falls back to DEFAULTS on non-finite/non-numeric volatile writes and enforces widget size limits', async () => {
@@ -173,29 +178,37 @@ describe('volatile runtime coercion and bounds clamping', () => {
       expect(config.mapTileMaxZoom).toBe(DEFAULTS.mapTileMaxZoom)
 
       const errors = validateWidget(oversizedWidget, config)
-      expect(errors.join()).toMatch(/limit is 400000/)
+      expect(errors.join()).toMatch(/limit is 400000\b/)
       expect((await widgetTool.execute(oversizedWidget)).ok).toBe(false)
       expect((await composeTool.execute(oversizedComposition, { callId: 'c-oversize' })).ok).toBe(false)
     }
   })
 
-  it('guards validateWidget against invalid or under-minimum maxWidgetBytes when called directly without resolveConfig', () => {
+  it('guards validateWidget against invalid or huge maxWidgetBytes while preserving strict positive limits for direct callers', () => {
     const oversized = { html: 'x'.repeat(500_011) }
-    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 'invalid', null, {}, undefined]) {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 'invalid', null, {}, undefined, 0, -50]) {
       const errors = validateWidget(oversized, /** @type {any} */ ({ maxWidgetBytes: bad }))
-      expect(errors.join()).toMatch(/limit is 400000/)
+      expect(errors.join()).toMatch(/limit is 400000\b/)
     }
-    expect(validateWidget(oversized).join()).toMatch(/limit is 400000/)
+    expect(validateWidget(oversized).join()).toMatch(/limit is 400000\b/)
 
-    const aboveMin = { html: 'x'.repeat(10_001) }
-    for (const tiny of [-50, 0, 10, 9999]) {
-      const errors = validateWidget(aboveMin, { maxWidgetBytes: tiny })
-      expect(errors.join()).toMatch(/limit is 10000/)
-    }
-    expect(validateWidget({ html: 'x'.repeat(10_000) }, { maxWidgetBytes: 10 })).toEqual([])
+    // Direct non-volatile resolveConfig and validateWidget respect stricter positive limits (e.g. 1000) without loosening to 10000.
+    const tightConfig = resolveConfig({ maxWidgetBytes: 1000 })
+    expect(tightConfig.maxWidgetBytes).toBe(1000)
+    expect(validateWidget({ html: 'x'.repeat(1001) }, tightConfig).join()).toMatch(/limit is 1000\b/)
+    expect(validateWidget({ html: 'x'.repeat(1000) }, tightConfig)).toEqual([])
+    expect(validateWidget({ html: 'x'.repeat(11) }, { maxWidgetBytes: 10 }).join()).toMatch(/limit is 10\b/)
+    expect(validateWidget({ html: 'x'.repeat(10) }, { maxWidgetBytes: 10 })).toEqual([])
+
+    // Direct non-volatile huge finite values are capped at VOLATILE_BOUNDS.maxWidgetBytes.max.
+    expect(resolveConfig({ maxWidgetBytes: 1e308 }).maxWidgetBytes).toBe(VOLATILE_BOUNDS.maxWidgetBytes.max)
+    const aboveCap = { html: 'x'.repeat(VOLATILE_BOUNDS.maxWidgetBytes.max + 1) }
+    expect(validateWidget(aboveCap, { maxWidgetBytes: 1e308 }).join()).toMatch(
+      new RegExp(`limit is ${VOLATILE_BOUNDS.maxWidgetBytes.max}\\b`),
+    )
   })
 
-  it('coerces invalid allowlists, booleans, and strings across all 10 volatile fields without crashing any UI tool', async () => {
+  it('fails closed on malformed allowlists and coerces invalid booleans/strings across all 10 volatile fields without crashing any UI tool', async () => {
     const raw = Config({})
     const config = resolveConfig(raw)
     const renderTool = createRenderTool(config)
@@ -203,6 +216,22 @@ describe('volatile runtime coercion and bounds clamping', () => {
     const widgetTool = createWidgetTool(config)
     const composeTool = createComposeTool(config)
     const allTools = [renderTool, patchTool, widgetTool, composeTool]
+
+    // Unset (undefined) volatile allowlists fall back to DEFAULTS (cdnAllowlist -> 3 public CDNs; origin lists -> [] unrestricted).
+    raw.cdnAllowlist[VOLATILE_WRITE](undefined)
+    raw.openLinkAllowedOrigins[VOLATILE_WRITE](undefined)
+    raw.mediaAllowedOrigins[VOLATILE_WRITE](undefined)
+    expect(config.cdnAllowlist).toEqual(DEFAULTS.cdnAllowlist)
+    expect(config.openLinkAllowedOrigins).toEqual([])
+    expect(config.mediaAllowedOrigins).toEqual([])
+    const unsetPolicy = clientPolicy(config)
+    expect(unsetPolicy).toMatchObject({
+      cdn: [...DEFAULTS.cdnAllowlist],
+      openLinkOrigins: [],
+      allowMedia: true,
+      mediaOrigins: [],
+    })
+    expect(unsetPolicy.allowOpenLink).toBeUndefined()
 
     for (const bad of [null, 123, {}, Number.NaN, Number.POSITIVE_INFINITY, 'invalid']) {
       raw.cdnAllowlist[VOLATILE_WRITE](bad)
@@ -223,38 +252,47 @@ describe('volatile runtime coercion and bounds clamping', () => {
       const expectedZoom = isFiniteNum ? 22 : DEFAULTS.mapTileMaxZoom
       const expectedStr = typeof bad === 'string' ? bad : ''
 
-      expect(config.cdnAllowlist).toEqual(DEFAULTS.cdnAllowlist)
+      // Malformed defined allowlists fail closed: cdnAllowlist -> [], origin lists -> null (not []).
+      expect(config.cdnAllowlist).toEqual([])
       expect(config.allowNetwork).toBe(DEFAULTS.allowNetwork)
       expect(config.maxWidgetHeight).toBe(expectedHeight)
       expect(config.maxWidgetBytes).toBe(expectedBytes)
       expect(config.sendPromptMaxChars).toBe(expectedPrompt)
-      expect(config.openLinkAllowedOrigins).toEqual(DEFAULTS.openLinkAllowedOrigins)
+      expect(config.openLinkAllowedOrigins).toBeNull()
       expect(config.mapTileUrl).toBe(expectedStr)
       expect(config.mapTileAttribution).toBe(expectedStr)
       expect(config.mapTileMaxZoom).toBe(expectedZoom)
-      expect(config.mediaAllowedOrigins).toEqual(DEFAULTS.mediaAllowedOrigins)
+      expect(config.mediaAllowedOrigins).toBeNull()
 
       const expectedPolicy = {
-        cdn: [...DEFAULTS.cdnAllowlist],
+        cdn: [],
         allowNetwork: false,
         maxHeight: expectedHeight,
         sendPromptMaxChars: expectedPrompt,
         openLinkOrigins: [],
+        allowOpenLink: false,
         mapTiles: null,
-        allowMedia: true,
+        allowMedia: false,
         mediaOrigins: [],
       }
       const policy = clientPolicy(config)
       expect(policy).toEqual(expectedPolicy)
+      expect(policyFromMeta({ policy })).toMatchObject({
+        cdn: [],
+        allowOpenLink: false,
+        openLinkOrigins: [],
+        allowMedia: false,
+        mediaOrigins: [],
+      })
 
       // Mutating returned arrays must not contaminate DEFAULTS or subsequent reads.
       policy.cdn.push('https://evil.example')
       policy.openLinkOrigins.push('https://evil.example')
       policy.mediaOrigins.push('https://evil.example')
       expect(DEFAULTS.cdnAllowlist).not.toContain('https://evil.example')
-      expect(config.cdnAllowlist).not.toContain('https://evil.example')
-      expect(config.openLinkAllowedOrigins).toEqual([])
-      expect(config.mediaAllowedOrigins).toEqual([])
+      expect(config.cdnAllowlist).toEqual([])
+      expect(config.openLinkAllowedOrigins).toBeNull()
+      expect(config.mediaAllowedOrigins).toBeNull()
 
       for (const tool of allTools) {
         expect(typeof tool.description).toBe('string')
@@ -262,15 +300,41 @@ describe('volatile runtime coercion and bounds clamping', () => {
       }
     }
 
-    // Mixed arrays filter out non-string elements rather than throwing or leaking non-strings.
+    // Arrays containing any non-string element also fail closed instead of silently dropping entries or opening to [].
     raw.cdnAllowlist[VOLATILE_WRITE](['https://cdn.example', 123, null, {}])
     raw.openLinkAllowedOrigins[VOLATILE_WRITE]([null, 'https://links.example', 42])
     raw.mediaAllowedOrigins[VOLATILE_WRITE]([{}, 'https://media.example', undefined])
-    expect(clientPolicy(config)).toMatchObject({
+    expect(config.cdnAllowlist).toEqual([])
+    expect(config.openLinkAllowedOrigins).toBeNull()
+    expect(config.mediaAllowedOrigins).toBeNull()
+    const mixedPolicy = clientPolicy(config)
+    expect(mixedPolicy).toMatchObject({
+      cdn: [],
+      openLinkOrigins: [],
+      allowOpenLink: false,
+      allowMedia: false,
+      mediaOrigins: [],
+    })
+    expect(policyFromMeta({ policy: mixedPolicy })).toMatchObject({
+      cdn: [],
+      openLinkOrigins: [],
+      allowOpenLink: false,
+      allowMedia: false,
+      mediaOrigins: [],
+    })
+
+    // Valid string arrays restore normal allowlist behavior.
+    raw.cdnAllowlist[VOLATILE_WRITE](['https://cdn.example'])
+    raw.openLinkAllowedOrigins[VOLATILE_WRITE](['https://links.example'])
+    raw.mediaAllowedOrigins[VOLATILE_WRITE](['https://media.example'])
+    const validPolicy = clientPolicy(config)
+    expect(validPolicy).toMatchObject({
       cdn: ['https://cdn.example'],
       openLinkOrigins: ['https://links.example'],
+      allowMedia: true,
       mediaOrigins: ['https://media.example'],
     })
+    expect(validPolicy.allowOpenLink).toBeUndefined()
 
     // All 4 tools still execute cleanly under coerced volatile state.
     const renderRes = await renderTool.execute({

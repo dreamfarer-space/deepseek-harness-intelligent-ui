@@ -30,6 +30,13 @@ export const DEFAULTS = Object.freeze({
   mediaAllowedOrigins: Object.freeze([]),
 });
 
+export const VOLATILE_BOUNDS = Object.freeze({
+  maxWidgetHeight: Object.freeze({ min: 200, max: 8000 }),
+  maxWidgetBytes: Object.freeze({ min: 10_000, max: 2_000_000 }),
+  sendPromptMaxChars: Object.freeze({ min: 100, max: 20_000 }),
+  mapTileMaxZoom: Object.freeze({ min: 1, max: 22 }),
+});
+
 export const Config = Schema.object({
   enableCatalog: Schema.boolean().default(DEFAULTS.enableCatalog)
     .description('Register `ui_render` (declarative cards, tables, charts, forms).'),
@@ -45,11 +52,11 @@ export const Config = Schema.object({
     .description('Origins widgets may load scripts, styles, fonts and images from (CSP).'),
   allowNetwork: Schema.boolean().default(DEFAULTS.allowNetwork).volatile()
     .description('Allow widgets to fetch()/WebSocket to the CDN allowlist (CSP connect-src). Off: no script network calls. Resource elements (img/script/style/font/media) still reach allowlisted origins; set cdnAllowlist to [] to block external resource requests. Self-navigation can still send data in its URL.'),
-  maxWidgetHeight: Schema.natural().min(200).max(8000).default(DEFAULTS.maxWidgetHeight).volatile()
+  maxWidgetHeight: Schema.natural().min(VOLATILE_BOUNDS.maxWidgetHeight.min).max(VOLATILE_BOUNDS.maxWidgetHeight.max).default(DEFAULTS.maxWidgetHeight).volatile()
     .description('Maximum widget frame height in pixels.'),
-  maxWidgetBytes: Schema.natural().min(10000).default(DEFAULTS.maxWidgetBytes).volatile()
+  maxWidgetBytes: Schema.natural().min(VOLATILE_BOUNDS.maxWidgetBytes.min).max(VOLATILE_BOUNDS.maxWidgetBytes.max).default(DEFAULTS.maxWidgetBytes).volatile()
     .description('Reject widgets whose html+css+js exceed this many characters.'),
-  sendPromptMaxChars: Schema.natural().min(100).max(20000).default(DEFAULTS.sendPromptMaxChars).volatile()
+  sendPromptMaxChars: Schema.natural().min(VOLATILE_BOUNDS.sendPromptMaxChars.min).max(VOLATILE_BOUNDS.sendPromptMaxChars.max).default(DEFAULTS.sendPromptMaxChars).volatile()
     .description('Longest message a widget, button or form may send back to the conversation.'),
   openLinkAllowedOrigins: Schema.array(Schema.string()).default([]).volatile()
     .description('If non-empty, widgets may only open https links on these origins.'),
@@ -57,7 +64,7 @@ export const Config = Schema.object({
     .description('Raster tile URL template for the Map component, e.g. `https://tile.openstreetmap.org/{z}/{x}/{y}.png` (https, with {z}, {x} and {y}). Empty: maps draw the built-in offline world outline. Follow the provider usage policy.'),
   mapTileAttribution: Schema.string().default(DEFAULTS.mapTileAttribution).volatile()
     .description('Attribution shown on every tiled map, e.g. `© OpenStreetMap contributors`. Required by most tile providers.'),
-  mapTileMaxZoom: Schema.natural().min(1).max(22).default(DEFAULTS.mapTileMaxZoom).volatile()
+  mapTileMaxZoom: Schema.natural().min(VOLATILE_BOUNDS.mapTileMaxZoom.min).max(VOLATILE_BOUNDS.mapTileMaxZoom.max).default(DEFAULTS.mapTileMaxZoom).volatile()
     .description('Highest zoom level the tile provider serves.'),
   mediaAllowedOrigins: Schema.array(Schema.string()).default([]).volatile()
     .description('If non-empty, Image, Gallery, Video and Audio components load media only from these https origins; other sources show a placeholder. Empty: any https source (loaded without a Referer).'),
@@ -86,13 +93,26 @@ export const Config = Schema.object({
  * the value is non-numeric or non-finite (`NaN`, `Infinity`, `-Infinity`).
  * @param {unknown} value
  * @param {number} fallback
- * @param {number} min
- * @param {number} [max]
+ * @param {{ min: number, max: number }} bounds
  * @returns {number}
  */
-function normalizeNatural(value, fallback, min, max = Infinity) {
+function normalizeNatural(value, fallback, bounds) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  return Math.max(min, Math.min(max, Math.round(value)));
+  return Math.max(bounds.min, Math.min(bounds.max, Math.round(value)));
+}
+
+/**
+ * Normalize `maxWidgetBytes`: volatile writes are clamped to schema bounds
+ * (`10000..2000000`), while direct non-volatile callers may supply stricter
+ * positive integer limits (`1..2000000`) without being silently loosened.
+ * @param {unknown} value
+ * @param {boolean} isVolatile
+ * @returns {number}
+ */
+function normalizeMaxWidgetBytes(value, isVolatile) {
+  if (isVolatile) return normalizeNatural(value, DEFAULTS.maxWidgetBytes, VOLATILE_BOUNDS.maxWidgetBytes);
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return DEFAULTS.maxWidgetBytes;
+  return Math.min(VOLATILE_BOUNDS.maxWidgetBytes.max, Math.max(1, Math.round(value)));
 }
 
 /**
@@ -115,30 +135,47 @@ function normalizeString(value, fallback) {
   return typeof value === 'string' ? value : fallback;
 }
 
-/**
- * Return a fresh array of valid string entries, or a fresh copy of `fallback`
- * when `value` is not an array.
- * @param {unknown} value
- * @param {readonly string[]} fallback
- * @returns {string[]}
- */
-function normalizeStringArray(value, fallback) {
-  if (!Array.isArray(value)) return [...fallback];
-  return value.filter((item) => typeof item === 'string');
+/** @param {unknown} value @returns {value is readonly string[]} */
+function isStringArray(value) {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
 }
 
-/** @type {Record<string, (value: unknown) => unknown>} */
+/**
+ * Normalize `cdnAllowlist`: unset (`undefined`) uses `DEFAULTS.cdnAllowlist`;
+ * any defined non-array or array containing non-strings fails closed to `[]`.
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+function normalizeCdnAllowlist(value) {
+  if (value === undefined) return [...DEFAULTS.cdnAllowlist];
+  return isStringArray(value) ? [...value] : [];
+}
+
+/**
+ * Normalize an origin allowlist where `[]` means unrestricted HTTPS:
+ * unset (`undefined`) returns `[]`, a valid string array returns a fresh copy,
+ * and any malformed defined value returns `null` so `clientPolicy` fails closed
+ * instead of treating it as unrestricted.
+ * @param {unknown} value
+ * @returns {string[] | null}
+ */
+function normalizeOriginAllowlist(value) {
+  if (value === undefined) return [];
+  return isStringArray(value) ? [...value] : null;
+}
+
+/** @type {Record<string, (value: unknown, isVolatile: boolean) => unknown>} */
 const VOLATILE_NORMALIZERS = Object.freeze({
-  cdnAllowlist: (value) => normalizeStringArray(value, DEFAULTS.cdnAllowlist),
+  cdnAllowlist: (value) => normalizeCdnAllowlist(value),
   allowNetwork: (value) => normalizeBoolean(value, DEFAULTS.allowNetwork),
-  maxWidgetHeight: (value) => normalizeNatural(value, DEFAULTS.maxWidgetHeight, 200, 8000),
-  maxWidgetBytes: (value) => normalizeNatural(value, DEFAULTS.maxWidgetBytes, 10000),
-  sendPromptMaxChars: (value) => normalizeNatural(value, DEFAULTS.sendPromptMaxChars, 100, 20000),
-  openLinkAllowedOrigins: (value) => normalizeStringArray(value, DEFAULTS.openLinkAllowedOrigins),
+  maxWidgetHeight: (value) => normalizeNatural(value, DEFAULTS.maxWidgetHeight, VOLATILE_BOUNDS.maxWidgetHeight),
+  maxWidgetBytes: (value, isVolatile) => normalizeMaxWidgetBytes(value, isVolatile),
+  sendPromptMaxChars: (value) => normalizeNatural(value, DEFAULTS.sendPromptMaxChars, VOLATILE_BOUNDS.sendPromptMaxChars),
+  openLinkAllowedOrigins: (value) => normalizeOriginAllowlist(value),
   mapTileUrl: (value) => normalizeString(value, DEFAULTS.mapTileUrl),
   mapTileAttribution: (value) => normalizeString(value, DEFAULTS.mapTileAttribution),
-  mapTileMaxZoom: (value) => normalizeNatural(value, DEFAULTS.mapTileMaxZoom, 1, 22),
-  mediaAllowedOrigins: (value) => normalizeStringArray(value, DEFAULTS.mediaAllowedOrigins),
+  mapTileMaxZoom: (value) => normalizeNatural(value, DEFAULTS.mapTileMaxZoom, VOLATILE_BOUNDS.mapTileMaxZoom),
+  mediaAllowedOrigins: (value) => normalizeOriginAllowlist(value),
 });
 
 /**
@@ -160,8 +197,10 @@ export function resolveConfig(raw) {
     Object.defineProperty(config, key, {
       enumerable: true,
       get() {
-        const value = isVolatileRef(source[key]) ? source[key].get() : source[key];
-        if (normalize) return normalize(value);
+        const entry = source[key];
+        const isVolatile = isVolatileRef(entry);
+        const value = isVolatile ? entry.get() : entry;
+        if (normalize) return normalize(value, isVolatile);
         return value === undefined ? DEFAULTS[key] : value;
       },
     });
@@ -180,15 +219,18 @@ function isVolatileRef(value) {
  * @param {typeof DEFAULTS} config
  */
 export function clientPolicy(config) {
+  const openLinkValid = isStringArray(config.openLinkAllowedOrigins);
+  const mediaValid = isStringArray(config.mediaAllowedOrigins);
   return {
-    cdn: RESOURCE_MODE === 'offline' ? [] : [...config.cdnAllowlist],
-    allowNetwork: RESOURCE_MODE === 'offline' ? false : config.allowNetwork,
+    cdn: RESOURCE_MODE === 'offline' ? [] : (isStringArray(config.cdnAllowlist) ? [...config.cdnAllowlist] : []),
+    allowNetwork: RESOURCE_MODE === 'offline' ? false : config.allowNetwork === true,
     maxHeight: config.maxWidgetHeight,
     sendPromptMaxChars: config.sendPromptMaxChars,
-    openLinkOrigins: [...config.openLinkAllowedOrigins],
+    openLinkOrigins: openLinkValid ? [...config.openLinkAllowedOrigins] : [],
+    ...(openLinkValid ? {} : { allowOpenLink: false }),
     mapTiles: RESOURCE_MODE === 'offline' ? null : mapTiles(config),
-    allowMedia: RESOURCE_MODE !== 'offline',
-    mediaOrigins: [...config.mediaAllowedOrigins],
+    allowMedia: RESOURCE_MODE !== 'offline' && mediaValid,
+    mediaOrigins: mediaValid ? [...config.mediaAllowedOrigins] : [],
   };
 }
 
@@ -201,6 +243,8 @@ export function clientPolicy(config) {
 export function mapTiles(config) {
   const url = typeof config.mapTileUrl === 'string' ? config.mapTileUrl.trim() : '';
   if (!/^https:\/\/[^/?#\s]+\/\S*$/.test(url) || !['{z}', '{x}', '{y}'].every(p => url.includes(p))) return null;
-  const maxZoom = Number.isInteger(config.mapTileMaxZoom) ? Math.max(1, Math.min(22, config.mapTileMaxZoom)) : DEFAULTS.mapTileMaxZoom;
+  const maxZoom = Number.isInteger(config.mapTileMaxZoom)
+    ? Math.max(VOLATILE_BOUNDS.mapTileMaxZoom.min, Math.min(VOLATILE_BOUNDS.mapTileMaxZoom.max, config.mapTileMaxZoom))
+    : DEFAULTS.mapTileMaxZoom;
   return { url, attribution: String(config.mapTileAttribution ?? '').slice(0, 300), maxZoom };
 }
