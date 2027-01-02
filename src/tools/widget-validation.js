@@ -11,6 +11,8 @@
  * than relying on quote-aware scanning.
  */
 const SCRIPT_TAG_RE = /<script(?:[\s/>]|$)/i;
+const DEFAULT_MAX_WIDGET_BYTES = 400_000;
+const MAX_MAX_WIDGET_BYTES = 2_000_000;
 
 /**
  * Total character count across all text and string-array fields of a widget payload:
@@ -81,8 +83,11 @@ export function validateWidget(args, config) {
     errors.push('html: must not contain <script>; put code in jsFunctions/jsExpressions');
   }
   const size = widgetSize(record);
-  const maxBytes = config?.maxWidgetBytes;
-  if (typeof maxBytes === 'number' && size > maxBytes) {
+  const rawMaxBytes = config?.maxWidgetBytes;
+  const maxBytes = typeof rawMaxBytes === 'number' && Number.isFinite(rawMaxBytes) && rawMaxBytes > 0
+    ? Math.min(MAX_MAX_WIDGET_BYTES, Math.max(1, Math.round(rawMaxBytes)))
+    : DEFAULT_MAX_WIDGET_BYTES;
+  if (size > maxBytes) {
     errors.push(`widget is ${size} characters; the limit is ${maxBytes}`);
   }
   return errors;
