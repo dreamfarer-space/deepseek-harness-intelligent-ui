@@ -278,12 +278,27 @@ export function Heatmap(props: HeatmapProps) {
               )
             }))}
           </svg>
-          {cur && (
-            <div className="diui-tooltip" role="status" style={{ left: `${((labelW + cell * cur.c + cell / 2) / VW) * 100}%`, top: `${((top + cell * cur.r) / H) * 100}%`, transform: 'translate(-50%, calc(-100% - 4px))' }}>
-              <div className="diui-tooltip-head">{label(props.yLabels[cur.r])} · {label(props.xLabels[cur.c])}</div>
-              <div>{value(cur.v)}</div>
-            </div>
-          )}
+          {cur && (() => {
+            const head = `${label(props.yLabels[cur.r])} · ${label(props.xLabels[cur.c])}`
+            const val = value(cur.v)
+            const cx = labelW + cell * cur.c + cell / 2
+            const cellTop = top + cell * cur.r
+            const cellBottom = top + cell * (cur.r + 1)
+            const estW = Math.max(estimateTextWidth(head, SVG_LABEL_FONT_SIZE), estimateTextWidth(val, SVG_LABEL_FONT_SIZE)) + 20
+            const flipBelow = cellTop < 56
+            const nearLeft = cx - estW / 2 < 4
+            const nearRight = !nearLeft && cx + estW / 2 > VW - 4
+            const tx = nearLeft ? '0%' : nearRight ? '-100%' : '-50%'
+            const ty = flipBelow ? '4px' : 'calc(-100% - 4px)'
+            const tipLeft = nearLeft ? '4px' : nearRight ? `${VW - 4}px` : `${(cx / VW) * 100}%`
+            const tipTop = `${((flipBelow ? cellBottom : cellTop) / H) * 100}%`
+            return (
+              <div className="diui-tooltip" role="status" style={{ left: tipLeft, top: tipTop, transform: `translate(${tx}, ${ty})` }}>
+                <div className="diui-tooltip-head">{head}</div>
+                <div>{val}</div>
+              </div>
+            )
+          })()}
         </div>
       </div>
       <div className="diui-colorbar" aria-hidden="true">

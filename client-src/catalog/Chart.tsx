@@ -115,7 +115,7 @@ export function Chart(props: ChartProps) {
     } else if (props.kind === 'radar') {
       const cx = W / 2
       const cy = H / 2
-      const R = Math.max(20, Math.min((W - 140) / 2, (H - 48) / 2))
+      const R = Math.max(20, Math.min((W - 140) / 2, (H - 56) / 2))
       const a = -Math.PI / 2 + (hover * 2 * Math.PI) / n
       const tx = cx + R * Math.cos(a)
       const ty = cy + R * Math.sin(a)
@@ -480,7 +480,7 @@ function Radar(props: ChartProps & { height: number; width: number; n: number; c
   const span = maxVal - minVal || 1
   const cx = W / 2
   const cy = H / 2
-  const R = Math.max(20, Math.min((W - 140) / 2, (H - 48) / 2))
+  const R = Math.max(20, Math.min((W - 140) / 2, (H - 56) / 2))
   const unit = props.unit ? ` ${props.unit}` : ''
 
   const ringPoints = (r: number) =>

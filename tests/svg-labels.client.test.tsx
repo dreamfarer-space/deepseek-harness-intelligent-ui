@@ -85,7 +85,7 @@ describe('svg-labels pure helpers', () => {
     expect(SVG_LABEL_FONT_SIZE).toBe(12)
     const narrow = estimateTextWidth('iiiiii', 12)
     const regular = estimateTextWidth('aaaaaa', 12)
-    const wideLatin = estimateTextWidth('WWWWWW', 12)
+    const wideLatin = estimateTextWidth('WmGQOD', 12)
     const cjk = estimateTextWidth('第一季度线上华东区域', 12)
     expect(narrow).toBeLessThan(regular)
     expect(wideLatin).toBeGreaterThan(regular * 1.4)
@@ -216,7 +216,7 @@ describe('Chart SVG label layout (Cartesian, HBar, Radar, Pie)', () => {
     }
   })
 
-  it('truncates HBar long CJK labels by width and thins Y ticks when band < 14', () => {
+  it('truncates HBar long CJK labels by width and thins Y ticks when band < 16', () => {
     const denseRows = Array.from({ length: 30 }, (_, i) => `超长水平柱状图分类名称编号${i + 1}`)
     show('Chart', {
       kind: 'hbar',
@@ -249,6 +249,7 @@ describe('Chart SVG label layout (Cartesian, HBar, Radar, Pie)', () => {
     })
     const spokeTicks = [...host.querySelectorAll('svg.diui-chart-svg text.diui-tick')].filter(el => el.querySelector('title'))
     expect(spokeTicks).toHaveLength(5)
+    expect(Number(spokeTicks[0]!.getAttribute('y'))).toBeGreaterThanOrEqual(14)
     expect(spokeTicks.some(el => ownText(el).endsWith('…'))).toBe(true)
     expect(spokeTicks.map(el => el.querySelector('title')?.textContent)).toEqual(radarLabels)
 
@@ -290,7 +291,37 @@ describe('Heatmap and Scatter SVG label layout', () => {
     expect(ownText(xTicks[0]!)).toBe('C1')
 
     act(() => { svg.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
-    expect(host.querySelector('.diui-tooltip-head')?.textContent).toBe('R1 · C1')
+    const tip0 = host.querySelector<HTMLElement>('.diui-tooltip')!
+    expect(tip0.querySelector('.diui-tooltip-head')?.textContent).toBe('R1 · C1')
+    // Row 0 flips tooltip below the cell so it is not clipped by .diui-heatmap-scroll top edge
+    expect(tip0.style.transform).toContain('4px)')
+    expect(tip0.style.transform).not.toContain('-100% - 4px')
+
+    // Clicking a lower row restores above-cell placement, and rightmost column clamps to right edge
+    const cells = svg.querySelectorAll('g')
+    act(() => { cells[6 * 60 + 20]!.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+    const tipLower = host.querySelector<HTMLElement>('.diui-tooltip')!
+    expect(tipLower.style.transform).toContain('calc(-100% - 4px)')
+
+    act(() => { cells[6 * 60 + 59]!.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+    const tipRight = host.querySelector<HTMLElement>('.diui-tooltip')!
+    expect(tipRight.querySelector('.diui-tooltip-head')?.textContent).toBe('R7 · C60')
+    expect(tipRight.style.transform).toContain('translate(-100%')
+
+    // Long column-0 tooltip that would overflow left edge clamps to translate(0%, ...)
+    act(() => root.unmount())
+    root = createRoot(host)
+    show('Heatmap', {
+      title: 'Left Edge Tooltip',
+      xLabels: ['第一季度线上核心渠道转化指标', 'C2'],
+      yLabels: ['R1', 'R2'],
+      values: [[10, 20], [30, 40]],
+    }, 'hm-left-clamp')
+    const svg2 = host.querySelector<SVGSVGElement>('svg.diui-chart-svg')!
+    act(() => { svg2.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
+    const tipLeft = host.querySelector<HTMLElement>('.diui-tooltip')!
+    expect(tipLeft.style.transform).toBe('translate(0%, 4px)')
+    expect(tipLeft.style.left).toBe('4px')
   })
 
   it('truncates long CJK axis labels on Scatter while keeping full title', () => {

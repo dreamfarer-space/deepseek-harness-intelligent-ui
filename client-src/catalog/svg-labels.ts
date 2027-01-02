@@ -8,7 +8,7 @@ export const SVG_LABEL_FONT_SIZE = 12
 
 const WIDE_CHAR_RE = /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/
 const NARROW_CHAR_RE = /^[iIl1|!.,;:'"`\s()[\]]$/
-const WIDE_LATIN_RE = /^[WM@#%—]$/
+const WIDE_LATIN_RE = /^[WMmGQOD@#%—]$/
 
 const GRAPHEME_SEGMENTER = typeof Intl !== 'undefined' && 'Segmenter' in Intl
   ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
