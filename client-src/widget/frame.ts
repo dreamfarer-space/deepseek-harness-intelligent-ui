@@ -203,7 +203,10 @@ const BOOTSTRAP = `
       if (!consumeActionClick()) return Promise.reject(new Error('Explicit user click required'));
       return busy(call('invokeAction', p));
     },
-    openLink: function(p){ return call('openLink', typeof p === 'string' ? { url: p } : p); }
+    openLink: function(p){
+      if (!consumeActionClick()) return Promise.reject(new Error('Explicit user click required'));
+      return call('openLink', typeof p === 'string' ? { url: p } : p);
+    }
   };
   window.Bridge = remote;
   // OpenIntelligentUI / websandbox compatibility.
